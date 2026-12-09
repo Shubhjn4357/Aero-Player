@@ -83,7 +83,8 @@ class TorrentDownloadCoordinator(
     private val peerId: ByteArray,
     private var initialMetainfo: TorrentMetainfo?,
     private val initialTrackers: List<String>,
-    private val stagingDir: File,
+    private val initialWebSeeds: List<String> = emptyList(),
+    stagingDir: File,
     private val safTreeUriString: String,
     private val filePriorities: Map<Int, String>,
     private val isSequential: Boolean,
@@ -136,8 +137,33 @@ class TorrentDownloadCoordinator(
     @Volatile
     private var sequentialMode: Boolean = isSequential
 
+    @Volatile
+    private var activeStagingDir: File = stagingDir
+
     fun setSequentialLive(enabled: Boolean) {
         sequentialMode = enabled
+    }
+
+    private fun promoteStagingDirToMetaTitle(meta: TorrentMetainfo) {
+        val currentName = activeStagingDir.name
+        val isHashOrPlaceholder = currentName.equals(infoHashHex, ignoreCase = true) ||
+            currentName.startsWith("Torrent_", ignoreCase = true) ||
+            currentName.startsWith("Torrent ${infoHashHex.take(8)}", ignoreCase = true)
+        if (!isHashOrPlaceholder) return
+        val parent = activeStagingDir.parentFile ?: return
+        val desiredFolder = TorrentMetainfoParser.sanitizeTorrentFolderName(meta.name, infoHashHex)
+        val desiredDir = File(parent, desiredFolder)
+        if (desiredDir.absolutePath == activeStagingDir.absolutePath) return
+        synchronized(openFilesPool) {
+            closeAllOpenFiles()
+            if (activeStagingDir.exists() && !desiredDir.exists()) {
+                try {
+                    activeStagingDir.renameTo(desiredDir)
+                } catch (_: Throwable) {
+                }
+            }
+            activeStagingDir = desiredDir
+        }
     }
 
     private val pieceStateLock = Any()
@@ -185,8 +211,8 @@ class TorrentDownloadCoordinator(
 
     suspend fun runSession() = coroutineScope {
         try {
-            if (!stagingDir.exists() && !stagingDir.mkdirs() && !stagingDir.exists()) {
-                reportFatalError("Unable to create download folder: ${stagingDir.absolutePath}")
+            if (!activeStagingDir.exists() && !activeStagingDir.mkdirs() && !activeStagingDir.exists()) {
+                reportFatalError("Unable to create download folder: ${activeStagingDir.absolutePath}")
                 return@coroutineScope
             }
         } catch (t: Throwable) {
@@ -418,7 +444,36 @@ class TorrentDownloadCoordinator(
             }
         }
 
+        // BEP-19 WebSeed HTTP/HTTPS hybrid booster workers
+        val activeWebSeedJobs = ConcurrentHashMap<String, Job>()
+        val webSeedManagerJob = scope.launch(Dispatchers.IO) {
+            while (running.get() && isActive && !seedOnlyMode) {
+                val meta = metainfo
+                if (meta != null) {
+                    val urls = (initialWebSeeds + meta.webSeedUrls)
+                        .map { it.trim() }
+                        .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                        .distinct()
+                        .take(4)
+                    for (wsUrl in urls) {
+                        if (!running.get()) break
+                        if (activeWebSeedJobs.containsKey(wsUrl)) continue
+                        val wsJob = scope.launch(Dispatchers.IO) {
+                            try {
+                                runWebSeedWorker(wsUrl, verifyChannel)
+                            } finally {
+                                activeWebSeedJobs.remove(wsUrl)
+                            }
+                        }
+                        activeWebSeedJobs[wsUrl] = wsJob
+                    }
+                }
+                delay(2000L)
+            }
+        }
+
         try {
+            initialMetainfo?.let { promoteStagingDirToMetaTitle(it) }
             // Throttled 1Hz progress reporter loop (keeps UI/Room completely off peer socket threads)
             var lastTickTime = System.currentTimeMillis()
             while (running.get() && isActive) {
@@ -431,6 +486,7 @@ class TorrentDownloadCoordinator(
                 val ulBps = (bytesInWindowUl.getAndSet(0L) / dtSec).toLong()
                 val meta = metainfo
                 if (meta != null && !resumeScanDone.get()) {
+                    promoteStagingDirToMetaTitle(meta)
                     ensurePieceCache(meta)
                     resumeVerifiedPiecesFromDisk(meta)
                 }
@@ -440,6 +496,9 @@ class TorrentDownloadCoordinator(
                     running.set(false)
                     discoveryJob.cancel()
                     peerManagerJob.cancel()
+                    webSeedManagerJob.cancel()
+                    activeWebSeedJobs.values.forEach { it.cancel() }
+                    activeWebSeedJobs.clear()
                     activeWorkerJobs.values.forEach { it.cancel() }
                     activeWorkerJobs.clear()
                     finishAndEmitCompleted(meta)
@@ -468,6 +527,9 @@ class TorrentDownloadCoordinator(
             natAndListenerManager?.unregisterTorrent(infoHashHex)
             discoveryJob.cancel()
             peerManagerJob.cancel()
+            webSeedManagerJob.cancel()
+            activeWebSeedJobs.values.forEach { it.cancel() }
+            activeWebSeedJobs.clear()
             activeWorkerJobs.values.forEach { it.cancel() }
             activeWorkerJobs.clear()
             verifyChannel.close()
@@ -534,7 +596,7 @@ class TorrentDownloadCoordinator(
     private suspend fun resumeVerifiedPiecesFromDisk(meta: TorrentMetainfo) {
         if (!resumeScanDone.compareAndSet(false, true)) return
         val anyFileExists = meta.files.any { entry ->
-            val f = File(stagingDir, entry.path)
+            val f = File(activeStagingDir, entry.path)
             f.exists() && f.length() > 0L
         }
         if (!anyFileExists) return
@@ -1044,6 +1106,7 @@ class TorrentDownloadCoordinator(
                                 handleUtMetadataData(extBody)
                                 val parsedMeta = metainfo
                                 if (parsedMeta != null) {
+                                    promoteStagingDirToMetaTitle(parsedMeta)
                                     ensurePieceCache(parsedMeta)
                                     resumeVerifiedPiecesFromDisk(parsedMeta)
                                     if (!peerChoked) fillPeerPipeline()
@@ -1200,7 +1263,7 @@ class TorrentDownloadCoordinator(
             val overlapStart = maxOf(pieceStart, fileStart)
             val overlapEnd = minOf(pieceEnd, fileEnd)
             if (overlapStart < overlapEnd) {
-                val srcFile = File(stagingDir, fileEntry.path)
+                val srcFile = File(activeStagingDir, fileEntry.path)
                 val neededEndInFile = overlapEnd - fileStart
                 if (!srcFile.exists() || srcFile.length() < neededEndInFile) return false
                 val raf = getOrOpenFile(srcFile)
@@ -1253,7 +1316,7 @@ class TorrentDownloadCoordinator(
             if (overlapStart < overlapEnd) {
                 val prio = if (filePriorities.isEmpty()) fileEntry.priority else (filePriorities[fileEntry.index] ?: "SKIP")
                 if (prio != "SKIP") {
-                    val destFile = File(stagingDir, fileEntry.path)
+                    val destFile = File(activeStagingDir, fileEntry.path)
                     val raf = getOrOpenFile(destFile)
                     val channel = raf.channel
                     val localSrcOffset = srcOffset + (overlapStart - absOffset).toInt()
@@ -1281,7 +1344,7 @@ class TorrentDownloadCoordinator(
             val overlapStart = maxOf(absStart, fileStart)
             val overlapEnd = minOf(absStart + len, fileEnd)
             if (overlapStart < overlapEnd) {
-                val srcFile = File(stagingDir, fileEntry.path)
+                val srcFile = File(activeStagingDir, fileEntry.path)
                 if (!srcFile.exists()) return null
                 val chunkLen = (overlapEnd - overlapStart).toInt()
                 val raf = getOrOpenFile(srcFile)
@@ -1336,7 +1399,7 @@ class TorrentDownloadCoordinator(
                 if (ext in mediaExts) entry.length + 1_000_000_000L else entry.length
             }
             .firstOrNull() ?: return null
-        val file = File(stagingDir, preferred.path)
+        val file = File(activeStagingDir, preferred.path)
         return if (file.exists() && file.length() > 0L) file else null
     }
 
@@ -1346,16 +1409,32 @@ class TorrentDownloadCoordinator(
             val treeUri = Uri.parse(safTreeUriString)
             val docId = DocumentsContract.getTreeDocumentId(treeUri)
             val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val folderTitle = TorrentMetainfoParser.sanitizeTorrentFolderName(meta.name, infoHashHex)
+            val targetFolderDocUri = if (meta.files.size > 1) {
+                try {
+                    DocumentsContract.createDocument(
+                        context.contentResolver,
+                        rootDocUri,
+                        DocumentsContract.Document.MIME_TYPE_DIR,
+                        folderTitle
+                    ) ?: rootDocUri
+                } catch (_: Throwable) {
+                    rootDocUri
+                }
+            } else {
+                rootDocUri
+            }
             meta.files.forEach { fileEntry ->
                 val prio = if (filePriorities.isEmpty()) fileEntry.priority else (filePriorities[fileEntry.index] ?: "SKIP")
                 if (prio == "SKIP") return@forEach
-                val src = File(stagingDir, fileEntry.path)
+                val src = File(activeStagingDir, fileEntry.path)
                 if (!src.exists() || !src.isFile) return@forEach
+                val cleanDisplayName = fileEntry.path.substringAfterLast('/').ifBlank { src.name }
                 val createdUri = DocumentsContract.createDocument(
                     context.contentResolver,
-                    rootDocUri,
+                    targetFolderDocUri,
                     "application/octet-stream",
-                    src.name
+                    cleanDisplayName
                 ) ?: return@forEach
                 context.contentResolver.openOutputStream(createdUri)?.use { out ->
                     FileInputStream(src).use { input ->
@@ -1365,6 +1444,140 @@ class TorrentDownloadCoordinator(
             }
         } catch (e: Exception) {
             android.util.Log.w("TorrentSAF", "SAF tree sync skipped: ${e.message}")
+        }
+    }
+
+    /**
+     * BEP-19 HTTP/HTTPS WebSeed hybrid downloader:
+     * Fetches uncompleted pieces via HTTP Range requests in parallel with BitTorrent peers.
+     */
+    private suspend fun runWebSeedWorker(
+        baseWebSeedUrl: String,
+        verifyChannel: Channel<PendingPieceVerify>
+    ) {
+        var registeredSeed = false
+        try {
+            activePeerCount.incrementAndGet()
+            activeSeedCount.incrementAndGet()
+            registeredSeed = true
+            val emptyBitSet = BitSet()
+
+            while (running.get() && !seedOnlyMode) {
+                val meta = metainfo
+                if (meta == null) {
+                    delay(500L)
+                    continue
+                }
+                val pieceIdx = pickNextPiece(emptyBitSet, peerHasAll = true, alreadyOwnedByPeer = emptySet())
+                if (pieceIdx < 0) {
+                    delay(400L)
+                    continue
+                }
+                val pieceLen = pieceSizeFor(meta, pieceIdx)
+                if (pieceLen <= 0 || pieceLen > 16 * 1024 * 1024) {
+                    inFlightPieces.remove(pieceIdx)
+                    delay(400L)
+                    continue
+                }
+
+                val pieceBytes = fetchPieceViaWebSeedHttp(meta, baseWebSeedUrl, pieceIdx, pieceLen)
+                if (pieceBytes != null && pieceBytes.size == pieceLen) {
+                    currentRamAssemblyBytes.addAndGet(pieceBytes.size.toLong())
+                    verifyChannel.send(
+                        PendingPieceVerify(
+                            meta = meta,
+                            pieceIdx = pieceIdx,
+                            pieceSize = pieceLen,
+                            ramBuffer = pieceBytes
+                        )
+                    )
+                } else {
+                    inFlightPieces.remove(pieceIdx)
+                    delay(1500L)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+        } finally {
+            if (registeredSeed) {
+                activePeerCount.decrementAndGet()
+                activeSeedCount.decrementAndGet()
+            }
+        }
+    }
+
+    private suspend fun fetchPieceViaWebSeedHttp(
+        meta: TorrentMetainfo,
+        baseWebSeedUrl: String,
+        pieceIdx: Int,
+        pieceLen: Int
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val pieceStart = pieceIdx.toLong() * meta.pieceLength
+        val pieceEnd = pieceStart + pieceLen
+        val outBuf = ByteArray(pieceLen)
+        var dstPos = 0
+        var fileStart = 0L
+
+        for (fileEntry in meta.files) {
+            val fileEnd = fileStart + fileEntry.length
+            val overlapStart = maxOf(pieceStart, fileStart)
+            val overlapEnd = minOf(pieceEnd, fileEnd)
+            if (overlapStart < overlapEnd) {
+                val relStart = overlapStart - fileStart
+                val relEndInclusive = (overlapEnd - fileStart) - 1L
+                val expectedLen = (overlapEnd - overlapStart).toInt()
+                val targetUrl = buildBep19FileUrl(baseWebSeedUrl, meta, fileEntry)
+                val conn = (java.net.URL(targetUrl).openConnection() as? java.net.HttpURLConnection) ?: return@withContext null
+                try {
+                    conn.connectTimeout = 5000
+                    conn.readTimeout = 8000
+                    conn.instanceFollowRedirects = true
+                    conn.setRequestProperty("User-Agent", "AeroPlayer/1.4.8 (BEP-19 WebSeed)")
+                    conn.setRequestProperty("Range", "bytes=$relStart-$relEndInclusive")
+                    val code = conn.responseCode
+                    if (code != 206 && !(code == 200 && relStart == 0L && expectedLen.toLong() == fileEntry.length)) {
+                        return@withContext null
+                    }
+                    conn.inputStream.use { input ->
+                        var readSoFar = 0
+                        while (readSoFar < expectedLen && running.get()) {
+                            val chunk = minOf(16384, expectedLen - readSoFar)
+                            val r = input.read(outBuf, dstPos + readSoFar, chunk)
+                            if (r <= 0) return@withContext null
+                            globalDlThrottler.acquire(r)
+                            taskDlThrottler.acquire(r)
+                            bytesInWindowDl.addAndGet(r.toLong())
+                            readSoFar += r
+                        }
+                        if (readSoFar != expectedLen) return@withContext null
+                        dstPos += expectedLen
+                    }
+                } catch (_: Throwable) {
+                    return@withContext null
+                } finally {
+                    try { conn.disconnect() } catch (_: Throwable) {}
+                }
+            }
+            fileStart = fileEnd
+        }
+        if (dstPos == pieceLen) outBuf else null
+    }
+
+    private fun buildBep19FileUrl(baseWebSeedUrl: String, meta: TorrentMetainfo, fileEntry: TorrentFileEntry): String {
+        val cleanBase = baseWebSeedUrl.trim()
+        return if (meta.files.size <= 1) {
+            if (cleanBase.endsWith("/")) {
+                cleanBase + Uri.encode(meta.name)
+            } else {
+                cleanBase
+            }
+        } else {
+            val prefix = if (cleanBase.endsWith("/")) cleanBase else "$cleanBase/"
+            val encodedSegments = (listOf(meta.name) + fileEntry.path.split("/"))
+                .filter { it.isNotBlank() }
+                .joinToString("/") { Uri.encode(it) }
+            prefix + encodedSegments
         }
     }
 

@@ -1196,6 +1196,7 @@ fun PlayerScreen(
     var pointA by remember { mutableStateOf<Long?>(null) }
     var pointB by remember { mutableStateOf<Long?>(null) }
     var abRepeatEnabled by remember { mutableStateOf(false) }
+    var savedAbLoops by remember(activeMediaItem.uriString) { mutableStateOf<List<Pair<Long, Long>>>(emptyList()) }
     var audioDelayMs by remember { mutableStateOf(0L) }
 
     // Bottom Drawers visibility
@@ -3913,14 +3914,21 @@ fun PlayerScreen(
                                                             modifier = Modifier
                                                                 .fillMaxWidth()
                                                                 .background(MaterialTheme.colorScheme.primary)
-                                                                .padding(vertical = 3.dp),
+                                                                .padding(horizontal = 6.dp, vertical = 3.dp),
                                                             contentAlignment = Alignment.Center
                                                         ) {
+                                                            val deltaSec = ((scrubPosition - currentPosition) / 1000L)
+                                                            val deltaText = when {
+                                                                deltaSec > 0L -> " (+${deltaSec}s)"
+                                                                deltaSec < 0L -> " (${deltaSec}s)"
+                                                                else -> ""
+                                                            }
                                                             Text(
-                                                                text = formatPlayerDuration(scrubPosition),
+                                                                text = formatPlayerDuration(scrubPosition) + deltaText,
                                                                 color = MaterialTheme.colorScheme.onPrimary,
-                                                                fontSize = 11.sp,
-                                                                fontWeight = FontWeight.ExtraBold
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                maxLines = 1
                                                             )
                                                         }
                                                     }
@@ -4040,6 +4048,74 @@ fun PlayerScreen(
                                                             fontSize = 11.sp,
                                                             fontWeight = FontWeight.Black,
                                                             color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Episode Auto-Queue "Next Episode" Floating Pill during final 30s of video
+                                        val liveQueue by viewModel.playQueue.collectAsState()
+                                        val liveQueueIdx by viewModel.currentQueueIndex.collectAsState()
+                                        val allVideos by viewModel.mediaList.collectAsState()
+                                        val nextEpisodeCandidate = remember(activeMediaItem.uriString, liveQueue, liveQueueIdx, allVideos) {
+                                            if (liveQueue.size > 1 && liveQueueIdx in 0 until liveQueue.lastIndex) {
+                                                liveQueue[liveQueueIdx + 1]
+                                            } else {
+                                                val currentFolder = activeMediaItem.path?.substringBeforeLast('/', "") ?: ""
+                                                val siblings = allVideos
+                                                    .filter { it.isVideo && (currentFolder.isBlank() || it.path?.substringBeforeLast('/', "") == currentFolder) }
+                                                    .sortedWith(compareBy({ it.title.lowercase() }, { it.dateAdded }))
+                                                val curIdx = siblings.indexOfFirst { it.uriString == activeMediaItem.uriString }
+                                                if (curIdx in 0 until siblings.lastIndex) siblings[curIdx + 1] else null
+                                            }
+                                        }
+                                        val remainingMs = (duration - displayPosition).coerceAtLeast(0L)
+                                        val showNextEpisodePill = activeMediaItem.isVideo &&
+                                            !playAsAudioOnly &&
+                                            duration >= 45_000L &&
+                                            remainingMs in 1_000L..30_000L &&
+                                            nextEpisodeCandidate != null
+
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = showNextEpisodePill,
+                                            enter = fadeIn(animationSpec = tween(220)) + expandHorizontally(),
+                                            exit = fadeOut(animationSpec = tween(180)) + shrinkHorizontally()
+                                        ) {
+                                            nextEpisodeCandidate?.let { nextEp ->
+                                                val remSec = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+                                                Surface(
+                                                    onClick = {
+                                                        hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                                        if (liveQueue.size > 1 && liveQueueIdx in 0 until liveQueue.lastIndex) {
+                                                            triggerTrackStep(true)
+                                                        } else {
+                                                            viewModel.setPlayingItem(nextEp)
+                                                            activeMediaItem = nextEp
+                                                        }
+                                                    },
+                                                    shape = RoundedCornerShape(18.dp),
+                                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.95f),
+                                                    shadowElevation = 6.dp,
+                                                    modifier = Modifier.testTag("next_episode_floating_pill")
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.SkipNext,
+                                                            contentDescription = "Next Episode",
+                                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                        Text(
+                                                            text = "Next Ep (${remSec}s): ${nextEp.title.take(18)}",
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Black,
+                                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                            maxLines = 1
                                                         )
                                                     }
                                                 }
@@ -4859,7 +4935,34 @@ fun PlayerScreen(
                 showAdvancedControlsSheet = false
             },
             onCloseDrawer = { showAdvancedControlsSheet = false },
-            formatDuration = { ms -> formatPlayerDuration(ms) }
+            formatDuration = { ms -> formatPlayerDuration(ms) },
+            onFrameStep = { frameDelta ->
+                pausePlayback()
+                val stepMs = frameDelta * 40L // ~1 frame at 24/25fps
+                val target = (currentPosition + stepMs).coerceIn(0L, duration.coerceAtLeast(0L))
+                performSeek(target)
+            },
+            savedAbLoops = savedAbLoops,
+            onSaveCurrentAbLoop = {
+                val a = pointA
+                val b = pointB
+                if (a != null && b != null && b > a) {
+                    val pair = a to b
+                    if (pair !in savedAbLoops) {
+                        savedAbLoops = savedAbLoops + pair
+                        android.widget.Toast.makeText(context, "Saved A–B loop preset", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onSelectSavedAbLoop = { a, b ->
+                pointA = a
+                pointB = b
+                abRepeatEnabled = true
+                performSeek(a)
+            },
+            onRemoveSavedAbLoop = { pair ->
+                savedAbLoops = savedAbLoops.filterNot { it == pair }
+            }
         )
     }
 

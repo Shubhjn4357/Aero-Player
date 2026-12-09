@@ -330,7 +330,7 @@ class TorrentSubsystemTest {
 
         val tempRoot = kotlin.io.path.createTempDirectory("aero_remove_file_test").toFile()
         try {
-            val staging = File(tempRoot, "cccccccccccccccccccccccccccccccccccccccc").apply { mkdirs() }
+            val staging = File(tempRoot, "MyMoviePack").apply { mkdirs() }
             val file0 = File(staging, "movie.mp4").apply { writeText("video-bytes") }
             val file1 = File(staging, "sample.mkv").apply { writeText("sample-bytes") }
             val filesJson = TorrentEngineManager.serializeFilesJson(
@@ -609,5 +609,59 @@ class TorrentSubsystemTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun torrentFolderNamingAndWebSeedParsing_usesHumanReadableTitleAndParsesBep19Urls() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val db = com.emptysol.aeroplayer.data.database.AppDatabase.getDatabase(app)
+        val engine = TorrentEngineManager(
+            context = app,
+            database = db,
+            mediaRepository = com.emptysol.aeroplayer.data.repository.MediaRepository(db.mediaDao()),
+            preferenceRepository = com.emptysol.aeroplayer.data.repository.PreferenceRepository(db.preferenceDao()),
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+        )
+
+        val hash = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        // 1. Single-file title strips media extension for folder name and removes illegal chars
+        val folderForFile = TorrentMetainfoParser.sanitizeTorrentFolderName("Sintel: The Movie (2010) [1080p].mkv", hash)
+        assertEquals("Sintel The Movie (2010) [1080p]", folderForFile)
+
+        // 2. resolveStagingDirForTask uses human-readable title instead of 40-char infoHash
+        val tempRoot = kotlin.io.path.createTempDirectory("aero_title_dir_test").toFile()
+        try {
+            val task = TorrentTaskEntity(
+                infoHash = hash,
+                title = "Blender Open Movie Collection",
+                sourceUri = "magnet:?xt=urn:btih:$hash&dn=Blender+Open+Movie+Collection",
+                saveLocation = tempRoot.absolutePath,
+                status = "PAUSED"
+            )
+            val resolvedDir = engine.resolveStagingDirForTask(task)
+            assertEquals("Blender Open Movie Collection", resolvedDir.name)
+            assertNotEquals(hash, resolvedDir.name)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+
+        // 3. BEP-19 url-list WebSeeds are extracted from .torrent metainfo
+        val dummyPieces = ByteArray(20) { 1 }
+        val infoMap = linkedMapOf<String, Any>(
+            "name" to "TearsOfSteel.mp4".toByteArray(StandardCharsets.UTF_8),
+            "piece length" to 262144L,
+            "pieces" to dummyPieces,
+            "length" to 1048576L
+        )
+        val rootMap = linkedMapOf<String, Any>(
+            "info" to infoMap,
+            "url-list" to listOf(
+                "https://mirror1.example.org/movies/TearsOfSteel.mp4".toByteArray(StandardCharsets.UTF_8),
+                "https://mirror2.example.org/movies/TearsOfSteel.mp4".toByteArray(StandardCharsets.UTF_8)
+            )
+        )
+        val meta = TorrentMetainfoParser.parse(BencodeCodec.encode(rootMap))
+        assertEquals(2, meta.webSeedUrls.size)
+        assertTrue(meta.webSeedUrls.contains("https://mirror1.example.org/movies/TearsOfSteel.mp4"))
     }
 }

@@ -76,7 +76,12 @@ fun PlayerRightDrawerContent(
     onOpenMediaDetails: () -> Unit,
     onOpenUsageTips: () -> Unit,
     onCloseDrawer: () -> Unit,
-    formatDuration: (Long) -> String
+    formatDuration: (Long) -> String,
+    onFrameStep: (Int) -> Unit = {},
+    savedAbLoops: List<Pair<Long, Long>> = emptyList(),
+    onSaveCurrentAbLoop: () -> Unit = {},
+    onSelectSavedAbLoop: (Long, Long) -> Unit = { _, _ -> },
+    onRemoveSavedAbLoop: (Pair<Long, Long>) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -860,6 +865,32 @@ fun PlayerRightDrawerContent(
                             }
                         }
                     }
+
+                    if (!isAudio) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SpeedChipButton(
+                                label = if (isCompact) "-1f" else "⏮ -1 Frame",
+                                selected = false,
+                                modifier = Modifier.weight(1f).testTag("frame_step_prev_btn"),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onFrameStep(-1)
+                                }
+                            )
+                            SpeedChipButton(
+                                label = if (isCompact) "+1f" else "+1 Frame ⏭",
+                                selected = false,
+                                modifier = Modifier.weight(1f).testTag("frame_step_next_btn"),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onFrameStep(1)
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -936,6 +967,71 @@ fun PlayerRightDrawerContent(
                                     tint = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.size(16.dp)
                                 )
+                            }
+                        }
+
+                        if (pointA != null && pointB != null) {
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onSaveCurrentAbLoop()
+                                },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                                    .testTag("save_ab_loop_preset_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.BookmarkAdd,
+                                    contentDescription = "Save A-B loop preset",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (savedAbLoops.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        ) {
+                            items(savedAbLoops.size) { idx ->
+                                val loopPair = savedAbLoops[idx]
+                                val isActiveLoop = abRepeatEnabled && pointA == loopPair.first && pointB == loopPair.second
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isActiveLoop) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    border = if (isActiveLoop) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                                    modifier = Modifier.clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectSavedAbLoop(loopPair.first, loopPair.second)
+                                    }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "${formatDuration(loopPair.first)}–${formatDuration(loopPair.second)}",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isActiveLoop) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Delete loop preset",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(13.dp)
+                                                .clickable {
+                                                    onRemoveSavedAbLoop(loopPair.first to loopPair.second)
+                                                }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

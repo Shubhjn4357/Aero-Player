@@ -24,7 +24,8 @@ data class TorrentMetainfo(
     val comment: String = "",
     val createdBy: String = "",
     val isPrivate: Boolean = false,
-    val rawInfoBytes: ByteArray = ByteArray(0)
+    val rawInfoBytes: ByteArray = ByteArray(0),
+    val webSeedUrls: List<String> = emptyList()
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -294,6 +295,21 @@ object TorrentMetainfoParser {
             }
         }
 
+        val webSeeds = linkedSetOf<String>()
+        fun extractUrlTokens(node: Any?) {
+            when (node) {
+                is ByteArray -> {
+                    val u = node.toString(StandardCharsets.UTF_8).trim()
+                    if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
+                        webSeeds.add(u)
+                    }
+                }
+                is List<*> -> node.forEach { extractUrlTokens(it) }
+            }
+        }
+        extractUrlTokens(root["url-list"])
+        extractUrlTokens(root["httpseeds"])
+
         val comment = (root["comment"] as? ByteArray)?.toString(StandardCharsets.UTF_8) ?: ""
         val createdBy = (root["created by"] as? ByteArray)?.toString(StandardCharsets.UTF_8) ?: ""
         val isPrivate = ((infoMap["private"] as? Long) ?: 0L) == 1L
@@ -310,7 +326,41 @@ object TorrentMetainfoParser {
             comment = comment,
             createdBy = createdBy,
             isPrivate = isPrivate,
-            rawInfoBytes = rawInfoBytes
+            rawInfoBytes = rawInfoBytes,
+            webSeedUrls = webSeeds.toList()
         )
+    }
+
+    /**
+     * Converts a torrent or file title into a clean, human-readable folder name instead of a 40-char hex hash ID.
+     */
+    fun sanitizeTorrentFolderName(rawTitle: String, fallbackHash: String): String {
+        val trimmed = rawTitle.trim()
+        val isPlaceholderHash = trimmed.equals(fallbackHash, ignoreCase = true) ||
+            trimmed.startsWith("Torrent ${fallbackHash.take(8)}", ignoreCase = true)
+        val baseTitle = if (isPlaceholderHash || trimmed.isBlank()) {
+            ""
+        } else {
+            val dotIdx = trimmed.lastIndexOf('.')
+            val knownExts = setOf(
+                "mp4", "mkv", "avi", "mov", "webm", "m4v", "ts", "flv", "wmv",
+                "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "zip", "rar", "7z", "iso", "torrent"
+            )
+            if (dotIdx > 1 && trimmed.substring(dotIdx + 1).lowercase() in knownExts) {
+                trimmed.substring(0, dotIdx)
+            } else {
+                trimmed
+            }
+        }
+        val cleaned = baseTitle
+            .replace(Regex("[/\\\\:*?\"<>|\\x00-\\x1F]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim('.')
+            .take(120)
+            .trim()
+        return cleaned.ifBlank {
+            "Torrent_${fallbackHash.take(8).uppercase()}"
+        }
     }
 }

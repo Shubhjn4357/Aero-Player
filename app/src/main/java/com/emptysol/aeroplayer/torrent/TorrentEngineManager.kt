@@ -471,17 +471,46 @@ class TorrentEngineManager(
         }
     }
 
-    private fun resolveStagingDir(task: TorrentTaskEntity): File {
+    private fun resolveParentRoot(task: TorrentTaskEntity): File {
         if (task.saveLocation.startsWith("content://") || task.saveLocation.isBlank()) {
-            return File(appScopedTorrentRoot(), task.infoHash)
+            return appScopedTorrentRoot()
         }
-        val configuredDir = File(task.saveLocation, task.infoHash)
         val parentDir = File(task.saveLocation)
-        // Verify real write access so Android 11+ Scoped Storage EACCES falls back cleanly
-        if (isDirectoryWritable(parentDir)) {
-            return configuredDir
+        return if (isDirectoryWritable(parentDir)) {
+            parentDir
+        } else {
+            appScopedTorrentRoot()
         }
-        return File(appScopedTorrentRoot(), task.infoHash)
+    }
+
+    private fun resolveStagingDir(task: TorrentTaskEntity): File {
+        val parentDir = resolveParentRoot(task)
+        val cachedMetaName = metainfoCache[task.infoHash]?.name.orEmpty()
+        val effectiveTitle = cachedMetaName.ifBlank { task.title }
+        val folderName = TorrentMetainfoParser.sanitizeTorrentFolderName(effectiveTitle, task.infoHash)
+        val titleDir = File(parentDir, folderName)
+
+        // Automatically migrate legacy hash-ID or placeholder folders to the human-readable title folder
+        val legacyHashDir = File(parentDir, task.infoHash)
+        if (legacyHashDir.exists() && legacyHashDir.absolutePath != titleDir.absolutePath && !titleDir.exists()) {
+            try {
+                if (legacyHashDir.renameTo(titleDir)) {
+                    return titleDir
+                }
+            } catch (_: Throwable) {
+            }
+            return legacyHashDir
+        }
+        val placeholderDir = File(parentDir, "Torrent_${task.infoHash.take(8).uppercase()}")
+        if (placeholderDir.exists() && placeholderDir.absolutePath != titleDir.absolutePath && !titleDir.exists()) {
+            try {
+                if (placeholderDir.renameTo(titleDir)) {
+                    return titleDir
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return titleDir
     }
 
     fun resolveStagingDirForTask(task: TorrentTaskEntity): File = resolveStagingDir(task)
@@ -543,6 +572,15 @@ class TorrentEngineManager(
         startForegroundServiceIfNeeded()
 
         val trackers = parseStringArray(task.trackersJson)
+        val magnetWebSeeds = if (MagnetParser.isMagnetUri(task.sourceUri)) {
+            try {
+                MagnetParser.parse(task.sourceUri).webSeeds
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
         val priorities = parseFilesJson(task.filesJson).associate { it.index to it.priority }
         val stagingDir = resolveStagingDir(task)
 
@@ -553,6 +591,7 @@ class TorrentEngineManager(
             peerId = trackerClient.generatePeerId(),
             initialMetainfo = metainfo ?: metainfoCache[task.infoHash],
             initialTrackers = trackers,
+            initialWebSeeds = magnetWebSeeds,
             stagingDir = stagingDir,
             safTreeUriString = task.saveLocation,
             filePriorities = priorities,
@@ -624,7 +663,7 @@ class TorrentEngineManager(
 
                 if (isCompleted && completedHandledHashes.add(task.infoHash)) {
                     activeCoordinators.remove(task.infoHash)?.stop()
-                    onTorrentCompleted(updated, stagingDir)
+                    onTorrentCompleted(updated, resolveStagingDir(updated))
                 }
             }
         )
@@ -776,9 +815,18 @@ class TorrentEngineManager(
         torrentDao.deleteTorrent(infoHash)
         metainfoCache.remove(infoHash)
         if (deleteFiles && task != null) {
-            val dirsToClean = linkedSetOf(resolveStagingDir(task))
+            val parentDir = resolveParentRoot(task)
+            val titleFolder = TorrentMetainfoParser.sanitizeTorrentFolderName(task.title, task.infoHash)
+            val dirsToClean = linkedSetOf(
+                resolveStagingDir(task),
+                File(parentDir, titleFolder),
+                File(parentDir, task.infoHash),
+                File(parentDir, "Torrent_${task.infoHash.take(8).uppercase()}")
+            )
             if (task.saveLocation.isNotBlank() && !task.saveLocation.startsWith("content://")) {
-                dirsToClean.add(File(task.saveLocation, task.infoHash))
+                val customParent = File(task.saveLocation)
+                dirsToClean.add(File(customParent, titleFolder))
+                dirsToClean.add(File(customParent, task.infoHash))
             }
             dirsToClean.forEach { stagingDir ->
                 parseFilesJson(task.filesJson).forEach { entry ->
