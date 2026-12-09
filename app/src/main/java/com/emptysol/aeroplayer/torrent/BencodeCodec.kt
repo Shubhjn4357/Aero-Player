@@ -251,6 +251,7 @@ object TorrentMetainfoParser {
         val totalLength: Long
         if (multiFiles != null && multiFiles.isNotEmpty()) {
             var sum = 0L
+            val rawEntries = mutableListOf<TorrentFileEntry>()
             multiFiles.forEachIndexed { idx, fileMap ->
                 val len = (fileMap["length"] as? Long) ?: 0L
                 val pathParts = (fileMap["path"] as? List<ByteArray>)
@@ -258,7 +259,7 @@ object TorrentMetainfoParser {
                     ?.filter { it.isNotBlank() }
                     ?: listOf("file_$idx")
                 val relPath = pathParts.joinToString("/")
-                filesList.add(
+                rawEntries.add(
                     TorrentFileEntry(
                         index = idx,
                         path = relPath,
@@ -268,6 +269,7 @@ object TorrentMetainfoParser {
                 )
                 sum += len
             }
+            filesList.addAll(applySmartSeriesPriorities(rawEntries))
             totalLength = sum
         } else {
             val singleLen = (infoMap["length"] as? Long) ?: 0L
@@ -361,6 +363,37 @@ object TorrentMetainfoParser {
             .trim()
         return cleaned.ifBlank {
             "Torrent_${fallbackHash.take(8).uppercase()}"
+        }
+    }
+
+    private val videoExtensions = setOf("mp4", "mkv", "avi", "mov", "webm", "m4v", "ts", "flv", "wmv")
+    private val episodeRegex = Regex("""(?:s\d{1,2}\s*e\d{1,3}|\bep?\s*\d{1,3}\b|\bepisode\s*\d{1,3}\b)""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Smart Series Pack Mode: When a multi-file torrent contains 2+ episodic video files
+     * (e.g. S01E01, S01E02, Ep 03), automatically sets Episode 1 to HIGH, Episode 2 to NORMAL,
+     * and remaining episodes to LOW so Episode 1 streams immediately without wasting bandwidth.
+     */
+    fun applySmartSeriesPriorities(entries: List<TorrentFileEntry>): List<TorrentFileEntry> {
+        if (entries.size <= 1) return entries
+        val episodicVideos = entries.filter { entry ->
+            val ext = entry.path.substringAfterLast('.', "").lowercase()
+            ext in videoExtensions && episodeRegex.containsMatchIn(entry.path)
+        }.sortedBy { it.path.lowercase() }
+
+        if (episodicVideos.size < 2) return entries
+
+        val priorityByIndex = HashMap<Int, String>()
+        episodicVideos.forEachIndexed { orderIdx, videoEntry ->
+            priorityByIndex[videoEntry.index] = when (orderIdx) {
+                0 -> "HIGH"
+                1 -> "NORMAL"
+                else -> "LOW"
+            }
+        }
+        return entries.map { entry ->
+            val assigned = priorityByIndex[entry.index]
+            if (assigned != null) entry.copy(priority = assigned) else entry
         }
     }
 }

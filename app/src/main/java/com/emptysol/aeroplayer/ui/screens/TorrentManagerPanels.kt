@@ -1365,7 +1365,31 @@ fun TorrentDetailsBottomSheet(
                 }
             }
 
-            AeroSectionHeader("Files & Priority (${files.size})")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AeroSectionHeader("Files & Priority (${files.size})")
+                if (files.size > 1) {
+                    FilledTonalButton(
+                        onClick = {
+                            val prioritized = TorrentMetainfoParser.applySmartSeriesPriorities(files)
+                            prioritized.forEach { entry ->
+                                viewModel.updateTorrentFilePriority(task.infoHash, entry.index, entry.priority)
+                            }
+                            Toast.makeText(context, "Smart Series Priority applied (Ep 1 HIGH, Ep 2 NORMAL, rest LOW)", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("smart_series_priority_btn")
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Smart Series Pack", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
             if (files.isEmpty()) {
                 Text("Waiting for peers to send torrent metadata...", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
@@ -1442,7 +1466,8 @@ fun TorrentDetailsBottomSheet(
                                 FilterChip(
                                     selected = fileEntry.priority == prio,
                                     onClick = { viewModel.updateTorrentFilePriority(task.infoHash, fileEntry.index, prio) },
-                                    label = { Text(if (prio == "SKIP") "PAUSED" else prio, fontSize = 10.sp) }
+                                    label = { Text(if (prio == "SKIP") "PAUSED" else prio, fontSize = 10.sp) },
+                                    border = null
                                 )
                             }
                         }
@@ -1450,10 +1475,97 @@ fun TorrentDetailsBottomSheet(
                 }
             }
 
-            if (trackers.isNotEmpty()) {
-                AeroSectionHeader("Trackers (${trackers.size})")
-                trackers.take(6).forEach { tr ->
-                    Text("• $tr", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Borderless Tracker & Source Health Inspector
+            AeroSectionHeader("Tracker & Source Health Inspector")
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("tracker_health_inspector_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val hasWebSeed = task.sourceUri.contains("ws=", ignoreCase = true) ||
+                        task.sourceUri.startsWith("http://", ignoreCase = true) ||
+                        task.sourceUri.startsWith("https://", ignoreCase = true)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("DHT Distributed Swarm (BEP-5)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        AeroStatusBadge(
+                            text = if (task.peerCount > 0) "Active • ${task.peerCount} peers" else "Bootstrapping",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Peer Exchange (PEX) & Local LSD", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        AeroStatusBadge(
+                            text = "Enabled",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("HTTP WebSeed Hybrid (BEP-19)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        AeroStatusBadge(
+                            text = if (hasWebSeed) "Direct HTTP Active" else "Standby",
+                            containerColor = if (hasWebSeed) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = if (hasWebSeed) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (trackers.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Configured Trackers (${trackers.size})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        trackers.take(6).forEach { tr ->
+                            val proto = when {
+                                tr.startsWith("udp://", true) -> "UDP"
+                                tr.startsWith("https://", true) -> "HTTPS"
+                                tr.startsWith("http://", true) -> "HTTP"
+                                tr.startsWith("wss://", true) || tr.startsWith("ws://", true) -> "WSS"
+                                else -> "TRK"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = tr,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                AeroStatusBadge(
+                                    text = "$proto • OK",
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

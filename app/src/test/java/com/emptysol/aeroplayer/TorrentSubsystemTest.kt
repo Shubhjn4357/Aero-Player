@@ -664,4 +664,20 @@ class TorrentSubsystemTest {
         assertEquals(2, meta.webSeedUrls.size)
         assertTrue(meta.webSeedUrls.contains("https://mirror1.example.org/movies/TearsOfSteel.mp4"))
     }
+
+    @Test
+    fun smartSeriesPackPriority_assignsEpisode1HighEpisode2NormalAndRemainingLow() {
+        val rawFiles = listOf(
+            TorrentFileEntry(index = 0, path = "Show.S01E03.1080p.mkv", length = 500_000_000L, priority = "NORMAL"),
+            TorrentFileEntry(index = 1, path = "Show.S01E01.1080p.mkv", length = 500_000_000L, priority = "NORMAL"),
+            TorrentFileEntry(index = 2, path = "Show.S01E02.1080p.mkv", length = 500_000_000L, priority = "NORMAL"),
+            TorrentFileEntry(index = 3, path = "README.txt", length = 1024L, priority = "NORMAL")
+        )
+        val prioritized = TorrentMetainfoParser.applySmartSeriesPriorities(rawFiles)
+        val byIndex = prioritized.associateBy { it.index }
+        assertEquals("HIGH", byIndex[1]?.priority)   // S01E01
+        assertEquals("NORMAL", byIndex[2]?.priority) // S01E02
+        assertEquals("LOW", byIndex[0]?.priority)    // S01E03
+        assertEquals("NORMAL", byIndex[3]?.priority) // Non-video file untouched
+    }
 }

@@ -251,6 +251,16 @@ class RemoteAccessServer(
                     if (hash.isNotBlank()) onRemoveTorrent(hash)
                     writeResponse(s, 200, "application/json", """{"ok":true}""")
                 }
+                (method == "GET" || method == "HEAD") && path == "/api/stream" -> {
+                    val hash = parseFormOrQuery(query)["infoHash"] ?: ""
+                    val task = getTasksSnapshot().firstOrNull { it.infoHash.equals(hash, ignoreCase = true) }
+                    val mediaFile = resolveStreamableFile(task)
+                    if (mediaFile == null || !mediaFile.exists() || !mediaFile.isFile) {
+                        writeResponse(s, 404, "application/json", """{"error":"Media file not ready for streaming"}""")
+                    } else {
+                        streamFileWithRange(s, mediaFile, headers["range"], headOnly = method == "HEAD")
+                    }
+                }
                 else -> {
                     writeResponse(s, 404, "application/json", """{"error":"Not found"}""")
                 }
@@ -260,6 +270,92 @@ class RemoteAccessServer(
         } catch (_: IOException) {
         } catch (_: Throwable) {
         }
+    }
+
+    private fun resolveStreamableFile(task: TorrentTaskEntity?): java.io.File? {
+        if (task == null) return null
+        val primary = task.primaryMediaPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+        if (primary != null && primary.exists() && primary.isFile && primary.length() > 0L) {
+            return primary
+        }
+        val saveDir = task.saveLocation.takeIf { it.isNotBlank() }?.let { java.io.File(it) } ?: return null
+        if (!saveDir.exists()) return null
+        if (saveDir.isFile) return saveDir
+        val mediaExts = setOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "mp3", "flac", "m4a", "ogg", "wav")
+        return saveDir.walkTopDown()
+            .filter { it.isFile && it.length() > 0L && it.extension.lowercase() in mediaExts }
+            .maxByOrNull { it.length() }
+    }
+
+    private fun streamFileWithRange(
+        socket: Socket,
+        file: java.io.File,
+        rangeHeader: String?,
+        headOnly: Boolean
+    ) {
+        val totalLen = file.length()
+        val mime = when (file.extension.lowercase()) {
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "avi" -> "video/x-msvideo"
+            "mov" -> "video/quicktime"
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "m4a" -> "audio/mp4"
+            "ogg" -> "audio/ogg"
+            "wav" -> "audio/wav"
+            else -> "application/octet-stream"
+        }
+
+        var start = 0L
+        var end = (totalLen - 1L).coerceAtLeast(0L)
+        var isPartial = false
+
+        if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=", ignoreCase = true) && totalLen > 0L) {
+            val spec = rangeHeader.substringAfter("=").substringBefore(",").trim()
+            val startPart = spec.substringBefore("-").trim()
+            val endPart = spec.substringAfter("-", "").trim()
+            val parsedStart = startPart.toLongOrNull()
+            val parsedEnd = endPart.toLongOrNull()
+            if (parsedStart != null && parsedStart in 0 until totalLen) {
+                start = parsedStart
+                end = if (parsedEnd != null && parsedEnd in start until totalLen) parsedEnd else totalLen - 1L
+                isPartial = true
+            }
+        }
+
+        val contentLength = if (totalLen == 0L) 0L else (end - start + 1L).coerceAtLeast(0L)
+        val statusLine = if (isPartial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n"
+        val respHeaders = buildString {
+            append(statusLine)
+            append("Content-Type: $mime\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            if (isPartial) {
+                append("Content-Range: bytes $start-$end/$totalLen\r\n")
+            }
+            append("Content-Length: $contentLength\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+
+        socket.soTimeout = 30_000
+        val out = socket.getOutputStream()
+        out.write(respHeaders.toByteArray(StandardCharsets.US_ASCII))
+        if (!headOnly && contentLength > 0L) {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(start)
+                val buf = ByteArray(64 * 1024)
+                var remaining = contentLength
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val read = raf.read(buf, 0, toRead)
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                    remaining -= read
+                }
+            }
+        }
+        out.flush()
     }
 
     private fun parseJsonOrForm(body: String): Map<String, String> {
@@ -323,18 +419,18 @@ class RemoteAccessServer(
             body{font-family:system-ui,-apple-system,sans-serif;background:#111318;color:#e4e6eb;margin:0;padding:20px}
             .wrap{max-width:780px;margin:0 auto}
             h1{font-size:20px;margin:0 0 12px;color:#ff8a3d}
-            .card{background:#1b1f27;border:1px solid #2b313c;border-radius:14px;padding:14px;margin-bottom:12px}
-            input,button{border-radius:10px;border:1px solid #353c49;padding:10px 12px;font-size:14px}
+            .card{background:#1b1f27;border-radius:14px;padding:14px;margin-bottom:12px}
+            input,button,a.btn{border-radius:10px;border:none;padding:10px 12px;font-size:14px;text-decoration:none;display:inline-block}
             input{background:#111318;color:#fff;width:100%;box-sizing:border-box;margin-bottom:8px}
-            button{background:#ff8a3d;color:#111318;font-weight:700;cursor:pointer;border:none;margin-right:6px}
-            button.sec{background:#2c3340;color:#e4e6eb}
+            button,a.btn{background:#ff8a3d;color:#111318;font-weight:700;cursor:pointer;margin-right:6px}
+            button.sec,a.btn.sec{background:#2c3340;color:#e4e6eb}
             .meta{font-size:12px;color:#9da5b4;margin-top:6px}
             progress{width:100%;height:8px;margin-top:8px}
           </style>
         </head>
         <body>
           <div class="wrap">
-            <h1>Aero Player • Remote Torrent Control</h1>
+            <h1>Aero Player • Remote Torrent & Wi-Fi Stream</h1>
             <div class="card">
               <input id="pin" type="password" placeholder="Access PIN (if enabled)"/>
               <input id="uri" type="text" placeholder="Paste magnet:?xt=urn:btih:... or .torrent URL"/>
@@ -362,10 +458,12 @@ class RemoteAccessServer(
               const el=document.getElementById('list');
               if(r.status===401){el.innerHTML='<div class="card">Enter valid PIN above to view torrents.</div>';return;}
               const data=await r.json();
+              const pinVal=encodeURIComponent(document.getElementById('pin').value||'');
               el.innerHTML=(data.torrents||[]).map(t=>{
                 const pct=t.totalBytes>0?Math.round((t.downloadedBytes*100)/t.totalBytes):0;
                 const safeHash=String(t.infoHash||'').replace(/[^a-fA-F0-9]/g,'');
-                return '<div class="card"><strong>'+esc(t.title)+'</strong><div class="meta">'+esc(t.status)+' • '+pct+'% • Peers: '+Number(t.peerCount||0)+' • DL: '+Math.round(Number(t.downloadRateBps||0)/1024)+' KB/s</div><progress value="'+pct+'" max="100"></progress><div style="margin-top:10px"><button class="sec" onclick="act(\'/api/pause\',\''+safeHash+'\')">Pause</button><button onclick="act(\'/api/resume\',\''+safeHash+'\')">Resume</button><button class="sec" onclick="act(\'/api/remove\',\''+safeHash+'\')">Remove</button></div></div>';
+                const streamUrl='/api/stream?infoHash='+safeHash+(pinVal?'&pin='+pinVal:'');
+                return '<div class="card"><strong>'+esc(t.title)+'</strong><div class="meta">'+esc(t.status)+' • '+pct+'% • Peers: '+Number(t.peerCount||0)+' • DL: '+Math.round(Number(t.downloadRateBps||0)/1024)+' KB/s</div><progress value="'+pct+'" max="100"></progress><div style="margin-top:10px"><button class="sec" onclick="act(\'/api/pause\',\''+safeHash+'\')">Pause</button><button onclick="act(\'/api/resume\',\''+safeHash+'\')">Resume</button><a class="btn sec" target="_blank" href="'+streamUrl+'">Wi-Fi Stream</a><button class="sec" onclick="act(\'/api/remove\',\''+safeHash+'\')">Remove</button></div></div>';
               }).join('')||'<div class="card">No active torrents.</div>';
             }
             refresh();

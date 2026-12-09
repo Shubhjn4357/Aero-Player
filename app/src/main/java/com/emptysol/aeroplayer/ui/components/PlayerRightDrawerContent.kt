@@ -81,7 +81,12 @@ fun PlayerRightDrawerContent(
     savedAbLoops: List<Pair<Long, Long>> = emptyList(),
     onSaveCurrentAbLoop: () -> Unit = {},
     onSelectSavedAbLoop: (Long, Long) -> Unit = { _, _ -> },
-    onRemoveSavedAbLoop: (Pair<Long, Long>) -> Unit = {}
+    onRemoveSavedAbLoop: (Pair<Long, Long>) -> Unit = {},
+    nightBoostEnabled: Boolean = false,
+    onToggleNightBoost: (Boolean) -> Unit = {},
+    autoFrameRateEnabled: Boolean = true,
+    onToggleAutoFrameRate: (Boolean) -> Unit = {},
+    onAutoMatchSubtitleHash: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -95,11 +100,11 @@ fun PlayerRightDrawerContent(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
-        val isCompact = maxWidth < 210.dp
-        val horizPad = if (isCompact) 8.dp else 14.dp
-        val cardPad = if (isCompact) 8.dp else 12.dp
-        val cardRadius = if (isCompact) 14.dp else 18.dp
-        val sectionGap = if (isCompact) 10.dp else 14.dp
+        val isCompact = maxWidth < 240.dp
+        val horizPad = if (isCompact) 12.dp else 16.dp
+        val cardPad = if (isCompact) 10.dp else 14.dp
+        val cardRadius = if (isCompact) 16.dp else 20.dp
+        val sectionGap = if (isCompact) 12.dp else 16.dp
 
         Column(
             modifier = Modifier
@@ -172,8 +177,6 @@ fun PlayerRightDrawerContent(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Spacer(modifier = Modifier.height(sectionGap))
 
             // 1. Playback Engine (Video only)
@@ -182,7 +185,6 @@ fun PlayerRightDrawerContent(
                 Surface(
                     shape = RoundedCornerShape(cardRadius),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("engine_switch_card")
@@ -291,6 +293,42 @@ fun PlayerRightDrawerContent(
                                         }
                                     )
                                 }
+                            }
+                        }
+
+                        // Auto Frame-Rate Matching toggle (Android 11+ Surface.setFrameRate)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleAutoFrameRate(!autoFrameRateEnabled) }
+                                .testTag("auto_frame_rate_toggle_row")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Match Display Hz",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Sync screen refresh to video FPS",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = autoFrameRateEnabled,
+                                    onCheckedChange = onToggleAutoFrameRate
+                                )
                             }
                         }
                     }
@@ -665,6 +703,42 @@ fun PlayerRightDrawerContent(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+
+                    // Night / Dialogue Boost (DynamicsProcessing Loudness Limiter)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (nightBoostEnabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleNightBoost(!nightBoostEnabled) }
+                            .testTag("night_dialogue_boost_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Night / Dialogue Boost",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = if (nightBoostEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Boost quiet speech & tame loud peaks",
+                                    fontSize = 10.sp,
+                                    color = if (nightBoostEnabled) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = nightBoostEnabled,
+                                onCheckedChange = onToggleNightBoost
+                            )
+                        }
+                    }
                 }
             }
 
@@ -764,12 +838,21 @@ fun PlayerRightDrawerContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val borderlessTextFieldColors = TextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent
+                    )
                     if (isCompact) {
-                        OutlinedTextField(
+                        TextField(
                             value = jumpInputText,
                             onValueChange = { jumpInputText = it },
                             placeholder = { Text("1:30", fontSize = 11.sp) },
                             singleLine = true,
+                            colors = borderlessTextFieldColors,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp)
                         )
@@ -796,11 +879,12 @@ fun PlayerRightDrawerContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
+                            TextField(
                                 value = jumpInputText,
                                 onValueChange = { jumpInputText = it },
                                 placeholder = { Text("1:30 or 90s", fontSize = 12.sp) },
                                 singleLine = true,
+                                colors = borderlessTextFieldColors,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp)
                             )
@@ -1003,7 +1087,6 @@ fun PlayerRightDrawerContent(
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = if (isActiveLoop) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    border = if (isActiveLoop) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
                                     modifier = Modifier.clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSelectSavedAbLoop(loopPair.first, loopPair.second)
@@ -1176,19 +1259,37 @@ fun PlayerRightDrawerContent(
                     }
                 }
 
-                if (effectiveEngine != "VLC") {
-                    Spacer(modifier = Modifier.height(sectionGap))
-                    DrawerSectionLabel("Subtitles")
+                Spacer(modifier = Modifier.height(sectionGap))
+                DrawerSectionLabel("Subtitles")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (effectiveEngine != "VLC") {
+                        FilledTonalButton(
+                            onClick = onOpenSubtitles,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.ClosedCaption, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isCompact) "Subs Style" else "Subtitle Appearance",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = if (isCompact) 11.sp else 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     FilledTonalButton(
-                        onClick = onOpenSubtitles,
-                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onAutoMatchSubtitleHash,
+                        modifier = Modifier.fillMaxWidth().testTag("auto_match_subtitle_hash_btn"),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Default.ClosedCaption, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.FindInPage, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isCompact) "Subs Style" else "Subtitle Appearance",
+                            text = if (isCompact) "Hash Match" else "Auto-Match Subtitles (Hash)",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = if (isCompact) 11.sp else 12.sp,
                             maxLines = 1,
@@ -1207,12 +1308,21 @@ fun PlayerRightDrawerContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(cardPad), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val borderlessPlaylistColors = TextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent
+                    )
                     if (isCompact) {
-                        OutlinedTextField(
+                        TextField(
                             value = playlistNameInput,
                             onValueChange = { playlistNameInput = it },
                             placeholder = { Text("List name", fontSize = 11.sp) },
                             singleLine = true,
+                            colors = borderlessPlaylistColors,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp)
                         )
@@ -1238,11 +1348,12 @@ fun PlayerRightDrawerContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
+                            TextField(
                                 value = playlistNameInput,
                                 onValueChange = { playlistNameInput = it },
                                 placeholder = { Text("Playlist name...", fontSize = 12.sp) },
                                 singleLine = true,
+                                colors = borderlessPlaylistColors,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp)
                             )
@@ -1424,10 +1535,6 @@ private fun ModeTileCard(
     Surface(
         shape = RoundedCornerShape(if (compact) 12.dp else 16.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-        ),
         modifier = modifier
             .clip(RoundedCornerShape(if (compact) 12.dp else 16.dp))
             .clickable(onClick = onClick)

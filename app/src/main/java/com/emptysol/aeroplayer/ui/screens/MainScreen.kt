@@ -348,14 +348,19 @@ fun MainScreen(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val torrentEngineStatus by viewModel.torrentEngineStatus.collectAsState()
     val inbuiltVpnState by viewModel.inbuiltVpnState.collectAsState()
+    var showPrivateVaultSheet by remember { mutableStateOf(false) }
+    var showStorageCleanerSheet by remember { mutableStateOf(false) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(
-                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
                 drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
-                modifier = Modifier.verticalScroll(rememberScrollState())
+                modifier = Modifier
+                    .widthIn(min = 280.dp, max = 355.dp)
+                    .fillMaxWidth(0.84f)
+                    .verticalScroll(rememberScrollState())
             ) {
                 Spacer(modifier = Modifier.height(24.dp))
                 Column(
@@ -374,9 +379,9 @@ fun MainScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                     )
                 }
-                
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp, horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-                
+
+                Spacer(modifier = Modifier.height(8.dp))
+
                 Text(
                     text = "Library",
                     fontSize = 11.sp,
@@ -499,7 +504,7 @@ fun MainScreen(
                     )
                 )
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp, horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
                     text = "Managers & Privacy",
@@ -585,7 +590,53 @@ fun MainScreen(
                         .testTag("drawer_download_manager_item")
                 )
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp, horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                NavigationDrawerItem(
+                    label = { Text("Private PIN Vault", fontWeight = FontWeight.SemiBold) },
+                    selected = false,
+                    onClick = {
+                        scope.launch {
+                            drawerState.close()
+                            showPrivateVaultSheet = true
+                        }
+                    },
+                    icon = { Icon(Icons.Default.Lock, contentDescription = "Private PIN Vault") },
+                    badge = {
+                        Text(
+                            text = "PIN",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("drawer_private_vault_item")
+                )
+
+                NavigationDrawerItem(
+                    label = { Text("Storage & Duplicate Cleaner", fontWeight = FontWeight.SemiBold) },
+                    selected = false,
+                    onClick = {
+                        scope.launch {
+                            drawerState.close()
+                            showStorageCleanerSheet = true
+                        }
+                    },
+                    icon = { Icon(Icons.Default.CleaningServices, contentDescription = "Storage Cleaner") },
+                    badge = {
+                        Text(
+                            text = "Scan",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("drawer_storage_cleaner_item")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
                     text = "Options",
@@ -2221,6 +2272,282 @@ fun MainScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showPrivateVaultSheet) {
+        val vaultSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var pinInput by remember { mutableStateOf("") }
+        var isUnlocked by remember { mutableStateOf(false) }
+        var pinError by remember { mutableStateOf<String?>(null) }
+        var vaultedUris by remember {
+            mutableStateOf(com.emptysol.aeroplayer.util.PrivateVaultManager.getVaultedUris(context))
+        }
+        val isPinAlreadyConfigured = remember {
+            com.emptysol.aeroplayer.util.PrivateVaultManager.isPinSet(context)
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { showPrivateVaultSheet = false },
+            sheetState = vaultSheetState,
+            dragHandle = { BottomSheetDefaults.DragHandle() },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text("Private PIN Vault", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                        Text(
+                            if (isUnlocked) "${vaultedUris.size} protected items • Tap lock icon to add or remove"
+                            else if (isPinAlreadyConfigured) "Enter your 4-digit PIN to unlock private videos"
+                            else "Create a 4-digit PIN to protect private videos",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (!isUnlocked) {
+                    TextField(
+                        value = pinInput,
+                        onValueChange = {
+                            if (it.length <= 8) {
+                                pinInput = it.filter { ch -> ch.isDigit() }
+                                pinError = null
+                            }
+                        },
+                        placeholder = { Text(if (isPinAlreadyConfigured) "Enter 4-digit PIN" else "Create 4-digit PIN") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("private_vault_pin_input")
+                    )
+                    if (pinError != null) {
+                        Text(pinError!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = {
+                            if (com.emptysol.aeroplayer.util.PrivateVaultManager.verifyOrSetPin(context, pinInput)) {
+                                isUnlocked = true
+                                vaultedUris = com.emptysol.aeroplayer.util.PrivateVaultManager.getVaultedUris(context)
+                            } else {
+                                pinError = "Invalid PIN (must be at least 4 digits)"
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("private_vault_unlock_btn")
+                    ) {
+                        Text(if (isPinAlreadyConfigured) "Unlock Vault" else "Set PIN & Open Vault", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(mediaList.take(40), key = { it.uriString }) { item ->
+                            val isVaulted = vaultedUris.contains(item.uriString)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isVaulted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                else MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onPlayItem(item); showPrivateVaultSheet = false }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            if (isVaulted) "Protected in Private Vault" else "Public in Library",
+                                            fontSize = 11.sp,
+                                            color = if (isVaulted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    FilledTonalIconButton(
+                                        onClick = {
+                                            vaultedUris = com.emptysol.aeroplayer.util.PrivateVaultManager.toggleVaultUri(context, item.uriString)
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isVaulted) Icons.Default.Lock else Icons.Default.LockOpen,
+                                            contentDescription = if (isVaulted) "Remove from Vault" else "Add to Vault"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showStorageCleanerSheet) {
+        val cleanerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val report = remember(mediaList) {
+            com.emptysol.aeroplayer.util.StorageCleanerAnalyzer.analyze(mediaList)
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { showStorageCleanerSheet = false },
+            sheetState = cleanerSheetState,
+            dragHandle = { BottomSheetDefaults.DragHandle() },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.CleaningServices, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text("Storage & Duplicate Cleaner", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                        val reclaimMb = report.totalDuplicateReclaimableBytes / (1024 * 1024)
+                        val largeMb = report.totalLargeFileBytes / (1024 * 1024)
+                        Text(
+                            "${report.duplicateGroups.size} duplicate groups (${reclaimMb} MB) • ${report.largeFiles.size} large files (${largeMb} MB)",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (report.duplicateGroups.isNotEmpty()) {
+                        item {
+                            Text("Duplicate Files", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                        }
+                        items(report.duplicateGroups) { group ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "${group.normalizedStem} (${group.items.size} copies • Reclaim ${group.reclaimableBytes / (1024 * 1024)} MB)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                    group.items.drop(1).forEach { dupItem ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                dupItem.path.ifBlank { dupItem.title },
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                            )
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    mediaToDelete = dupItem
+                                                    showStorageCleanerSheet = false
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text("Clean", fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Text(
+                            "Large Media Files (>= 50 MB)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (report.largeFiles.isEmpty()) {
+                        item {
+                            Text(
+                                "No media files over 50 MB found — your storage is clean!",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        items(report.largeFiles.take(25), key = { it.uriString }) { largeItem ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onPlayItem(largeItem); showStorageCleanerSheet = false }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(largeItem.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${largeItem.size / (1024 * 1024)} MB", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            mediaToDelete = largeItem
+                                            showStorageCleanerSheet = false
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete large file", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }

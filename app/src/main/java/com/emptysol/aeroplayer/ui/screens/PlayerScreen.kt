@@ -207,6 +207,51 @@ fun PlayerScreen(
         }
     }
 
+    var nightBoostEnabled by remember { mutableStateOf(false) }
+    var autoFrameRateEnabled by remember { mutableStateOf(true) }
+    var isLongPressSpeedBoostActive by remember { mutableStateOf(false) }
+    var preLongPressSpeed by remember { androidx.compose.runtime.mutableFloatStateOf(1.0f) }
+
+    // Night-Mode / Dialogue Loudness Boost via Android native LoudnessEnhancer
+    DisposableEffect(nightBoostEnabled, exoPlayer, effectiveEngine, hasRenderedFirstVideoFrame) {
+        var enhancer: android.media.audiofx.LoudnessEnhancer? = null
+        if (nightBoostEnabled && effectiveEngine != "VLC") {
+            runCatching {
+                val sessionId = exoPlayer.audioSessionId
+                if (sessionId != androidx.media3.common.C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                    enhancer = android.media.audiofx.LoudnessEnhancer(sessionId).apply {
+                        setTargetGain(450) // +4.5 dB dialogue & quiet-scene boost
+                        enabled = true
+                    }
+                }
+            }
+        }
+        onDispose {
+            runCatching {
+                enhancer?.enabled = false
+                enhancer?.release()
+            }
+        }
+    }
+
+    // Smart Display Refresh Rate Matching (Android 11+ Surface.setFrameRate)
+    LaunchedEffect(autoFrameRateEnabled, tracksUpdateTrigger, activePlayerViewRef, effectiveEngine, hasRenderedFirstVideoFrame) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && effectiveEngine != "VLC") {
+            runCatching {
+                val surfaceView = activePlayerViewRef?.videoSurfaceView as? android.view.SurfaceView
+                val surface = surfaceView?.holder?.surface
+                if (surface != null && surface.isValid) {
+                    val rawFps = exoPlayer.videoFormat?.frameRate ?: -1f
+                    val targetFps = if (autoFrameRateEnabled && rawFps in 12f..144f) rawFps else 0f
+                    surface.setFrameRate(
+                        targetFps,
+                        android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                    )
+                }
+            }
+        }
+    }
+
     // Session-based screen orientation override (not stored persistently)
     var sessionOrientation by remember {
         mutableStateOf(
@@ -2554,6 +2599,11 @@ fun PlayerScreen(
                                                 val thresholdX = width * 0.015f
                                                 val thresholdY = height * 0.015f
                                                 if (abs(totalDragX) > thresholdX || abs(totalDragY) > thresholdY) {
+                                                    if (isLongPressSpeedBoostActive) {
+                                                        isLongPressSpeedBoostActive = false
+                                                        val restoreSpd = preLongPressSpeed.coerceIn(0.25f, 4.0f)
+                                                        if (effectiveEngine == "VLC") vlcPlayer.setSpeed(restoreSpd) else exoPlayer.setPlaybackSpeed(restoreSpd)
+                                                    }
                                                     isControlsVisible = true
                                                     if (abs(totalDragY) > abs(totalDragX)) {
                                                         gestureSessionType = if (firstDown.position.x < width / 2) "brightness" else "volume"
@@ -2643,6 +2693,11 @@ fun PlayerScreen(
                                  }
                              } while (event.changes.any { it.pressed })
                              
+                             if (isLongPressSpeedBoostActive) {
+                                 isLongPressSpeedBoostActive = false
+                                 val restoreSpd = preLongPressSpeed.coerceIn(0.25f, 4.0f)
+                                 if (effectiveEngine == "VLC") vlcPlayer.setSpeed(restoreSpd) else exoPlayer.setPlaybackSpeed(restoreSpd)
+                             }
                              if (gestureSessionType == "seek") {
                                  val finalTarget = if (pendingGestureSeekTargetMs >= 0L) pendingGestureSeekTargetMs else scrubPosition
                                  if (finalTarget >= 0L) {
@@ -2666,6 +2721,15 @@ fun PlayerScreen(
                      }
                      .pointerInput(isLocked, effectiveEngine) {
                          detectTapGestures(
+                             onLongPress = {
+                                 if (!isLocked && gestureSessionType == "none" && !isLongPressSpeedBoostActive) {
+                                     val currentSpd = if (effectiveEngine == "VLC") vlcPlayer.playbackSpeed else exoPlayer.playbackParameters.speed
+                                     preLongPressSpeed = if (currentSpd > 0.1f) currentSpd else 1.0f
+                                     isLongPressSpeedBoostActive = true
+                                     hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                     if (effectiveEngine == "VLC") vlcPlayer.setSpeed(2.0f) else exoPlayer.setPlaybackSpeed(2.0f)
+                                 }
+                             },
                              onDoubleTap = { offset ->
                                  if (!isLocked) {
                                      val width = size.width
@@ -3194,6 +3258,43 @@ fun PlayerScreen(
                             color = Color.White,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            // Hold-to-2.0x Fast-Forward Floating Pill at Top Center
+            AnimatedVisibility(
+                visible = isLongPressSpeedBoostActive,
+                enter = fadeIn(tween(150)) + scaleIn(tween(150)),
+                exit = fadeOut(tween(150)) + scaleOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 18.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                    tonalElevation = 6.dp,
+                    modifier = Modifier.testTag("long_press_2x_speed_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FastForward,
+                            contentDescription = "2.0x Fast-Forward",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "2.0x Fast-Forward",
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
                         )
                     }
                 }
@@ -4962,6 +5063,74 @@ fun PlayerScreen(
             },
             onRemoveSavedAbLoop = { pair ->
                 savedAbLoops = savedAbLoops.filterNot { it == pair }
+            },
+            nightBoostEnabled = nightBoostEnabled,
+            onToggleNightBoost = { enabled ->
+                nightBoostEnabled = enabled
+                android.widget.Toast.makeText(
+                    context,
+                    if (enabled) "Night / Dialogue Boost ON (+4.5 dB)" else "Night / Dialogue Boost OFF",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            },
+            autoFrameRateEnabled = autoFrameRateEnabled,
+            onToggleAutoFrameRate = { enabled ->
+                autoFrameRateEnabled = enabled
+                android.widget.Toast.makeText(
+                    context,
+                    if (enabled) "Display frame-rate matching enabled" else "Display frame-rate matching disabled",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            },
+            onAutoMatchSubtitleHash = {
+                val rawPath = activeMediaItem.path
+                val videoFile = if (rawPath.isNotBlank()) java.io.File(rawPath) else null
+                if (videoFile != null && videoFile.exists()) {
+                    val movieHash = com.emptysol.aeroplayer.util.OpenSubtitlesHasher.computeHash(videoFile)
+                    val localMatches = com.emptysol.aeroplayer.util.OpenSubtitlesHasher.findMatchingLocalSubtitles(videoFile)
+                    if (localMatches.isNotEmpty()) {
+                        val bestSub = localMatches.first()
+                        val subUri = android.net.Uri.fromFile(bestSub).toString()
+                        viewModel.subtitleEngine.loadExternalSubtitle(
+                            context = context,
+                            uriString = subUri,
+                            encoding = prefs.subtitleEncoding,
+                            trackName = bestSub.name
+                        )
+                        viewModel.subtitleEngine.setEnabled(true)
+                        viewModel.subtitleEngine.setBitmapSubtitleActive(false)
+                        viewModel.updatePerVideoSubtitle(
+                            uriString = activeMediaItem.uriString,
+                            subtitleGroupIndex = -1,
+                            subtitleTrackIndex = -1,
+                            isDisabled = false,
+                            externalSubtitleUri = subUri
+                        )
+                        if (effectiveEngine == "VLC") {
+                            vlcPlayer.disableInternalSpu()
+                        }
+                        android.widget.Toast.makeText(
+                            context,
+                            "Auto-loaded ${bestSub.name} (Hash: ${movieHash ?: "N/A"})",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        val clipMgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        if (movieHash != null) {
+                            clipMgr?.setPrimaryClip(android.content.ClipData.newPlainText("OpenSubtitles Hash", movieHash))
+                        }
+                        showAdvancedControlsSheet = false
+                        showOnlineSubtitleDownloader = true
+                        android.widget.Toast.makeText(
+                            context,
+                            "OpenSubtitles Hash: ${movieHash ?: "unavailable"} (copied & ready for search)",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                } else {
+                    showAdvancedControlsSheet = false
+                    showOnlineSubtitleDownloader = true
+                }
             }
         )
     }
@@ -7404,6 +7573,7 @@ Subtitle for ${activeMediaItem.title} ($selectedLanguage)
                         label = { Text("All Queue Items", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(14.dp)) },
                         modifier = Modifier.weight(1f),
+                        border = null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
@@ -7416,6 +7586,7 @@ Subtitle for ${activeMediaItem.title} ($selectedLanguage)
                         label = { Text("Organised by Folder", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
                         leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(14.dp)) },
                         modifier = Modifier.weight(1f),
+                        border = null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
@@ -7657,7 +7828,6 @@ Subtitle for ${activeMediaItem.title} ($selectedLanguage)
                                         }
 
                                         if (isExpanded) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                                             Column(
                                                 modifier = Modifier.padding(6.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -8802,7 +8972,7 @@ fun PlayerRightSideDrawer(
         enter = fadeIn(animationSpec = tween(220)),
         exit = fadeOut(animationSpec = tween(180))
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.55f))
@@ -8813,11 +8983,17 @@ fun PlayerRightSideDrawer(
                 ),
             contentAlignment = Alignment.CenterEnd
         ) {
+            // Dynamic responsive drawer width so options never squeeze on portrait or compact screens
+            val drawerWidth = when {
+                maxWidth < 480.dp -> (maxWidth * 0.85f).coerceIn(280.dp, 360.dp)
+                maxWidth < 760.dp -> (maxWidth * 0.62f).coerceIn(310.dp, 400.dp)
+                else -> (maxWidth * 0.44f).coerceIn(330.dp, 430.dp)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(0.30f)
-                    .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
+                    .width(drawerWidth)
+                    .clip(RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
                     .background(MaterialTheme.colorScheme.surface)
                     .clickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
