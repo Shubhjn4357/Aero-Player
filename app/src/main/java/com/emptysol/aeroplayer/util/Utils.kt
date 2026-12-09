@@ -211,9 +211,10 @@ object StreamPlaylistParser {
         defaultIsVideo: Boolean = true
     ): List<StreamPlaylistItem> = withContext(Dispatchers.IO) {
         val result = mutableListOf<StreamPlaylistItem>()
+        var connection: HttpURLConnection? = null
         try {
             val url = URL(parentUrl)
-            val connection = (url.openConnection() as HttpURLConnection).apply {
+            connection = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("User-Agent", "AeroPlayer/1.0")
@@ -264,6 +265,10 @@ object StreamPlaylistParser {
             }
         } catch (e: Exception) {
             e.printStackTrace()
+        } finally {
+            try {
+                connection?.disconnect()
+            } catch (_: Throwable) {}
         }
         if (result.isEmpty()) {
             result.add(
@@ -323,6 +328,9 @@ object NetworkCastScanner {
         kotlinx.coroutines.SupervisorJob() + Dispatchers.Main + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
     )
 
+    private var devicesCollectorJob: kotlinx.coroutines.Job? = null
+    private var scanningCollectorJob: kotlinx.coroutines.Job? = null
+
     fun startScan(context: Context? = null) {
         if (context != null && castManager == null) {
             castManager = com.emptysol.aeroplayer.cast.CastManager.getInstance(context)
@@ -330,17 +338,21 @@ object NetworkCastScanner {
         val mgr = castManager
         if (mgr != null) {
             mgr.startScan()
-            scannerScope.launch {
-                mgr.discoveredDevices.collect { list ->
-                    if (list.isNotEmpty()) {
-                        _discoveredDevices.value = list.map {
-                            NetworkCastDevice(it.name, it.ipAddress, it.port, it.protocol, it.serviceType)
+            if (devicesCollectorJob?.isActive != true) {
+                devicesCollectorJob = scannerScope.launch {
+                    mgr.discoveredDevices.collect { list ->
+                        if (list.isNotEmpty()) {
+                            _discoveredDevices.value = list.map {
+                                NetworkCastDevice(it.name, it.ipAddress, it.port, it.protocol, it.serviceType)
+                            }
                         }
                     }
                 }
             }
-            scannerScope.launch {
-                mgr.isScanning.collect { _isScanning.value = it }
+            if (scanningCollectorJob?.isActive != true) {
+                scanningCollectorJob = scannerScope.launch {
+                    mgr.isScanning.collect { _isScanning.value = it }
+                }
             }
         } else {
             _isScanning.value = true

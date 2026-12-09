@@ -344,6 +344,7 @@ class RemoteAccessServer(
             <div id="list"></div>
           </div>
           <script>
+            function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
             function hdr(){return {'Content-Type':'application/json','X-Aero-Pin':document.getElementById('pin').value||''};}
             async function addTorrent(){
               const uri=document.getElementById('uri').value.trim();
@@ -363,7 +364,8 @@ class RemoteAccessServer(
               const data=await r.json();
               el.innerHTML=(data.torrents||[]).map(t=>{
                 const pct=t.totalBytes>0?Math.round((t.downloadedBytes*100)/t.totalBytes):0;
-                return '<div class="card"><strong>'+t.title+'</strong><div class="meta">'+t.status+' • '+pct+'% • Peers: '+t.peerCount+' • DL: '+Math.round(t.downloadRateBps/1024)+' KB/s</div><progress value="'+pct+'" max="100"></progress><div style="margin-top:10px"><button class="sec" onclick="act(\'/api/pause\',\''+t.infoHash+'\')">Pause</button><button onclick="act(\'/api/resume\',\''+t.infoHash+'\')">Resume</button><button class="sec" onclick="act(\'/api/remove\',\''+t.infoHash+'\')">Remove</button></div></div>';
+                const safeHash=String(t.infoHash||'').replace(/[^a-fA-F0-9]/g,'');
+                return '<div class="card"><strong>'+esc(t.title)+'</strong><div class="meta">'+esc(t.status)+' • '+pct+'% • Peers: '+Number(t.peerCount||0)+' • DL: '+Math.round(Number(t.downloadRateBps||0)/1024)+' KB/s</div><progress value="'+pct+'" max="100"></progress><div style="margin-top:10px"><button class="sec" onclick="act(\'/api/pause\',\''+safeHash+'\')">Pause</button><button onclick="act(\'/api/resume\',\''+safeHash+'\')">Resume</button><button class="sec" onclick="act(\'/api/remove\',\''+safeHash+'\')">Remove</button></div></div>';
               }).join('')||'<div class="card">No active torrents.</div>';
             }
             refresh();

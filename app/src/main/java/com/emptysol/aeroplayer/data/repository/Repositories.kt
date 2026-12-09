@@ -511,12 +511,8 @@ class MediaRepository(private val mediaDao: MediaDao) : IMediaRepository {
         MediaCacheManager.saveCachedMedia(context, verifiedList)
         MediaCacheManager.setLastScanTimestamp(context, System.currentTimeMillis())
 
-        // Preload thumbnails in background once after scan completes
-        CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
-            try {
-                com.emptysol.aeroplayer.ui.screens.ThumbnailManager.preloadThumbnails(context, verifiedList)
-            } catch (_: Exception) {}
-        }
+        // Preload thumbnails on ThumbnailManager's single shared scope (skipped while video playback is active)
+        com.emptysol.aeroplayer.ui.screens.ThumbnailManager.schedulePreload(context.applicationContext, verifiedList)
     }
 }
 

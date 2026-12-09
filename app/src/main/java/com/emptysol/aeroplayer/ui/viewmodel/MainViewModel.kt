@@ -167,102 +167,208 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _folderPathSegments.value = emptyList()
     }
 
+    private val _exoPlayerGeneration = MutableStateFlow(0)
+    val exoPlayerGeneration: StateFlow<Int> = _exoPlayerGeneration.asStateFlow()
+
+    private val _preferSoftwareVideoDecoder = MutableStateFlow(false)
+    val preferSoftwareVideoDecoder: StateFlow<Boolean> = _preferSoftwareVideoDecoder.asStateFlow()
+
     private var _exoPlayerInstance: ExoPlayer? = null
     val isExoInitialized: Boolean
         get() = _exoPlayerInstance != null
     val exoPlayer: ExoPlayer
         get() {
             if (_exoPlayerInstance == null) {
-                try {
-                    val audioAttributes = AudioAttributes.Builder()
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                        .setUsage(C.USAGE_MEDIA)
-                        .build()
-                    val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(
-                            15000, // minBufferMs (15s robust buffer prevents stall on pause/unpause)
-                            50000, // maxBufferMs (50s)
-                            1000,  // bufferForPlaybackMs (1s responsive startup)
-                            2000   // bufferForPlaybackAfterRebufferMs (2s)
-                        )
-                        .setBackBuffer(5000, true)
-                        .setPrioritizeTimeOverSizeThresholds(true)
-                        .build()
-                    val appContext: android.content.Context = getApplication()
-                    val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(appContext) {
-                        override fun buildAudioRenderers(
-                            context: android.content.Context,
-                            extensionRendererMode: Int,
-                            mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
-                            enableDecoderFallback: Boolean,
-                            audioSink: androidx.media3.exoplayer.audio.AudioSink,
-                            eventHandler: android.os.Handler,
-                            eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener,
-                            out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
-                        ) {
-                            super.buildAudioRenderers(
-                                context,
-                                extensionRendererMode,
-                                mediaCodecSelector,
-                                enableDecoderFallback,
-                                audioSink,
-                                eventHandler,
-                                eventListener,
-                                out
-                            )
-                            val hasFfmpeg = out.any { it is androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer }
-                            if (!hasFfmpeg && androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()) {
-                                try {
-                                    out.add(androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
-                                    android.util.Log.i("MainViewModel", "Attached FfmpegAudioRenderer extension to ExoPlayer renderers")
-                                } catch (e: Throwable) {
-                                    android.util.Log.w("MainViewModel", "Failed to explicitly instantiate FfmpegAudioRenderer: ${e.message}", e)
-                                }
-                            }
-                        }
-                    }
-                        .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-                        .setEnableDecoderFallback(true)
-                        .setEnableAudioFloatOutput(true)
-                        .setEnableAudioTrackPlaybackParams(true)
-
-                    try {
-                        if (androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()) {
-                            android.util.Log.i("MainViewModel", "Media3 FFmpeg extension active. Version: ${androidx.media3.decoder.ffmpeg.FfmpegLibrary.getVersion()}, supports TrueHD: ${androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat("audio/true-hd")}")
-                        }
-                    } catch (e: Throwable) {
-                        android.util.Log.w("MainViewModel", "FFmpegLibrary check: ${e.message}")
-                    }
-                    val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
-                        .setConstantBitrateSeekingEnabled(true)
-                    val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-                        appContext,
-                        extractorsFactory
-                    )
-                    _exoPlayerInstance = ExoPlayer.Builder(appContext, renderersFactory, mediaSourceFactory)
-                        .setAudioAttributes(audioAttributes, true)
-                        .setHandleAudioBecomingNoisy(true)
-                        .setLoadControl(loadControl)
-                        .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
-                        .build().apply {
-                            playWhenReady = true
-                            addListener(object : androidx.media3.common.Player.Listener {
-                                override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                                    attachEqualizerToAudioSession(audioSessionId)
-                                }
-                            })
-                        }
-                } catch (e: Throwable) {
-                    android.util.Log.e("MainViewModel", "Failed to build ExoPlayer with custom attributes: ${e.message}", e)
-                    val fallbackContext: android.content.Context = getApplication()
-                    _exoPlayerInstance = ExoPlayer.Builder(fallbackContext).build().apply {
-                        playWhenReady = true
-                    }
-                }
+                _exoPlayerInstance = buildExoPlayer(_preferSoftwareVideoDecoder.value)
                 PlayerControlBridge.exoPlayerRef = WeakReference(_exoPlayerInstance)
             }
             return _exoPlayerInstance!!
         }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun buildExoPlayer(preferSoftwareVideoDecoder: Boolean): ExoPlayer {
+        return try {
+            val audioAttributes = AudioAttributes.Builder()
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .setUsage(C.USAGE_MEDIA)
+                .build()
+            val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    15000, // minBufferMs (15s robust buffer prevents stall on pause/unpause)
+                    50000, // maxBufferMs (50s)
+                    1000,  // bufferForPlaybackMs (1s responsive startup)
+                    2000   // bufferForPlaybackAfterRebufferMs (2s)
+                )
+                .setBackBuffer(5000, true)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+            val appContext: android.content.Context = getApplication()
+            val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(appContext) {
+                override fun buildAudioRenderers(
+                    context: android.content.Context,
+                    extensionRendererMode: Int,
+                    mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                    enableDecoderFallback: Boolean,
+                    audioSink: androidx.media3.exoplayer.audio.AudioSink,
+                    eventHandler: android.os.Handler,
+                    eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener,
+                    out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+                ) {
+                    super.buildAudioRenderers(
+                        context,
+                        extensionRendererMode,
+                        mediaCodecSelector,
+                        enableDecoderFallback,
+                        audioSink,
+                        eventHandler,
+                        eventListener,
+                        out
+                    )
+                    val hasFfmpeg = out.any { it is androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer }
+                    if (!hasFfmpeg && androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()) {
+                        try {
+                            out.add(androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+                            android.util.Log.i("MainViewModel", "Attached FfmpegAudioRenderer extension to ExoPlayer renderers")
+                        } catch (e: Throwable) {
+                            android.util.Log.w("MainViewModel", "Failed to explicitly instantiate FfmpegAudioRenderer: ${e.message}", e)
+                        }
+                    }
+                }
+            }
+                .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setEnableDecoderFallback(true)
+                .setEnableAudioFloatOutput(true)
+                .setEnableAudioTrackPlaybackParams(true)
+
+            if (preferSoftwareVideoDecoder) {
+                renderersFactory.setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                    val allCodecs = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT
+                        .getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+                    if (mimeType.startsWith("video/", ignoreCase = true) && allCodecs.size > 1) {
+                        val (swCodecs, hwCodecs) = allCodecs.partition { info ->
+                            val lower = info.name.lowercase()
+                            !info.hardwareAccelerated ||
+                                lower.startsWith("c2.android.") ||
+                                lower.startsWith("omx.google.") ||
+                                lower.contains(".sw.")
+                        }
+                        if (swCodecs.isNotEmpty()) swCodecs + hwCodecs else allCodecs
+                    } else {
+                        allCodecs
+                    }
+                }
+            }
+
+            try {
+                if (androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()) {
+                    android.util.Log.i("MainViewModel", "Media3 FFmpeg extension active. Version: ${androidx.media3.decoder.ffmpeg.FfmpegLibrary.getVersion()}, supports TrueHD: ${androidx.media3.decoder.ffmpeg.FfmpegLibrary.supportsFormat("audio/true-hd")}")
+                }
+            } catch (e: Throwable) {
+                android.util.Log.w("MainViewModel", "FFmpegLibrary check: ${e.message}")
+            }
+            val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+            val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                appContext,
+                extractorsFactory
+            )
+            ExoPlayer.Builder(appContext, renderersFactory, mediaSourceFactory)
+                .setAudioAttributes(audioAttributes, true)
+                .setHandleAudioBecomingNoisy(true)
+                .setLoadControl(loadControl)
+                .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
+                .build().apply {
+                    playWhenReady = true
+                    addListener(object : androidx.media3.common.Player.Listener {
+                        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                            attachEqualizerToAudioSession(audioSessionId)
+                        }
+                    })
+                }
+        } catch (e: Throwable) {
+            android.util.Log.e("MainViewModel", "Failed to build ExoPlayer with custom attributes: ${e.message}", e)
+            val fallbackContext: android.content.Context = getApplication()
+            ExoPlayer.Builder(fallbackContext).build().apply {
+                playWhenReady = true
+            }
+        }
+    }
+
+    /**
+     * Fully tears down and recreates ExoPlayer so a wedged vendor hardware MediaCodec
+     * or stale surface session can recover cleanly (optionally prioritizing software video decoders).
+     */
+    fun resetExoPlayer(preferSoftwareVideoDecoder: Boolean = false): ExoPlayer {
+        _preferSoftwareVideoDecoder.value = preferSoftwareVideoDecoder
+        try {
+            exoEqualizer?.release()
+        } catch (_: Throwable) {}
+        exoEqualizer = null
+        attachedAudioSessionId = 0
+        try {
+            _exoPlayerInstance?.apply {
+                stop()
+                clearVideoSurface()
+                clearMediaItems()
+                release()
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("MainViewModel", "Error tearing down previous ExoPlayer during reset: ${e.message}")
+        }
+        _exoPlayerInstance = null
+        lastLoadedPlayerUri = null
+        lastLoadedEngineType = null
+        val fresh = buildExoPlayer(preferSoftwareVideoDecoder)
+        _exoPlayerInstance = fresh
+        PlayerControlBridge.exoPlayerRef = WeakReference(fresh)
+        _exoPlayerGeneration.value = _exoPlayerGeneration.value + 1
+        return fresh
+    }
+
+    /**
+     * Releases hardware video decoder and surface held by the inactive engine when switching engines.
+     */
+    fun releaseInactiveVideoDecoder(activeEngine: String) {
+        if (activeEngine == "VLC") {
+            _exoPlayerInstance?.let { exo ->
+                try {
+                    exo.stop()
+                    exo.clearVideoSurface()
+                    exo.clearMediaItems()
+                } catch (_: Throwable) {}
+            }
+        } else {
+            _vlcPlayerInstance?.let { vlc ->
+                try {
+                    vlc.stop()
+                    vlc.detachSurface()
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    /**
+     * Releases hardware MediaCodec pipelines and video surfaces when leaving the video player
+     * (not in PiP or background audio) so Android's codec HAL pool is never exhausted across sessions.
+     */
+    fun releaseVideoDecodersOnExit() {
+        _exoPlayerInstance?.let { exo ->
+            try {
+                exo.stop()
+                exo.clearVideoSurface()
+                exo.clearMediaItems()
+            } catch (_: Throwable) {}
+        }
+        _vlcPlayerInstance?.let { vlc ->
+            try {
+                vlc.stop()
+                vlc.detachSurface()
+            } catch (_: Throwable) {}
+        }
+        lastLoadedPlayerUri = null
+        lastLoadedEngineType = null
+        _isPlaying.value = false
+    }
 
     private var exoEqualizer: android.media.audiofx.Equalizer? = null
     private var attachedAudioSessionId: Int = 0

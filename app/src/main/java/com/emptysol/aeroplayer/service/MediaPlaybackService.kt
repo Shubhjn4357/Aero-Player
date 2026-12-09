@@ -206,7 +206,15 @@ class MediaPlaybackService : Service() {
         } else {
             val fallback = activeNotification ?: createFallbackNotification(this)
             try {
-                startForeground(NOTIFICATION_ID, fallback)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        fallback,
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, fallback)
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
             }

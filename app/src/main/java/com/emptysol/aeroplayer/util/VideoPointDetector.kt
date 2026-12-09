@@ -181,8 +181,8 @@ object VideoPointDetector {
         val uri = try { Uri.parse(uriString) } catch (e: Exception) { return@withContext emptyList() }
         val results = mutableListOf<NativeChapterRaw>()
 
+        val extractor = MediaExtractor()
         try {
-            val extractor = MediaExtractor()
             if (uri.scheme == "content" || uri.scheme == "file") {
                 extractor.setDataSource(context, uri, null)
             } else if (!path.isNullOrBlank() && java.io.File(path).let { it.exists() && it.canRead() }) {
@@ -243,8 +243,12 @@ object VideoPointDetector {
                     if (results.size >= 2) break
                 }
             }
-            extractor.release()
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Throwable) {}
+        }
 
         // Also inspect local MP4 'chpl' chapter list box if present in moov/udta
         if (results.isEmpty()) {

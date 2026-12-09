@@ -113,10 +113,24 @@ object ThumbnailManager {
         null
     }
 
+    private var preloadJob: kotlinx.coroutines.Job? = null
+
+    fun schedulePreload(context: android.content.Context, items: List<MediaEntity>) {
+        preloadJob?.cancel()
+        preloadJob = thumbnailIoScope.launch {
+            try {
+                preloadThumbnails(context, items)
+            } catch (_: Throwable) {}
+        }
+    }
+
     suspend fun preloadThumbnails(context: android.content.Context, items: List<MediaEntity>) = withContext(Dispatchers.IO) {
         val uncached = items.take(30).filter { globalThumbnailCache.get(it.uriString) == null }
         // Preload in controlled parallel chunks of 2 workers to eliminate frame drops
+        // Skip hardware video decoding while active video playback holds the device MediaCodec pool
         uncached.chunked(2).forEach { chunk ->
+            val activePlayerRunning = com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.viewModelRef?.get()?.isPlaying?.value == true
+            if (activePlayerRunning) return@withContext
             chunk.map { item ->
                 async {
                     try {

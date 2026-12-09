@@ -58,6 +58,11 @@ fun VlcPlayerView(
                     }
 
                     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                        if (!vlcPlayer.isSurfaceAttached(surfaceView) && holder.surface.isValid) {
+                            vlcPlayer.attachSurface(surfaceView, holder)
+                            vlcPlayer.setAspectRatio(latestAspectRatio)
+                            vlcPlayer.setScale(latestScale)
+                        }
                         vlcPlayer.onSurfaceSizeChanged(width, height)
                     }
 
@@ -71,15 +76,18 @@ fun VlcPlayerView(
         },
         update = { frameLayout ->
             val surfaceView = boundSurfaceView ?: (frameLayout.getChildAt(0) as? SurfaceView)
-            if (surfaceView != null && boundSurfaceView !== surfaceView) {
+            if (surfaceView != null) {
                 boundSurfaceView = surfaceView
-                if (surfaceView.holder.surface.isValid) {
+                if (surfaceView.holder.surface.isValid && !vlcPlayer.isSurfaceAttached(surfaceView)) {
                     vlcPlayer.attachSurface(surfaceView, surfaceView.holder)
+                    vlcPlayer.setAspectRatio(latestAspectRatio)
+                    vlcPlayer.setScale(latestScale)
                 }
             }
         },
         onRelease = {
-            // Surface lifecycle is managed via holder callback and DisposableEffect
+            boundSurfaceView?.let { vlcPlayer.detachSurface(it) }
+            boundSurfaceView = null
         },
         modifier = modifier
     )

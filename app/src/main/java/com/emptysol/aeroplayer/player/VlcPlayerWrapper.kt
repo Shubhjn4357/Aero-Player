@@ -246,7 +246,12 @@ class VlcPlayerWrapper(private val context: Context) {
         if (!isNoisyReceiverRegistered) {
             try {
                 val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-                context.registerReceiver(audioBecomingNoisyReceiver, filter)
+                androidx.core.content.ContextCompat.registerReceiver(
+                    context,
+                    audioBecomingNoisyReceiver,
+                    filter,
+                    androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+                )
                 isNoisyReceiverRegistered = true
             } catch (e: Exception) {}
         }
@@ -274,6 +279,14 @@ class VlcPlayerWrapper(private val context: Context) {
     var onCompletion: (() -> Unit)? = null
     var onErrorOccurred: ((errorMessage: String) -> Unit)? = null
     var onTracksChanged: (() -> Unit)? = null
+    var onVoutChanged: ((voutCount: Int) -> Unit)? = null
+
+    @Volatile
+    var activeVoutCount: Int = 0
+        private set
+
+    @Volatile
+    private var forceSoftwareDecoderMode: Boolean = false
 
     private var attachedLayout: VLCVideoLayout? = null
     private var attachedSurfaceView: SurfaceView? = null
@@ -336,7 +349,10 @@ class VlcPlayerWrapper(private val context: Context) {
         options.add("--file-caching=2000")
         options.add("--clock-jitter=0")
         options.add("--avcodec-threads=0")
-        options.add("--vout=android_display,gles2")
+        if (forceSoftwareDecoderMode) {
+            // Bypass wedged vendor MediaCodec HAL by forcing LibVLC FFmpeg software decoder
+            options.add("--codec=avcodec,all")
+        }
         // Prevent LibVLC from silently auto-loading sidecar subtitle files alongside UnifiedSubtitleOverlay
         options.add("--no-sub-autodetect-file")
 
@@ -529,9 +545,11 @@ class VlcPlayerWrapper(private val context: Context) {
                         }
                     }
                     MediaPlayer.Event.Vout -> {
+                        activeVoutCount = event.voutCount
                         try {
                             player.updateVideoSurfaces()
                         } catch (_: Exception) {}
+                        onVoutChanged?.invoke(event.voutCount)
                     }
                     MediaPlayer.Event.EndReached -> {
                         isPlaying = false
@@ -606,6 +624,14 @@ class VlcPlayerWrapper(private val context: Context) {
         }
     }
 
+    fun isSurfaceAttached(surfaceView: SurfaceView): Boolean {
+        return try {
+            attachedSurfaceView === surfaceView && mediaPlayer?.vlcVout?.areViewsAttached() == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun attachSurface(surfaceView: SurfaceView, holder: SurfaceHolder) {
         try {
             val player = mediaPlayer ?: run {
@@ -623,6 +649,9 @@ class VlcPlayerWrapper(private val context: Context) {
                     lastWindowHeight = h
                     vlcVout.setWindowSize(w, h)
                 }
+                try {
+                    player.updateVideoSurfaces()
+                } catch (_: Exception) {}
                 return
             }
 
@@ -638,8 +667,48 @@ class VlcPlayerWrapper(private val context: Context) {
                 lastWindowHeight = surfaceView.height
                 vlcVout.setWindowSize(surfaceView.width, surfaceView.height)
             }
+            try {
+                player.updateVideoSurfaces()
+            } catch (_: Exception) {}
         } catch (e: Exception) {
             Log.e(TAG, "Error attaching SurfaceView to LibVLC", e)
+        }
+    }
+
+    /**
+     * Cleanly resets the native LibVLC + MediaPlayer instance (optionally forcing software decoding)
+     * so a stuck hardware decoder or stale vout recovers without requiring a phone reboot.
+     */
+    suspend fun resetEngine(forceSoftwareDecoding: Boolean = false) = withContext(Dispatchers.IO) {
+        forceSoftwareDecoderMode = forceSoftwareDecoding
+        activeVoutCount = 0
+        val savedSurface = attachedSurfaceView
+        val savedHolder = attachedSurfaceHolder
+        val savedLayout = attachedLayout
+        try {
+            mediaPlayer?.setEventListener(null)
+            mediaPlayer?.stop()
+        } catch (_: Exception) {}
+        withContext(Dispatchers.Main) {
+            detachSurface()
+            detachLayout()
+        }
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {}
+        mediaPlayer = null
+        try {
+            libVLC?.release()
+        } catch (_: Exception) {}
+        libVLC = null
+        isInitialized.set(false)
+        initLibVlcSync()
+        withContext(Dispatchers.Main) {
+            if (savedSurface != null && savedHolder != null && savedHolder.surface.isValid) {
+                attachSurface(savedSurface, savedHolder)
+            } else if (savedLayout != null) {
+                attachLayout(savedLayout)
+            }
         }
     }
 
@@ -651,6 +720,7 @@ class VlcPlayerWrapper(private val context: Context) {
                 lastWindowHeight = height
                 player.vlcVout.setWindowSize(width, height)
             }
+            player.updateVideoSurfaces()
         } catch (e: Exception) {
             Log.e(TAG, "Error updating window size on LibVLC vlcVout", e)
         }
@@ -722,25 +792,33 @@ class VlcPlayerWrapper(private val context: Context) {
 
     fun refreshVideoSurface() {
         val surface = attachedSurfaceView
+        val holder = attachedSurfaceHolder
         val layout = attachedLayout
         val player = mediaPlayer ?: return
         playerScope.launch(Dispatchers.Main) {
             try {
-                if (surface != null) {
+                if (surface != null && (holder?.surface?.isValid == true || surface.holder.surface.isValid)) {
                     val vlcVout = player.vlcVout
-                    if (!vlcVout.areViewsAttached()) {
-                        vlcVout.setVideoView(surface)
-                        vlcVout.attachViews()
-                        if (surface.width > 0 && surface.height > 0) {
-                            vlcVout.setWindowSize(surface.width, surface.height)
-                        }
+                    if (vlcVout.areViewsAttached()) {
+                        vlcVout.detachViews()
                     }
+                    vlcVout.setVideoView(surface)
+                    vlcVout.attachViews()
+                    if (surface.width > 0 && surface.height > 0) {
+                        lastWindowWidth = surface.width
+                        lastWindowHeight = surface.height
+                        vlcVout.setWindowSize(surface.width, surface.height)
+                    }
+                    player.updateVideoSurfaces()
                 } else if (layout != null) {
                     if (!player.vlcVout.areViewsAttached()) {
                         player.attachViews(layout, null, true, false)
                     }
+                    player.updateVideoSurfaces()
                     layout.requestLayout()
                     layout.invalidate()
+                } else {
+                    player.updateVideoSurfaces()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error refreshing video surface", e)
@@ -767,7 +845,8 @@ class VlcPlayerWrapper(private val context: Context) {
         subtitleVerticalOffset: Float = currentSubtitleVerticalOffset,
         subtitleOpacity: Float = currentSubtitleOpacity,
         subtitleBgOpacity: Float = currentSubtitleBgOpacity,
-        subtitleFontStyle: String = currentSubtitleFontStyle
+        subtitleFontStyle: String = currentSubtitleFontStyle,
+        hardwareAccelerated: Boolean = !forceSoftwareDecoderMode
     ) = withContext(Dispatchers.IO) {
         hasRetriedWithSoftwareDecoder = false
         ensureInitialized()
@@ -776,7 +855,7 @@ class VlcPlayerWrapper(private val context: Context) {
         playMediaUriInternal(
             uriString = uriString,
             path = path,
-            hardwareAccelerated = true,
+            hardwareAccelerated = hardwareAccelerated,
             initialSeekMs = initialSeekMs,
             subtitleSizeSp = subtitleSizeSp,
             subtitleTextColorHex = subtitleTextColorHex,
@@ -1107,18 +1186,15 @@ class VlcPlayerWrapper(private val context: Context) {
                 media.addOption(":start-time=$startSec")
             }
 
+            activeVoutCount = 0
             player.media = media
+            // Use non-blocking async parse so slow storage/streams never stall playback startup on a black screen
             try {
-                if (isRemote) {
-                    media.parse(org.videolan.libvlc.interfaces.IMedia.Parse.ParseNetwork)
-                } else {
-                    media.parse(org.videolan.libvlc.interfaces.IMedia.Parse.ParseLocal)
-                }
-            } catch (e: Exception) {
-                try {
-                    media.parseAsync(if (isRemote) org.videolan.libvlc.interfaces.IMedia.Parse.ParseNetwork else org.videolan.libvlc.interfaces.IMedia.Parse.ParseLocal)
-                } catch (ex: Exception) {}
-            }
+                media.parseAsync(
+                    if (isRemote) org.videolan.libvlc.interfaces.IMedia.Parse.ParseNetwork
+                    else org.videolan.libvlc.interfaces.IMedia.Parse.ParseLocal
+                )
+            } catch (_: Exception) {}
             media.release()
 
             // Ensure views attached on Main thread if SurfaceView or layout already available
@@ -1129,13 +1205,14 @@ class VlcPlayerWrapper(private val context: Context) {
                     try {
                         if (surface != null) {
                             val vlcVout = player.vlcVout
-                            if (!vlcVout.areViewsAttached()) {
+                            if (!vlcVout.areViewsAttached() && surface.holder.surface.isValid) {
                                 vlcVout.setVideoView(surface)
                                 vlcVout.attachViews()
                                 if (surface.width > 0 && surface.height > 0) {
                                     vlcVout.setWindowSize(surface.width, surface.height)
                                 }
                             }
+                            player.updateVideoSurfaces()
                         } else if (layout != null) {
                             if (!player.vlcVout.areViewsAttached()) {
                                 player.attachViews(layout, null, true, true)
@@ -1618,11 +1695,14 @@ class VlcPlayerWrapper(private val context: Context) {
                 currentAfd?.close()
             } catch (e: Exception) {}
             currentAfd = null
+            mediaPlayer?.setEventListener(null)
             mediaPlayer?.stop()
             mediaPlayer?.release()
             mediaPlayer = null
             libVLC?.release()
             libVLC = null
+            isInitialized.set(false)
+            activeVoutCount = 0
         } catch (e: Exception) {
             Log.e(TAG, "Error releasing LibVLC resources", e)
         }

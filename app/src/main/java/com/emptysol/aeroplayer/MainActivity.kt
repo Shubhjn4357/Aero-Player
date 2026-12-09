@@ -208,12 +208,15 @@ class MainActivity : ComponentActivity() {
                     mainViewModel.torrentEngineManager.addTorrentFromInput(uriStr)
                 }
             } else {
+                val mimeType = intent.type
+                intent.data = null
+                intent.action = null
                 lifecycleScope.launch(Dispatchers.IO) {
                     try {
                         val mediaEntity = com.emptysol.aeroplayer.util.CategoryMetadataManager.createMediaEntityFromIntent(
                             context = applicationContext,
                             uri = uri,
-                            intentMimeType = intent.type
+                            intentMimeType = mimeType
                         )
                         withContext(Dispatchers.Main) {
                             mainViewModel.setPlayingItem(mediaEntity)

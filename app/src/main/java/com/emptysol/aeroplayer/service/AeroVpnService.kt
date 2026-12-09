@@ -24,8 +24,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
@@ -243,12 +246,15 @@ class AeroVpnService : VpnService() {
             val srcPort = ((packet[ihl].toInt() and 0xFF) shl 8) or (packet[ihl + 1].toInt() and 0xFF)
             val dnsPayload = packet.copyOfRange(dnsOffset, dnsOffset + dnsLen)
 
+            if (!dnsForwardSemaphore.tryAcquire()) {
+                continue
+            }
             serviceScope.launch {
                 try {
                     val queriedDomain = parseDnsQuestionDomain(dnsPayload, 0, dnsPayload.size)
                     val dnsResponse = if (blockTrackers && queriedDomain != null && isBlockedTrackerDomain(queriedDomain)) {
                         val bCount = blockedCounter.incrementAndGet()
-                        _state.value = _state.value.copy(queriesBlocked = bCount)
+                        _state.update { it.copy(queriesBlocked = bCount) }
                         buildNxDomainDnsResponse(dnsPayload)
                     } else {
                         forwardDnsQueryProtected(
@@ -260,7 +266,7 @@ class AeroVpnService : VpnService() {
                     if (dnsResponse != null && dnsResponse.isNotEmpty()) {
                         val count = forwardedCounter.incrementAndGet()
                         if (count <= 5L || count % 5L == 0L) {
-                            _state.value = _state.value.copy(queriesForwarded = count)
+                            _state.update { it.copy(queriesForwarded = count) }
                         }
                         val replyPacket = buildIpv4UdpResponsePacket(
                             srcIp = dstIp,
@@ -276,10 +282,14 @@ class AeroVpnService : VpnService() {
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
+                } finally {
+                    dnsForwardSemaphore.release()
                 }
             }
         }
     }
+
+    private val dnsForwardSemaphore = Semaphore(32)
 
     private fun forwardDnsQueryProtected(dnsQuery: ByteArray, upstreamIp: String): ByteArray? {
         var socket: DatagramSocket? = null

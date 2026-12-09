@@ -569,6 +569,8 @@ class LocalHttpMediaServer(
     private val preferredPort: Int = 8089
 ) {
     private var serverSocket: ServerSocket? = null
+    private var clientExecutor: java.util.concurrent.ExecutorService? = null
+    @Volatile
     private var isRunning = false
     var port: Int = preferredPort
         private set
@@ -581,13 +583,19 @@ class LocalHttpMediaServer(
                 ServerSocket(0) // Random available port fallback
             }
             port = serverSocket?.localPort ?: preferredPort
+            clientExecutor = java.util.concurrent.Executors.newFixedThreadPool(8)
             isRunning = true
 
             Thread {
                 while (isRunning) {
                     try {
                         val client = serverSocket?.accept() ?: break
-                        Thread { handleClient(client) }.start()
+                        val exec = clientExecutor
+                        if (exec != null && !exec.isShutdown) {
+                            exec.execute { handleClient(client) }
+                        } else {
+                            try { client.close() } catch (_: Exception) {}
+                        }
                     } catch (e: Exception) {
                         if (!isRunning) break
                     }
@@ -609,6 +617,26 @@ class LocalHttpMediaServer(
         } catch (e: Exception) {
             // Ignored
         }
+        try {
+            clientExecutor?.shutdownNow()
+        } catch (_: Exception) {}
+        clientExecutor = null
+    }
+
+    private fun skipFully(stream: java.io.InputStream, bytesToSkip: Long): Boolean {
+        var remaining = bytesToSkip
+        val discard = ByteArray(8192)
+        while (remaining > 0L) {
+            val skipped = stream.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                val read = stream.read(discard, 0, minOf(discard.size.toLong(), remaining).toInt())
+                if (read < 0) return false
+                remaining -= read
+            }
+        }
+        return true
     }
 
     private fun handleClient(socket: Socket) {
@@ -642,13 +670,17 @@ class LocalHttpMediaServer(
 
             val mimeType = media.mimeType ?: if (media.isVideo) "video/mp4" else "audio/mpeg"
 
-            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=") && fileLength > 0L) {
                 // Partial Content 206
-                val rangeValue = rangeHeader.substringAfter("bytes=")
+                val rangeValue = rangeHeader.substringAfter("bytes=").substringBefore(",")
                 val parts = rangeValue.split("-")
-                val start = parts[0].toLongOrNull() ?: 0L
-                val end = if (parts.size > 1 && parts[1].isNotEmpty()) parts[1].toLongOrNull() ?: (fileLength - 1) else (fileLength - 1)
-                val contentLength = end - start + 1
+                val start = (parts[0].toLongOrNull() ?: 0L).coerceIn(0L, fileLength - 1L)
+                val end = (if (parts.size > 1 && parts[1].isNotEmpty()) {
+                    parts[1].toLongOrNull() ?: (fileLength - 1L)
+                } else {
+                    fileLength - 1L
+                }).coerceIn(start, fileLength - 1L)
+                val contentLength = (end - start + 1L).coerceAtLeast(1L)
 
                 val header = StringBuilder().apply {
                     append("HTTP/1.1 206 Partial Content\r\n")
@@ -656,14 +688,14 @@ class LocalHttpMediaServer(
                     append("Accept-Ranges: bytes\r\n")
                     append("Content-Range: bytes $start-$end/$fileLength\r\n")
                     append("Content-Length: $contentLength\r\n")
-                    append("Connection: keep-alive\r\n\r\n")
+                    append("Connection: close\r\n\r\n")
                 }.toString()
 
                 output.write(header.toByteArray(Charsets.UTF_8))
                 output.flush()
 
                 context.contentResolver.openInputStream(uri)?.use { inStream ->
-                    inStream.skip(start)
+                    if (!skipFully(inStream, start)) return
                     val buffer = ByteArray(64 * 1024)
                     var bytesRemaining = contentLength
                     while (bytesRemaining > 0 && isRunning) {
@@ -682,7 +714,7 @@ class LocalHttpMediaServer(
                     append("Content-Type: $mimeType\r\n")
                     append("Accept-Ranges: bytes\r\n")
                     if (fileLength > 0) append("Content-Length: $fileLength\r\n")
-                    append("Connection: keep-alive\r\n\r\n")
+                    append("Connection: close\r\n\r\n")
                 }.toString()
 
                 output.write(header.toByteArray(Charsets.UTF_8))
