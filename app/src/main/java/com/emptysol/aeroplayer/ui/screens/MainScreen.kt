@@ -1502,96 +1502,151 @@ fun MainScreen(
                     val currentItem = activeItem
                     if (currentItem != null) {
                         val isPlaying by viewModel.isPlaying.collectAsState()
+                        val preferSw by viewModel.preferSoftwareVideoDecoder.collectAsState()
+                        val miniProgress = remember(currentItem.uriString, historyProgressMap) {
+                            historyProgressMap[currentItem.uriString]?.coerceIn(0f, 1f) ?: 0f
+                        }
+                        val engineBadge = remember(currentItem.isVideo, preferSw, viewModel.isVlcInitialized) {
+                            when {
+                                !currentItem.isVideo -> "AUDIO"
+                                viewModel.isVlcInitialized -> "VLC"
+                                preferSw -> "SW"
+                                else -> "HW+"
+                            }
+                        }
 
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .clickable { onOpenPlayer() },
+                                .clickable { onOpenPlayer() }
+                                .testTag("persistent_mini_player_bar"),
                             shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f))
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    MediaThumbnail(
-                                        item = currentItem,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = currentItem.title,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        modifier = Modifier.basicMarquee()
-                                    )
-                                    Text(
-                                        text = currentItem.displayArtist,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    AnimatedPlayPauseButton(
-                                        isPlaying = isPlaying,
-                                        onClick = {
-                                            if (viewModel.isExoInitialized || viewModel.isVlcInitialized) {
-                                                com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayPauseListener?.invoke()
-                                            } else {
-                                                onOpenPlayer()
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        MediaThumbnail(
+                                            item = currentItem,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = currentItem.title,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            modifier = Modifier.basicMarquee()
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                                            ) {
+                                                Text(
+                                                    text = engineBadge,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
                                             }
-                                        },
-                                        modifier = Modifier.size(40.dp),
-                                        iconSize = 22.dp,
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                                        contentColor = MaterialTheme.colorScheme.primary
+                                            Text(
+                                                text = currentItem.displayArtist,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = { viewModel.requestPreviousTrack() },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.SkipPrevious,
+                                                contentDescription = "Previous",
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+
+                                        AnimatedPlayPauseButton(
+                                            isPlaying = isPlaying,
+                                            onClick = {
+                                                if (viewModel.isExoInitialized || viewModel.isVlcInitialized) {
+                                                    com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayPauseListener?.invoke()
+                                                } else {
+                                                    onOpenPlayer()
+                                                }
+                                            },
+                                            modifier = Modifier.size(40.dp),
+                                            iconSize = 22.dp,
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                            contentColor = MaterialTheme.colorScheme.primary
+                                        )
+
+                                        IconButton(
+                                            onClick = { viewModel.requestNextTrack() },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.SkipNext,
+                                                contentDescription = "Next",
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = { viewModel.clearPlayingItem() },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Close",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (miniProgress > 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { miniProgress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(2.5.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f)
                                     )
-
-                                    IconButton(
-                                        onClick = { viewModel.requestNextTrack() },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.SkipNext,
-                                            contentDescription = "Next",
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-
-                                    IconButton(
-                                        onClick = { viewModel.clearPlayingItem() },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Close",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
                                 }
                             }
                         }

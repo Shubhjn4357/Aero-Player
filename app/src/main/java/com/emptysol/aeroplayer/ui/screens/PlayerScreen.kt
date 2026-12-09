@@ -143,12 +143,17 @@ fun PlayerScreen(
     }
 
     val targetPath = (activeMediaItem.path ?: activeMediaItem.uriString).lowercase()
+    val targetMime = (activeMediaItem.mimeType ?: "").lowercase()
     val isVlcRequiredFormat = targetPath.endsWith(".avi") ||
             targetPath.endsWith(".flv") || targetPath.endsWith(".wmv") ||
             targetPath.endsWith(".vob") || targetPath.endsWith(".ogv") || targetPath.endsWith(".divx") ||
             targetPath.endsWith(".rmvb") || targetPath.endsWith(".rm") || targetPath.endsWith(".iso") ||
             targetPath.endsWith(".ts") || targetPath.endsWith(".m2ts") || targetPath.endsWith(".asf") ||
-            targetPath.endsWith(".mpg") || targetPath.endsWith(".mpeg") || targetPath.endsWith(".3g2")
+            targetPath.endsWith(".mpg") || targetPath.endsWith(".mpeg") || targetPath.endsWith(".3g2") ||
+            targetPath.contains("10bit") || targetPath.contains("hi10p") || targetPath.contains("truehd") ||
+            targetMime.contains("avi") || targetMime.contains("rmvb") || targetMime.contains("wmv") ||
+            targetMime.contains("divx") || targetMime.contains("mpeg2")
+    val preferSwDecoder by viewModel.preferSoftwareVideoDecoder.collectAsState()
     val effectiveEngine = when (activeEngine) {
         "VLC" -> "VLC"
         "ExoPlayer" -> "ExoPlayer"
@@ -3631,11 +3636,75 @@ fun PlayerScreen(
                                     }
                                 }
 
-                                // Right Cluster: Cast Controls & Subtitles
+                                // Right Cluster: Live Decoder Pill (HW+ / SW / VLC), Cast Controls & Subtitles
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    if (activeMediaItem.isVideo && !playAsAudioOnly) {
+                                        val decoderBadgeLabel = when {
+                                            effectiveEngine == "VLC" -> "VLC"
+                                            preferSwDecoder -> "SW"
+                                            else -> "HW+"
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                                val resumePos = if (effectiveEngine == "VLC") {
+                                                    maxOf(vlcPlayer.currentPositionMs, lastKnownValidPositionMs)
+                                                } else {
+                                                    maxOf(exoPlayer.currentPosition, lastKnownValidPositionMs)
+                                                }
+                                                lastKnownValidPositionMs = resumePos
+                                                when {
+                                                    effectiveEngine == "ExoPlayer" && !preferSwDecoder -> {
+                                                        // Switch from HW+ -> ExoPlayer SW decoder
+                                                        viewModel.resetExoPlayer(preferSoftwareVideoDecoder = true)
+                                                        gestureFeedbackType = "aspect_ratio"
+                                                        gestureFeedbackValue = "Decoder: SW (Software)"
+                                                    }
+                                                    effectiveEngine == "ExoPlayer" && preferSwDecoder -> {
+                                                        // Switch from ExoPlayer SW -> LibVLC Universal Engine
+                                                        activeEngine = "VLC"
+                                                        viewModel.updatePerVideoEngine(activeMediaItem.uriString, "VLC")
+                                                        gestureFeedbackType = "aspect_ratio"
+                                                        gestureFeedbackValue = "Decoder: VLC Universal"
+                                                    }
+                                                    else -> {
+                                                        // Switch from VLC -> ExoPlayer HW+ hardware overlay
+                                                        viewModel.resetExoPlayer(preferSoftwareVideoDecoder = false)
+                                                        activeEngine = "ExoPlayer"
+                                                        viewModel.updatePerVideoEngine(activeMediaItem.uriString, "ExoPlayer")
+                                                        gestureFeedbackType = "aspect_ratio"
+                                                        gestureFeedbackValue = "Decoder: HW+ (Hardware)"
+                                                    }
+                                                }
+                                            },
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                                            modifier = Modifier.testTag("player_decoder_mode_pill")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Memory,
+                                                    contentDescription = "Cycle Decoder Mode (HW+ / SW / VLC)",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = decoderBadgeLabel,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+
                                     val shouldShowCastIcon = prefs.isCastEnabled && (hasAvailableCastDevices || isCastScanning || isCastingActive)
                                     androidx.compose.animation.AnimatedVisibility(
                                         visible = shouldShowCastIcon,

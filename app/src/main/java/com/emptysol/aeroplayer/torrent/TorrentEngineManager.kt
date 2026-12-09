@@ -665,11 +665,13 @@ class TorrentEngineManager(
         if (prefs.torrentAutoScanCompleted) {
             scanTorrentFiles(task.infoHash)
         }
-        // 2. Import downloaded video/audio files into Aero Player MediaLibrary
+        // 2. Import downloaded video/audio files into Aero Player MediaLibrary & Android MediaStore
         val mediaExts = setOf("mp4", "mkv", "avi", "mov", "webm", "m4v", "ts", "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus")
         if (stagingDir.exists()) {
+            val scannedPaths = mutableListOf<String>()
             stagingDir.walkTopDown().filter { it.isFile && it.extension.lowercase() in mediaExts }.forEach { f ->
                 val isVideo = f.extension.lowercase() in setOf("mp4", "mkv", "avi", "mov", "webm", "m4v", "ts")
+                scannedPaths.add(f.absolutePath)
                 mediaRepository.addMediaItem(
                     MediaEntity(
                         uriString = Uri.fromFile(f).toString(),
@@ -685,6 +687,17 @@ class TorrentEngineManager(
                         genre = if (isVideo) "Video" else "Audio"
                     )
                 )
+            }
+            if (scannedPaths.isNotEmpty()) {
+                try {
+                    android.media.MediaScannerConnection.scanFile(
+                        context,
+                        scannedPaths.toTypedArray(),
+                        null,
+                        null
+                    )
+                } catch (_: Throwable) {
+                }
             }
         }
 
@@ -786,7 +799,10 @@ class TorrentEngineManager(
         val task = torrentDao.getTorrentByHash(infoHash) ?: return
         val updated = task.copy(isSequential = sequential)
         torrentDao.upsertTorrent(updated)
-        if (updated.status in setOf("DOWNLOADING", "METADATA")) {
+        val liveCoordinator = activeCoordinators[infoHash]
+        if (liveCoordinator != null) {
+            liveCoordinator.setSequentialLive(sequential)
+        } else if (updated.status in setOf("DOWNLOADING", "METADATA")) {
             startWorker(updated, metainfoCache[infoHash])
         }
     }
@@ -933,10 +949,17 @@ class TorrentEngineManager(
     }
 
     fun getPlayableMediaEntity(task: TorrentTaskEntity): MediaEntity? {
-        val path = task.primaryMediaPath ?: return null
-        val file = File(path)
-        if (!file.exists() || file.length() <= 0L) return null
-        return buildMediaEntityForFile(file, task.title)
+        activeCoordinators[task.infoHash]?.setSequentialLive(true)
+        val explicitFile = task.primaryMediaPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        val resolvedFile = explicitFile ?: run {
+            val dir = resolveStagingDir(task)
+            if (!dir.exists()) return@run null
+            val mediaExts = setOf("mp4", "mkv", "avi", "mov", "webm", "m4v", "ts", "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus")
+            dir.walkTopDown()
+                .filter { it.isFile && it.length() > 0L && it.extension.lowercase() in mediaExts }
+                .maxByOrNull { it.length() }
+        } ?: return null
+        return buildMediaEntityForFile(resolvedFile, task.title)
     }
 
     fun getPlayableMediaForFile(task: TorrentTaskEntity, fileEntry: TorrentFileEntry): MediaEntity? {

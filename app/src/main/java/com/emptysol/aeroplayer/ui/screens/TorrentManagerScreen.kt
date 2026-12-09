@@ -1406,10 +1406,12 @@ private fun TorrentItemCard(
 
                 TorrentStatusPill(task.status)
 
-                if (task.primaryMediaPath != null) {
+                val canStreamNow = task.primaryMediaPath != null ||
+                    (task.downloadedBytes >= 2 * 1024 * 1024L && task.status in setOf("DOWNLOADING", "SEEDING", "COMPLETED"))
+                if (canStreamNow) {
                     FilledTonalIconButton(
                         onClick = onStream,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(40.dp).testTag("torrent_stream_${task.infoHash}")
                     ) {
                         Icon(Icons.Default.OndemandVideo, contentDescription = "Stream media", modifier = Modifier.size(19.dp))
                     }

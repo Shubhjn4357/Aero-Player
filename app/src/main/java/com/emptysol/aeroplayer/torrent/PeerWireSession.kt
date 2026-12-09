@@ -133,6 +133,13 @@ class TorrentDownloadCoordinator(
     @Volatile
     private var turboEnabled: Boolean = speedBoostEnabled
 
+    @Volatile
+    private var sequentialMode: Boolean = isSequential
+
+    fun setSequentialLive(enabled: Boolean) {
+        sequentialMode = enabled
+    }
+
     private val pieceStateLock = Any()
     private val completedPieces = BitSet()
     private val inFlightPieces = ConcurrentHashMap<Int, Long>()
@@ -1094,9 +1101,14 @@ class TorrentDownloadCoordinator(
         var endgameCandidate = -1
         val isLargePieceTorrent = meta.pieceLength > DISK_STREAM_PIECE_THRESHOLD
 
+        val seqMode = sequentialMode
+        val totalPieces = meta.pieceHashes.size
+        val headBoundary = maxOf(4, (totalPieces * 5) / 100)
+        val tailBoundary = (totalPieces - maxOf(2, (totalPieces * 2) / 100)).coerceAtLeast(headBoundary)
+
         synchronized(pieceStateLock) {
-            val highCandidates = if (!isSequential) ArrayList<Int>(32) else null
-            val normalCandidates = if (!isSequential) ArrayList<Int>(64) else null
+            val highCandidates = if (!seqMode) ArrayList<Int>(32) else null
+            val normalCandidates = if (!seqMode) ArrayList<Int>(64) else null
 
             for (p in required) {
                 if (completedPieces.get(p)) continue
@@ -1111,8 +1123,14 @@ class TorrentDownloadCoordinator(
                 }
 
                 val rank = if (p < ranks.size) ranks[p] else 1
-                if (isSequential) {
-                    val score = rank * 1_000_000L + p
+                if (seqMode) {
+                    // Prioritize container header (first ~5% pieces) & trailer/moov atom (final ~2% pieces)
+                    val streamTier = when {
+                        p < headBoundary -> 0L
+                        p >= tailBoundary -> 1L
+                        else -> 2L
+                    }
+                    val score = rank * 10_000_000L + streamTier * 1_000_000L + p
                     if (score < bestScore) {
                         bestScore = score
                         bestIdx = p
@@ -1126,7 +1144,7 @@ class TorrentDownloadCoordinator(
                 }
             }
 
-            if (!isSequential) {
+            if (!seqMode) {
                 bestIdx = when {
                     highCandidates != null && highCandidates.isNotEmpty() -> highCandidates.random()
                     normalCandidates != null && normalCandidates.isNotEmpty() -> normalCandidates.random()
