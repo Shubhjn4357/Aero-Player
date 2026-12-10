@@ -31,10 +31,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.emptysol.aeroplayer.discover.*
 import com.emptysol.aeroplayer.ui.components.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,6 +82,30 @@ fun DiscoverScreen(
 
     var selectedItemForSheet by remember { mutableStateOf<DiscoverItem?>(null) }
     var isFetchingDetail by remember { mutableStateOf(false) }
+
+    var newsArticles by remember { mutableStateOf(repository.defaultOpenSourceNewsSeeds()) }
+    var selectedNewsSubCategory by remember { mutableStateOf(DiscoverNewsCategory.ALL) }
+    var selectedNewsArticleForSheet by remember { mutableStateOf<DiscoverNewsArticle?>(null) }
+
+    // Dynamic debounced search: updates results smoothly as user types
+    LaunchedEffect(searchQuery) {
+        val trimmed = searchQuery.trim()
+        if (trimmed == activeSearchQuery) return@LaunchedEffect
+        if (trimmed.isEmpty()) {
+            activeSearchQuery = ""
+        } else {
+            delay(320L)
+            activeSearchQuery = trimmed
+        }
+    }
+
+    // Fetch live open-source anime, web-series & movie news/events (AniList GraphQL, Jikan, TVMaze, Blender Studio RSS)
+    LaunchedEffect(selectedNewsSubCategory) {
+        val fetchedNews = repository.loadNewsAndEvents(category = selectedNewsSubCategory)
+        if (fetchedNews.isNotEmpty()) {
+            newsArticles = fetchedNews
+        }
+    }
 
     // Initial & filter-triggered load (Page 1)
     LaunchedEffect(selectedCategory, selectedProvider, activeSearchQuery, customPlugins) {
@@ -192,6 +218,8 @@ fun DiscoverScreen(
                 DiscoverAppTab.HOME -> {
                     DiscoverHomeTabContent(
                         allItems = loadedItems,
+                        newsArticles = newsArticles,
+                        selectedNewsSubCategory = selectedNewsSubCategory,
                         watchProgressList = watchProgressList,
                         watchlistKeys = watchlistKeys,
                         selectedCategory = selectedCategory,
@@ -206,6 +234,8 @@ fun DiscoverScreen(
                         tmdbActive = tmdbActive,
                         errorMessage = errorMessage,
                         onSelectCategory = { selectedCategory = it },
+                        onSelectNewsSubCategory = { selectedNewsSubCategory = it },
+                        onSelectNewsArticle = { selectedNewsArticleForSheet = it },
                         onSelectProvider = { selectedProvider = it },
                         onToggleSearch = {
                             isSearchExpanded = !isSearchExpanded
@@ -447,14 +477,35 @@ fun DiscoverScreen(
             }
         )
     }
+
+    // Open-Source News & Airing Event Reader Bottom Sheet
+    selectedNewsArticleForSheet?.let { newsItem ->
+        DiscoverNewsArticleSheet(
+            article = newsItem,
+            onDismiss = { selectedNewsArticleForSheet = null },
+            onSearchRelatedInCatalogue = { relatedTitle ->
+                selectedNewsArticleForSheet = null
+                selectedCategory = DiscoverCategory.ALL
+                searchQuery = relatedTitle
+                activeSearchQuery = relatedTitle
+            },
+            onCopyExternalLink = { link ->
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("AeroNewsLink", link))
+                Toast.makeText(context, "Source link copied: $link", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
 }
 
 /**
- * 1. HOME TAB (Blends Ref 2, Ref 3, Ref 4, Ref 5, Ref 7)
+ * 1. HOME TAB (Tight, Gap-Free Layout Blending Ref 2, Ref 3, Ref 4 & Open-Source News/Events)
  */
 @Composable
 private fun DiscoverHomeTabContent(
     allItems: List<DiscoverItem>,
+    newsArticles: List<DiscoverNewsArticle>,
+    selectedNewsSubCategory: DiscoverNewsCategory,
     watchProgressList: List<DiscoverWatchProgress>,
     watchlistKeys: Set<String>,
     selectedCategory: DiscoverCategory,
@@ -469,6 +520,8 @@ private fun DiscoverHomeTabContent(
     tmdbActive: Boolean,
     errorMessage: String?,
     onSelectCategory: (DiscoverCategory) -> Unit,
+    onSelectNewsSubCategory: (DiscoverNewsCategory) -> Unit,
+    onSelectNewsArticle: (DiscoverNewsArticle) -> Unit,
     onSelectProvider: (DiscoverProviderId) -> Unit,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -497,7 +550,7 @@ private fun DiscoverHomeTabContent(
     }
 
     LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore && !isLoading && !isLoadingMore && hasMorePages) {
+        if (shouldLoadMore && !isLoading && !isLoadingMore && hasMorePages && selectedCategory != DiscoverCategory.NEWS_EVENTS) {
             onLoadMore()
         }
     }
@@ -526,9 +579,9 @@ private fun DiscoverHomeTabContent(
         modifier = Modifier
             .fillMaxSize()
             .testTag("discover_feed_list"),
-        contentPadding = PaddingValues(bottom = 110.dp)
+        contentPadding = PaddingValues(bottom = 86.dp)
     ) {
-        // Standalone App Header (Ref 2 + Ref 4 + Ref 7)
+        // Clean, Uncongested Top Header & Dynamic Search Bar (Ref 3 + Ref 4)
         item {
             Column(
                 modifier = Modifier
@@ -536,171 +589,84 @@ private fun DiscoverHomeTabContent(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
                                 Color.Transparent
                             )
                         )
                     )
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 10.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Row 1: Clean Brand Title + Sleek Mode Switch Pill (Zero Clutter)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Text(
+                        text = "Aero Discover",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    )
+
+                    AeroModeSwitchPillBar(
+                        isDiscoverModeActive = true,
+                        onSelectPlayerMode = onSwitchToLibrary,
+                        onSelectDiscoverMode = {},
+                        modifier = Modifier.testTag("discover_switch_to_library")
+                    )
+                }
+
+                // Row 2: Single Dynamic Inline Search Bar + 1 Clean Torrent Action Circle (Ref 3)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AeroDynamicSearchBar(
+                        query = searchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        onSubmit = onSubmitSearch,
+                        onClear = onClearSearch,
+                        placeholder = "Movies, series, anime, news...",
+                        inputTestTag = "discover_search_input",
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.68f),
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenTorrents)
+                            .testTag("discover_open_torrents")
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Explore,
-                                    contentDescription = "Aero Discover",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                        Column {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Aero Discover",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                ) {
-                                    Text(
-                                        text = if (tmdbActive) "TMDB+OPEN" else "OPEN OTT",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 9.sp,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Isolated Streaming & Open Media Hub",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        IconButton(
-                            onClick = onToggleSearch,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                .testTag("discover_search_toggle")
-                        ) {
-                            Icon(
-                                imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search,
-                                contentDescription = "Toggle Search",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onOpenSourcesTab,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                .testTag("discover_server_selector")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Dns,
-                                contentDescription = "Server & Indexer Sources",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onOpenTorrents,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                .testTag("discover_open_torrents")
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.Downloading,
                                 contentDescription = "Torrent Swarm Engine",
-                                modifier = Modifier.size(18.dp)
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
-
-                         // Isolated Full App Mode Switch Pill (Player <-> Discover)
-                        AeroModeSwitchPillBar(
-                            isDiscoverModeActive = true,
-                            onSelectPlayerMode = onSwitchToLibrary,
-                            onSelectDiscoverMode = {},
-                            modifier = Modifier.testTag("discover_switch_to_library")
-                        )
                     }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Ref 4 Headline
-                Text(
-                    text = "Enjoy movies, series & anime\nin stunning quality",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    lineHeight = 28.sp
-                )
-
-                // Expandable search bar
-                if (isSearchExpanded) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        placeholder = { Text("Search movies, anime, series, CC films...") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(50),
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = onClearSearch) {
-                                    Icon(Icons.Default.Clear, contentDescription = "Clear")
-                                }
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("discover_search_input")
-                    )
                 }
             }
         }
 
-        // Category Filter Pills (Ref 3 & Ref 4)
+        // Category Filter Pills (Ref 3 & Ref 4: All | Movies | Web-Series | Anime | News | ...)
         item {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(DiscoverCategory.entries) { cat ->
@@ -715,23 +681,79 @@ private fun DiscoverHomeTabContent(
                     ) {
                         Text(
                             text = cat.displayName,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
                             color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                         )
                     }
                 }
             }
         }
 
-        // Skeleton Loading State when loading initial catalog
-        if (isLoading && allItems.isEmpty()) {
+        // Dedicated Open-Source News & Airing Events Hub when "News" category pill is selected (Ref 4)
+        if (selectedCategory == DiscoverCategory.NEWS_EVENTS) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Open-Source Anime, Series & Movie News",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Live simulcast countdowns, airing schedules & studio updates from AniList GraphQL, Jikan v4, TVMaze & Blender Studio RSS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(DiscoverNewsCategory.entries) { newsCat ->
+                            val active = selectedNewsSubCategory == newsCat
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onSelectNewsSubCategory(newsCat) }
+                                    .testTag("discover_news_subcat_${newsCat.name}")
+                            ) {
+                                Text(
+                                    text = newsCat.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            items(newsArticles, key = { "news_full_${it.id}" }) { article ->
+                DiscoverNewsEventCard(
+                    article = article,
+                    onClick = { onSelectNewsArticle(article) },
+                    onSearchRelatedTitle = { related ->
+                        onSelectCategory(DiscoverCategory.ALL)
+                        onSearchQueryChange(related)
+                        onSubmitSearch()
+                    }
+                )
+            }
+        } else if (isLoading && allItems.isEmpty()) {
             item {
                 DiscoverFullSkeletonPlaceholder()
             }
         } else {
-            // Ref 4 Center Screen: Featured Hero Card with Overlapping Bottom "Watch Now" Pill CTA
+            // Single Cohesive Featured Hero Card with Overlapping Bottom "Watch Now" Pill CTA (Ref 4)
             val primaryHero = heroItems.firstOrNull()
             if (primaryHero != null && activeSearchQuery.isBlank()) {
                 item {
@@ -753,7 +775,7 @@ private fun DiscoverHomeTabContent(
                 }
             }
 
-            // Ref 4 Right-Hand Screen: Collapsible Bottom Preview & Provider Drawer
+            // Ref 4 Right-Hand Screen: Compact Collapsible Preview & Provider Drawer
             item {
                 var isDrawerExpanded by remember { mutableStateOf(true) }
                 val activeResume = watchProgressList.firstOrNull()
@@ -784,25 +806,23 @@ private fun DiscoverHomeTabContent(
                 }
             }
 
-            // 3D Fanned Hero Spotlight Carousel (Ref 3 + Ref 7)
-            if (heroItems.isNotEmpty() && activeSearchQuery.isBlank()) {
-                item {
-                    DiscoverFannedHeroPager(
-                        items = heroItems,
-                        watchlistIds = watchlistKeys,
-                        onWatchNow = onQuickPlay,
-                        onOpenDetails = onOpenDetail,
-                        onToggleWatchlist = onToggleWatchlist
-                    )
-                }
-            }
-
             // Continue Watching Carousel (Ref 5)
             if (watchProgressList.isNotEmpty() && activeSearchQuery.isBlank()) {
                 item {
                     DiscoverContinueWatchingSection(
                         progressList = watchProgressList,
                         onResume = onResumeWatchProgress
+                    )
+                }
+            }
+
+            // Live Open-Source Anime, Series & Movie News Spotlight Strip
+            if (newsArticles.isNotEmpty() && activeSearchQuery.isBlank() && selectedCategory == DiscoverCategory.ALL) {
+                item {
+                    DiscoverNewsHorizontalStrip(
+                        articles = newsArticles,
+                        onSelectArticle = onSelectNewsArticle,
+                        onSeeAllNews = { onSelectCategory(DiscoverCategory.NEWS_EVENTS) }
                     )
                 }
             }
@@ -816,8 +836,8 @@ private fun DiscoverHomeTabContent(
                         onSeeAll = { onOpenExploreCategory(DiscoverCategory.ALL) }
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         itemsIndexed(topRankedHits, key = { _, it -> "rank_${it.canonicalKey}" }) { index, item ->
                             DiscoverRankedPosterCard(
@@ -908,14 +928,15 @@ private fun DiscoverHomeTabContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         for (item in rowPair) {
                             Box(modifier = Modifier.weight(1f)) {
                                 DiscoverRankedPosterCard(
                                     item = item,
                                     isInWatchlist = watchlistKeys.contains(item.canonicalKey),
+                                    cardWidth = Dp.Unspecified,
                                     onClick = { onOpenDetail(item) },
                                     onQuickPlay = { onQuickPlay(item) },
                                     onToggleWatchlist = { onToggleWatchlist(item) },
@@ -998,60 +1019,57 @@ private fun DiscoverExploreTabContent(
         modifier = Modifier
             .fillMaxSize()
             .testTag("discover_explore_list"),
-        contentPadding = PaddingValues(bottom = 110.dp)
+        contentPadding = PaddingValues(bottom = 86.dp)
     ) {
         item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 10.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Explore Open Catalog",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold
+                    text = "Explore",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
-                Text(
-                    text = "Dynamic on-demand scroll pagination across all open providers",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = onSearchQueryChange,
-                    placeholder = { Text("Search title, director, anime, studio...") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(50),
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = onClearSearch) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear")
-                            }
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("discover_explore_search_input")
+                AeroDynamicSearchBar(
+                    query = searchQuery,
+                    onQueryChange = onSearchQueryChange,
+                    onSubmit = onSubmitSearch,
+                    onClear = onClearSearch,
+                    placeholder = "Search title, director, anime, studio...",
+                    inputTestTag = "discover_explore_search_input",
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
 
-        // Category chips
+        // Clean borderless category pills
         item {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(DiscoverCategory.entries) { cat ->
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { onSelectCategory(cat) },
-                        label = { Text(cat.displayName) }
-                    )
+                    val isSelected = selectedCategory == cat
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { onSelectCategory(cat) }
+                    ) {
+                        Text(
+                            text = cat.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1105,14 +1123,15 @@ private fun DiscoverExploreTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     for (item in pair) {
                         Box(modifier = Modifier.weight(1f)) {
                             DiscoverRankedPosterCard(
                                 item = item,
                                 isInWatchlist = watchlistKeys.contains(item.canonicalKey),
+                                cardWidth = Dp.Unspecified,
                                 onClick = { onOpenDetail(item) },
                                 onQuickPlay = { onQuickPlay(item) },
                                 onToggleWatchlist = { onToggleWatchlist(item) },
@@ -1304,14 +1323,15 @@ private fun DiscoverWatchlistTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     for (item in pair) {
                         Box(modifier = Modifier.weight(1f)) {
                             DiscoverRankedPosterCard(
                                 item = item,
                                 isInWatchlist = watchlistKeys.contains(item.canonicalKey),
+                                cardWidth = Dp.Unspecified,
                                 onClick = { onOpenDetail(item) },
                                 onQuickPlay = { onQuickPlay(item) },
                                 onToggleWatchlist = { onToggleWatchlist(item) },
@@ -1742,7 +1762,8 @@ private fun DiscoverCarouselSectionHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp)
+            .padding(top = 8.dp, bottom = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1760,14 +1781,16 @@ private fun DiscoverCarouselSectionHeader(
             )
         }
         if (onSeeAll != null) {
-            TextButton(onClick = onSeeAll) {
-                Text(
-                    text = "See all",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+            Text(
+                text = "See all",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onSeeAll)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            )
         }
     }
 }
@@ -1790,8 +1813,8 @@ private fun DiscoverHorizontalCarousel(
             onSeeAll = onSeeAll
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(items, key = { it.id }) { item ->
                 DiscoverRankedPosterCard(

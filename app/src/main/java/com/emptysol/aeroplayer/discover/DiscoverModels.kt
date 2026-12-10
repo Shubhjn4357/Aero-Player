@@ -12,12 +12,35 @@ enum class DiscoverCategory(val label: String) {
     MOVIES("Movies"),
     WEB_SERIES("Web-Series"),
     ANIME("Anime"),
+    NEWS_EVENTS("News"),
     BLENDER_4K("Blender 4K"),
     SCIFI_NOIR("Sci-Fi & Noir"),
     INDIE_ANIMATION("Indie Animation");
 
     val displayName: String get() = label
 }
+
+enum class DiscoverNewsCategory(val label: String) {
+    ALL("All News"),
+    ANIME_ANILIST("Anime & AniList"),
+    WEBSERIES_TV("Web-Series & TV"),
+    MOVIES_STUDIO("Movies & Open Studio")
+}
+
+data class DiscoverNewsArticle(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val category: DiscoverNewsCategory,
+    val sourceName: String,
+    val publishedLabel: String,
+    val imageUrl: String? = null,
+    val eventBadge: String? = null,
+    val relatedMediaTitle: String? = null,
+    val externalUrl: String? = null,
+    val studioOrAuthor: String? = null,
+    val scoreOrRating: String? = null
+)
 
 enum class DiscoverProviderId(val displayName: String, val subtitle: String) {
     ALL_SOURCES("All Sources (Auto-Combined)", "Merges & picks best mirror or torrent across all servers"),

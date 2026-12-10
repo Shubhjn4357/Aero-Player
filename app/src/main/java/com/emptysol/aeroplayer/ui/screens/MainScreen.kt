@@ -1019,32 +1019,37 @@ fun MainScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { viewModel.updateSearchQuery(it) },
-                                    placeholder = { Text("Search files, streams, artists...", fontSize = 14.sp) },
-                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                    trailingIcon = {
-                                        IconButton(onClick = {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.68f),
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
                                             viewModel.updateSearchQuery("")
                                             isSearchExpanded = false
-                                        }) {
-                                            Icon(Icons.Default.Close, contentDescription = "Close search")
                                         }
-                                    },
-                                    shape = RoundedCornerShape(24.dp),
-                                    singleLine = true,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        focusedBorderColor = accentOrange,
-                                        unfocusedBorderColor = Color.Transparent
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("search_field_media")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Close search",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                com.emptysol.aeroplayer.ui.components.AeroDynamicSearchBar(
+                                    query = searchQuery,
+                                    onQueryChange = { viewModel.updateSearchQuery(it) },
+                                    onSubmit = { },
+                                    onClear = { viewModel.updateSearchQuery("") },
+                                    placeholder = "Search files, streams, artists...",
+                                    inputTestTag = "search_field_media",
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         } else if (activeFolderGroup != null) {

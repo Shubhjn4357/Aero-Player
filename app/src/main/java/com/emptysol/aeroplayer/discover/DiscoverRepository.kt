@@ -134,7 +134,7 @@ class DiscoverRepository {
         } else {
             deduplicated.filter { item ->
                 val matchesCat = when (category) {
-                    DiscoverCategory.ALL -> true
+                    DiscoverCategory.ALL, DiscoverCategory.NEWS_EVENTS -> true
                     DiscoverCategory.MOVIES -> !item.isSeries && !item.isAnime && item.category in setOf(
                         DiscoverCategory.MOVIES,
                         DiscoverCategory.SCIFI_NOIR,
@@ -300,7 +300,7 @@ class DiscoverRepository {
                 DiscoverCategory.SCIFI_NOIR -> "mediatype:(movies) AND (collection:(sci_fi_horror) OR collection:(Film_Noir)) AND format:(MPEG4)"
                 DiscoverCategory.INDIE_ANIMATION -> "mediatype:(movies) AND (collection:(animationandcartoons) OR subject:(blender)) AND format:(MPEG4)"
                 DiscoverCategory.BLENDER_4K -> "mediatype:(movies) AND subject:(blender) AND format:(MPEG4)"
-                DiscoverCategory.MOVIES, DiscoverCategory.ALL -> "mediatype:(movies) AND (collection:(feature_films) OR collection:(sci_fi_horror) OR collection:(Film_Noir)) AND format:(MPEG4)"
+                DiscoverCategory.MOVIES, DiscoverCategory.ALL, DiscoverCategory.NEWS_EVENTS -> "mediatype:(movies) AND (collection:(feature_films) OR collection:(sci_fi_horror) OR collection:(Film_Noir)) AND format:(MPEG4)"
             }
         }
 
@@ -1058,5 +1058,344 @@ class DiscoverRepository {
         val m = (seconds % 3600) / 60
         val s = seconds % 60
         return if (h > 0) "${h}h ${m}m" else if (m > 0) "${m}m ${s}s" else "${s}s"
+    }
+
+    // -------------------------------------------------------------------------
+    // Open-Source News & Events Engine (AniList GraphQL, Jikan v4, TVMaze, Open RSS)
+    // -------------------------------------------------------------------------
+
+    @Volatile
+    private var cachedNewsArticles: List<DiscoverNewsArticle>? = null
+    @Volatile
+    private var cachedNewsTimestampMs: Long = 0L
+
+    fun defaultOpenSourceNewsSeeds(): List<DiscoverNewsArticle> = listOf(
+        DiscoverNewsArticle(
+            id = "seed_anilist_seasonal",
+            title = "AniList Seasonal Spotlight: Top Airing & Simulcast Anime Lineup",
+            summary = "AniList's public GraphQL index tracks live episode countdowns, studio production notes, and community score rankings across current seasonal anime releases.",
+            category = DiscoverNewsCategory.ANIME_ANILIST,
+            sourceName = "AniList GraphQL",
+            publishedLabel = "Live Airing Event",
+            imageUrl = "https://archive.org/services/img/Sintel",
+            eventBadge = "SIMULCAST EVENT",
+            relatedMediaTitle = "Sintel",
+            externalUrl = "https://anilist.co",
+            studioOrAuthor = "AniList Open API",
+            scoreOrRating = "9.1"
+        ),
+        DiscoverNewsArticle(
+            id = "seed_blender_open_movie",
+            title = "Blender Studio 4K Open Movie Project: Wing It! & Charge Remastered",
+            summary = "Blender Studio has published open-licensed 4K production masters, multi-track subtitles, and official BitTorrent distribution swarms for its non-commercial short films.",
+            category = DiscoverNewsCategory.MOVIES_STUDIO,
+            sourceName = "Blender Studio RSS",
+            publishedLabel = "4K Master Release",
+            imageUrl = "https://archive.org/services/img/wing-it_202309",
+            eventBadge = "4K OPEN RELEASE",
+            relatedMediaTitle = "Wing It!",
+            externalUrl = "https://studio.blender.org",
+            studioOrAuthor = "Blender Institute",
+            scoreOrRating = "8.8"
+        ),
+        DiscoverNewsArticle(
+            id = "seed_tvmaze_webseries",
+            title = "TVMaze Web & Streaming Schedule: New Sci-Fi & Indie Web-Series Premieres",
+            summary = "Public web-channel schedules highlight upcoming multi-episode sci-fi anthology packs, restored classic television serials, and indie animation premieres.",
+            category = DiscoverNewsCategory.WEBSERIES_TV,
+            sourceName = "TVMaze Schedule",
+            publishedLabel = "Premiere Schedule",
+            imageUrl = "https://archive.org/services/img/Tears-of-Steel",
+            eventBadge = "SERIES PREMIERE",
+            relatedMediaTitle = "Tears of Steel",
+            externalUrl = "https://www.tvmaze.com",
+            studioOrAuthor = "TVMaze Open Data",
+            scoreOrRating = "8.5"
+        ),
+        DiscoverNewsArticle(
+            id = "seed_jikan_anime_news",
+            title = "MyAnimeList / Jikan Open Index: Classic & Indie Animation Preservation Update",
+            summary = "Community archivists and open-source animation studios continue adding high-bitrate 1080p/4K encodes with verified Jikan metadata and soft VTT subtitles.",
+            category = DiscoverNewsCategory.ANIME_ANILIST,
+            sourceName = "Jikan v4 News",
+            publishedLabel = "Community Digest",
+            imageUrl = "https://archive.org/services/img/CosmosLaundromatFirstCycle",
+            eventBadge = "ANIME DIGEST",
+            relatedMediaTitle = "Cosmos Laundromat",
+            externalUrl = "https://jikan.moe",
+            studioOrAuthor = "Jikan Open API",
+            scoreOrRating = "8.7"
+        )
+    )
+
+    suspend fun loadNewsAndEvents(
+        category: DiscoverNewsCategory = DiscoverNewsCategory.ALL,
+        forceRefresh: Boolean = false
+    ): List<DiscoverNewsArticle> = withContext(LayerDispatchers.discoverNetworkDispatcher) {
+        val existing = cachedNewsArticles
+        if (!forceRefresh && !existing.isNullOrEmpty() && System.currentTimeMillis() - cachedNewsTimestampMs < cacheTtlMs) {
+            return@withContext filterNewsByCategory(existing, category)
+        }
+
+        val aggregated = mutableListOf<DiscoverNewsArticle>()
+        supervisorScope {
+            val anilistJob = async { fetchAniListTrendingAndAiringEvents() }
+            val jikanJob = async { fetchJikanSeasonalNewsAndEvents() }
+            val tvmazeJob = async { fetchTvMazeWebSeriesEvents() }
+            val blenderRssJob = async { fetchBlenderStudioRssNews() }
+
+            aggregated.addAll(anilistJob.await())
+            aggregated.addAll(jikanJob.await())
+            aggregated.addAll(tvmazeJob.await())
+            aggregated.addAll(blenderRssJob.await())
+        }
+
+        val combined = (aggregated + defaultOpenSourceNewsSeeds())
+            .distinctBy { it.title.lowercase(Locale.ROOT).trim() }
+
+        cachedNewsArticles = combined
+        cachedNewsTimestampMs = System.currentTimeMillis()
+        filterNewsByCategory(combined, category)
+    }
+
+    private fun filterNewsByCategory(
+        list: List<DiscoverNewsArticle>,
+        category: DiscoverNewsCategory
+    ): List<DiscoverNewsArticle> {
+        if (category == DiscoverNewsCategory.ALL) return list
+        return list.filter { it.category == category }
+    }
+
+    private fun fetchAniListTrendingAndAiringEvents(): List<DiscoverNewsArticle> {
+        return try {
+            val query = """
+                query {
+                  Page(page: 1, perPage: 6) {
+                    media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: false) {
+                      id
+                      title { english romaji }
+                      status
+                      season
+                      seasonYear
+                      averageScore
+                      description(asHtml: false)
+                      bannerImage
+                      coverImage { extraLarge large }
+                      siteUrl
+                      nextAiringEpisode { episode timeUntilAiring }
+                      studios(isMain: true) { nodes { name } }
+                    }
+                  }
+                }
+            """.trimIndent()
+
+            val payload = JSONObject().put("query", query).toString()
+            val req = Request.Builder()
+                .url("https://graphql.anilist.co")
+                .header("User-Agent", "AeroPlayer/1.4.8 (OpenMediaDiscover)")
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .post(okhttp3.RequestBody.create(null, payload.toByteArray(Charsets.UTF_8)))
+                .build()
+
+            val body = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body?.string()
+            } ?: return emptyList()
+
+            val mediaArr = JSONObject(body)
+                .optJSONObject("data")
+                ?.optJSONObject("Page")
+                ?.optJSONArray("media") ?: return emptyList()
+
+            val out = mutableListOf<DiscoverNewsArticle>()
+            for (i in 0 until mediaArr.length()) {
+                val m = mediaArr.optJSONObject(i) ?: continue
+                val titleObj = m.optJSONObject("title")
+                val cleanTitle = titleObj?.optString("english")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: titleObj?.optString("romaji")?.takeIf { it.isNotBlank() }
+                    ?: continue
+                val nextEpObj = m.optJSONObject("nextAiringEpisode")
+                val nextEpNum = nextEpObj?.optInt("episode", 0) ?: 0
+                val timeUntilSec = nextEpObj?.optLong("timeUntilAiring", 0L) ?: 0L
+                val daysLeft = (timeUntilSec / 86400L).coerceAtLeast(0L)
+                val hoursLeft = ((timeUntilSec % 86400L) / 3600L).coerceAtLeast(0L)
+
+                val eventBadge = if (nextEpNum > 0) {
+                    "EP $nextEpNum IN ${daysLeft}d ${hoursLeft}h"
+                } else {
+                    m.optString("status", "TRENDING").replace('_', ' ')
+                }
+                val studioName = m.optJSONObject("studios")
+                    ?.optJSONArray("nodes")
+                    ?.optJSONObject(0)
+                    ?.optString("name")
+                    ?.takeIf { it.isNotBlank() } ?: "AniList Studio"
+                val score = m.optInt("averageScore", 0).takeIf { it > 0 }?.let {
+                    String.format(Locale.US, "%.1f", it / 10f)
+                }
+                val cover = m.optString("bannerImage").takeIf { it.startsWith("http") }
+                    ?: m.optJSONObject("coverImage")?.optString("extraLarge")?.takeIf { it.startsWith("http") }
+                    ?: m.optJSONObject("coverImage")?.optString("large")?.takeIf { it.startsWith("http") }
+                val desc = stripHtml(m.optString("description", ""))
+                    .ifBlank { "Trending anime event & simulcast schedule tracked via AniList public GraphQL." }
+                val seasonLabel = listOfNotNull(
+                    m.optString("season").takeIf { it.isNotBlank() && it != "null" },
+                    m.optInt("seasonYear", 0).takeIf { it > 1900 }?.toString()
+                ).joinToString(" ").ifBlank { "Live Update" }
+
+                out.add(
+                    DiscoverNewsArticle(
+                        id = "anilist_event_${m.optInt("id", i)}",
+                        title = "$cleanTitle — ${ if (nextEpNum > 0) "Episode $nextEpNum Airing Event" else "Trending Anime Update" }",
+                        summary = desc.take(280),
+                        category = DiscoverNewsCategory.ANIME_ANILIST,
+                        sourceName = "AniList GraphQL",
+                        publishedLabel = seasonLabel,
+                        imageUrl = cover,
+                        eventBadge = eventBadge,
+                        relatedMediaTitle = cleanTitle,
+                        externalUrl = m.optString("siteUrl").takeIf { it.startsWith("http") },
+                        studioOrAuthor = studioName,
+                        scoreOrRating = score
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun fetchJikanSeasonalNewsAndEvents(): List<DiscoverNewsArticle> {
+        return try {
+            val body = httpGetString("https://api.jikan.moe/v4/seasons/now?limit=5&sfw=true") ?: return emptyList()
+            val arr = JSONObject(body).optJSONArray("data") ?: return emptyList()
+            val out = mutableListOf<DiscoverNewsArticle>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val title = obj.optString("title_english").takeIf { it.isNotBlank() && it != "null" }
+                    ?: obj.optString("title").takeIf { it.isNotBlank() } ?: continue
+                val img = obj.optJSONObject("images")?.optJSONObject("jpg")?.optString("large_image_url")
+                    ?.takeIf { it.startsWith("http") }
+                val synopsis = obj.optString("synopsis").trim()
+                    .ifBlank { "New seasonal anime broadcast & community discussion via Jikan/MyAnimeList." }
+                val broadcast = obj.optJSONObject("broadcast")?.optString("string")
+                    ?.takeIf { it.isNotBlank() && it != "null" } ?: "Seasonal Broadcast"
+                val score = obj.optDouble("score", 0.0).takeIf { it > 0.0 }?.let {
+                    String.format(Locale.US, "%.1f", it)
+                }
+                val studio = obj.optJSONArray("studios")?.optJSONObject(0)?.optString("name") ?: "Jikan / MAL"
+
+                out.add(
+                    DiscoverNewsArticle(
+                        id = "jikan_season_${obj.optInt("mal_id", i)}",
+                        title = "$title: Seasonal Broadcast & Release Update",
+                        summary = synopsis.take(280),
+                        category = DiscoverNewsCategory.ANIME_ANILIST,
+                        sourceName = "Jikan v4 / MAL",
+                        publishedLabel = broadcast,
+                        imageUrl = img,
+                        eventBadge = "SEASONAL ANIME",
+                        relatedMediaTitle = title,
+                        externalUrl = obj.optString("url").takeIf { it.startsWith("http") },
+                        studioOrAuthor = studio,
+                        scoreOrRating = score
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun fetchTvMazeWebSeriesEvents(): List<DiscoverNewsArticle> {
+        return try {
+            val body = httpGetString("https://api.tvmaze.com/schedule/web") ?: return emptyList()
+            val arr = JSONArray(body)
+            val out = mutableListOf<DiscoverNewsArticle>()
+            for (i in 0 until minOf(arr.length(), 5)) {
+                val ep = arr.optJSONObject(i) ?: continue
+                val embeddedShow = ep.optJSONObject("_embedded")?.optJSONObject("show")
+                val showTitle = embeddedShow?.optString("name")?.takeIf { it.isNotBlank() }
+                    ?: ep.optString("name").takeIf { it.isNotBlank() } ?: continue
+                val epName = ep.optString("name", "New Episode")
+                val sNum = ep.optInt("season", 1)
+                val eNum = ep.optInt("number", 1)
+                val airdate = ep.optString("airdate", "Upcoming")
+                val img = embeddedShow?.optJSONObject("image")?.optString("original")
+                    ?.ifBlank { embeddedShow.optJSONObject("image")?.optString("medium").orEmpty() }
+                    ?.takeIf { it.startsWith("http") }
+                val summary = stripHtml(ep.optString("summary").ifBlank { embeddedShow?.optString("summary").orEmpty() })
+                    .ifBlank { "Web-series streaming episode release tracked via TVMaze public schedule." }
+                val webChannel = embeddedShow?.optJSONObject("webChannel")?.optString("name")
+                    ?: "Streaming Premiere"
+
+                out.add(
+                    DiscoverNewsArticle(
+                        id = "tvmaze_web_${ep.optInt("id", i)}",
+                        title = "$showTitle — S${sNum}E${eNum} \"$epName\" Streaming Event",
+                        summary = summary.take(280),
+                        category = DiscoverNewsCategory.WEBSERIES_TV,
+                        sourceName = "TVMaze Web Schedule",
+                        publishedLabel = airdate,
+                        imageUrl = img,
+                        eventBadge = "S${sNum}E${eNum} EVENT",
+                        relatedMediaTitle = showTitle,
+                        externalUrl = ep.optString("url").takeIf { it.startsWith("http") },
+                        studioOrAuthor = webChannel
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun fetchBlenderStudioRssNews(): List<DiscoverNewsArticle> {
+        return try {
+            val xml = httpGetString("https://studio.blender.org/blog/feed/") ?: return emptyList()
+            val itemRegex = Regex("""<item\b[^>]*>(.*?)</item>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            val titleRegex = Regex("""<title[^>]*><!\[CDATA\[(.*?)]]></title>|<title[^>]*>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            val descRegex = Regex("""<description[^>]*><!\[CDATA\[(.*?)]]></description>|<description[^>]*>(.*?)</description>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            val linkRegex = Regex("""<link[^>]*>(.*?)</link>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            val pubDateRegex = Regex("""<pubDate[^>]*>(.*?)</pubDate>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+
+            val out = mutableListOf<DiscoverNewsArticle>()
+            for ((idx, m) in itemRegex.findAll(xml).take(4).withIndex()) {
+                val block = m.groupValues[1]
+                val tMatch = titleRegex.find(block)
+                val title = (tMatch?.groupValues?.getOrNull(1)?.ifBlank { tMatch.groupValues.getOrNull(2).orEmpty() } ?: "")
+                    .let { stripHtml(it) }
+                if (title.isBlank()) continue
+                val dMatch = descRegex.find(block)
+                val desc = (dMatch?.groupValues?.getOrNull(1)?.ifBlank { dMatch.groupValues.getOrNull(2).orEmpty() } ?: "")
+                    .let { stripHtml(it) }
+                    .ifBlank { "Open-source film & animation production update from Blender Studio." }
+                val link = linkRegex.find(block)?.groupValues?.getOrNull(1)?.trim()
+                val pubDate = pubDateRegex.find(block)?.groupValues?.getOrNull(1)?.trim()?.take(16) ?: "Open Studio"
+
+                out.add(
+                    DiscoverNewsArticle(
+                        id = "blender_rss_$idx",
+                        title = title,
+                        summary = desc.take(280),
+                        category = DiscoverNewsCategory.MOVIES_STUDIO,
+                        sourceName = "Blender Studio RSS",
+                        publishedLabel = pubDate,
+                        imageUrl = "https://archive.org/services/img/Sintel",
+                        eventBadge = "OPEN FILM BLOG",
+                        relatedMediaTitle = "Sintel",
+                        externalUrl = link,
+                        studioOrAuthor = "Blender Studio"
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 }

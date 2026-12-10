@@ -606,11 +606,12 @@ fun DiscoverMetaPill(text: String) {
 fun DiscoverProviderBrandRow(
     selectedProvider: DiscoverProviderId,
     onSelectProvider: (DiscoverProviderId) -> Unit,
-    onOpenCustomSources: () -> Unit
+    onOpenCustomSources: () -> Unit,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 2.dp)
 ) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         items(DiscoverProviderId.entries) { prov ->
@@ -630,29 +631,29 @@ fun DiscoverProviderBrandRow(
 
             Surface(
                 modifier = Modifier
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable { onSelectProvider(prov) }
                     .testTag("discover_brand_${prov.name}"),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = if (isSelected) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.surfaceContainerHigh,
-                tonalElevation = if (isSelected) 6.dp else 1.dp
+                tonalElevation = if (isSelected) 4.dp else 1.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = shortTitle,
                         tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = shortTitle,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                     )
@@ -663,15 +664,15 @@ fun DiscoverProviderBrandRow(
         item {
             Surface(
                 modifier = Modifier
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable { onOpenCustomSources() }
                     .testTag("discover_brand_custom_plugin"),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -679,11 +680,11 @@ fun DiscoverProviderBrandRow(
                         imageVector = Icons.Default.AddLink,
                         contentDescription = "Add Custom Source",
                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "+ Custom Indexer",
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
@@ -704,18 +705,20 @@ fun DiscoverRankedPosterCard(
     item: DiscoverItem,
     rankNumber: Int? = null,
     isInWatchlist: Boolean = false,
-    posterHeight: Dp = 196.dp,
+    cardWidth: Dp = 148.dp,
+    posterHeight: Dp = 186.dp,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onQuickPlay: (() -> Unit)? = null,
     onToggleWatchlist: (() -> Unit)? = null
 ) {
     Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+        modifier = (if (cardWidth != Dp.Unspecified) Modifier.width(cardWidth) else Modifier)
+            .then(modifier)
+            .clip(RoundedCornerShape(16.dp))
             .clickable { onClick() }
             .testTag("discover_card_${item.id}"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 2.dp
     ) {
@@ -738,7 +741,7 @@ fun DiscoverRankedPosterCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(74.dp)
+                        .height(64.dp)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
@@ -754,10 +757,10 @@ fun DiscoverRankedPosterCard(
                     else Color.Black.copy(alpha = 0.72f),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp)
+                        .padding(7.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
@@ -792,8 +795,8 @@ fun DiscoverRankedPosterCard(
                         color = Color.Black.copy(alpha = 0.55f),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .size(30.dp)
+                            .padding(7.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
                             .clickable { onToggleWatchlist() }
                     ) {
@@ -802,7 +805,7 @@ fun DiscoverRankedPosterCard(
                                 imageVector = if (isInWatchlist) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                 contentDescription = "Save to Watchlist",
                                 tint = if (isInWatchlist) MaterialTheme.colorScheme.primary else Color.White,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
@@ -812,12 +815,12 @@ fun DiscoverRankedPosterCard(
                 if (rankNumber != null) {
                     Text(
                         text = rankNumber.toString(),
-                        fontSize = 34.sp,
+                        fontSize = 30.sp,
                         fontWeight = FontWeight.Black,
                         color = Color.White,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 10.dp, bottom = 2.dp)
+                            .padding(start = 9.dp, bottom = 2.dp)
                     )
                 } else if (item.isSeries || item.seasons.isNotEmpty()) {
                     Surface(
@@ -825,7 +828,7 @@ fun DiscoverRankedPosterCard(
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(8.dp)
+                            .padding(7.dp)
                     ) {
                         Text(
                             text = "SERIES",
@@ -845,8 +848,8 @@ fun DiscoverRankedPosterCard(
                         shadowElevation = 4.dp,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .size(32.dp)
+                            .padding(7.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
                             .clickable { onQuickPlay() }
                     ) {
@@ -855,7 +858,7 @@ fun DiscoverRankedPosterCard(
                                 imageVector = Icons.Default.PlayArrow,
                                 contentDescription = "Quick Play ${item.title}",
                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -863,12 +866,12 @@ fun DiscoverRankedPosterCard(
             }
 
             Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Text(
                     text = item.title,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -882,11 +885,501 @@ fun DiscoverRankedPosterCard(
                             else item.bestSource?.qualityLabel ?: item.category.label
                         )
                     },
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Open-Source News & Airing Events Horizontal Spotlight Strip (AniList GraphQL, Jikan v4, TVMaze, Blender Studio RSS).
+ */
+@Composable
+fun DiscoverNewsHorizontalStrip(
+    articles: List<DiscoverNewsArticle>,
+    onSelectArticle: (DiscoverNewsArticle) -> Unit,
+    onSeeAllNews: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (articles.isEmpty()) return
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("discover_news_horizontal_strip")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Anime, Series & Movie News",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "LIVE FEEDS",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "AniList GraphQL • Jikan/MAL • TVMaze • Blender Studio RSS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "See all",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onSeeAllNews)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("discover_news_see_all")
+            )
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(articles.take(8), key = { it.id }) { article ->
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .width(268.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onSelectArticle(article) }
+                        .testTag("discover_news_card_${article.id}")
+                ) {
+                    Column {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(118.dp)
+                        ) {
+                            DiscoverAsyncImage(
+                                imageUrl = article.imageUrl,
+                                title = article.title,
+                                categoryLabel = article.category.label,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.Black.copy(alpha = 0.25f),
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = 0.84f)
+                                            )
+                                        )
+                                    )
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp)
+                                    .align(Alignment.TopCenter),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text(
+                                        text = article.sourceName,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                if (!article.eventBadge.isNullOrBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.Black.copy(alpha = 0.68f)
+                                    ) {
+                                        Text(
+                                            text = article.eventBadge,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFFFD54F),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = article.publishedLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = article.title,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 16.sp
+                            )
+                            Text(
+                                text = article.summary,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 14.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Full-width News & Airing Event Card for the dedicated News view.
+ */
+@Composable
+fun DiscoverNewsEventCard(
+    article: DiscoverNewsArticle,
+    onClick: () -> Unit,
+    onSearchRelatedTitle: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("discover_news_feed_item_${article.id}"),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 102.dp, height = 92.dp)
+                    .clip(RoundedCornerShape(14.dp))
+            ) {
+                DiscoverAsyncImage(
+                    imageUrl = article.imageUrl,
+                    title = article.title,
+                    categoryLabel = article.category.label,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (!article.eventBadge.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp)
+                    ) {
+                        Text(
+                            text = article.eventBadge,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFFFD54F),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = article.sourceName,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = article.publishedLabel,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = article.title,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 17.sp
+                )
+
+                Text(
+                    text = article.summary,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 14.sp
+                )
+
+                if (!article.relatedMediaTitle.isNullOrBlank() && onSearchRelatedTitle != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onSearchRelatedTitle(article.relatedMediaTitle) }
+                        ) {
+                            Text(
+                                text = "Find \"${article.relatedMediaTitle.take(22)}\" in Catalogue →",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Modal Reader Bottom Sheet for Open-Source News & Airing Events.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DiscoverNewsArticleSheet(
+    article: DiscoverNewsArticle,
+    onDismiss: () -> Unit,
+    onSearchRelatedInCatalogue: (String) -> Unit,
+    onCopyExternalLink: (String) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 8.dp)
+                .navigationBarsPadding()
+                .testTag("discover_news_article_sheet"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+                    .clip(RoundedCornerShape(20.dp))
+            ) {
+                DiscoverAsyncImage(
+                    imageUrl = article.imageUrl,
+                    title = article.title,
+                    categoryLabel = article.category.label,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
+                            )
+                        )
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primary
+                    ) {
+                        Text(
+                            text = article.sourceName,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    if (!article.eventBadge.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.Black.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = article.eventBadge,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFFD54F),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = article.title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = article.publishedLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                if (!article.studioOrAuthor.isNullOrBlank()) {
+                    Text(
+                        text = "• ${article.studioOrAuthor}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!article.scoreOrRating.isNullOrBlank()) {
+                    Text(
+                        text = "• ★ ${article.scoreOrRating}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFFFC107),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Text(
+                text = article.summary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 20.sp
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!article.relatedMediaTitle.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable { onSearchRelatedInCatalogue(article.relatedMediaTitle) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Find in Catalogue",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                }
+                if (!article.externalUrl.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable { onCopyExternalLink(article.externalUrl) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Copy Source Link",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -905,19 +1398,19 @@ fun DiscoverFloatingBottomDock(
     Surface(
         modifier = modifier
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 10.dp)
-            .height(62.dp)
-            .widthIn(max = 420.dp)
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .height(56.dp)
+            .widthIn(max = 400.dp)
             .fillMaxWidth(),
-        shape = RoundedCornerShape(31.dp),
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-        shadowElevation = 14.dp,
+        shadowElevation = 12.dp,
         tonalElevation = 6.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -934,23 +1427,23 @@ fun DiscoverFloatingBottomDock(
 
                 Box(
                     modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(22.dp))
                         .background(bgColor)
                         .clickable { onSelectTab(tab) }
-                        .padding(horizontal = if (isSelected) 16.dp else 14.dp)
+                        .padding(horizontal = if (isSelected) 14.dp else 12.dp)
                         .testTag("discover_dock_${tab.name}"),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = tab.label,
                             tint = contentColor,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         if (isSelected) {
                             Text(
@@ -959,7 +1452,7 @@ fun DiscoverFloatingBottomDock(
                                 } else {
                                     tab.label
                                 },
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = contentColor,
                                 maxLines = 1
@@ -987,21 +1480,21 @@ fun DiscoverPaginationFooterLoader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (isLoadingMore) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 repeat(2) {
                     DiscoverShimmerSkeleton(
                         modifier = Modifier
                             .weight(1f)
-                            .height(210.dp)
-                            .clip(RoundedCornerShape(18.dp)),
+                            .height(186.dp)
+                            .clip(RoundedCornerShape(16.dp)),
                         showLoader = true,
                         label = "Loading page ${currentPage + 1}..."
                     )
@@ -1017,20 +1510,20 @@ fun DiscoverPaginationFooterLoader(
                     .testTag("discover_load_more_btn")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ExpandMore,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = "Load More Titles (Page ${currentPage + 1})",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
