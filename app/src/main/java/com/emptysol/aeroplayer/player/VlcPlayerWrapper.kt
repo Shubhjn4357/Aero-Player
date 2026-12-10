@@ -19,6 +19,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import java.io.File
+import com.emptysol.aeroplayer.core.LayerDispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -292,17 +293,17 @@ class VlcPlayerWrapper(private val context: Context) {
     private var attachedSurfaceView: SurfaceView? = null
     private var attachedSurfaceHolder: SurfaceHolder? = null
 
-    private val playerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val playerScope = CoroutineScope(LayerDispatchers.playerIoDispatcher + SupervisorJob())
     private val isInitialized = AtomicBoolean(false)
 
     init {
-        // Pre-warm LibVLC natively on a background IO thread
+        // Pre-warm LibVLC natively on the dedicated player IO pool
         playerScope.launch {
             initLibVlcSync()
         }
     }
 
-    suspend fun ensureInitialized(): Unit = withContext(Dispatchers.IO) {
+    suspend fun ensureInitialized(): Unit = withContext(LayerDispatchers.playerIoDispatcher) {
         if (!isInitialized.get() || libVLC == null || mediaPlayer == null) {
             initLibVlcSync()
         }

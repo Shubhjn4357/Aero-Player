@@ -93,7 +93,8 @@ fun MainScreen(
     onOpenTorrents: () -> Unit = {},
     onOpenTorrentVpnHub: (String) -> Unit = { onOpenTorrents() },
     onOpenVpnManager: () -> Unit = { onOpenTorrentVpnHub("REMOTE_VPN") },
-    onOpenDownloadManager: () -> Unit = {}
+    onOpenDownloadManager: () -> Unit = {},
+    onOpenDiscover: () -> Unit = {}
 ) {
     val selectedTab by viewModel.selectedTab.collectAsState()
     val playSubTab by viewModel.playSubTab.collectAsState()
@@ -1597,8 +1598,7 @@ fun MainScreen(
                                 .clickable { onOpenPlayer() }
                                 .testTag("persistent_mini_player_bar"),
                             shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f))
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
@@ -1739,19 +1739,18 @@ fun MainScreen(
                         val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
                         Row(
-                            modifier = Modifier.widthIn(max = 520.dp),
+                            modifier = Modifier.widthIn(max = 560.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             // 2-Option Floating Pill
                             Surface(
                                 modifier = Modifier
                                     .weight(1f, fill = false)
-                                    .widthIn(min = 196.dp, max = 236.dp)
+                                    .widthIn(min = 160.dp, max = 216.dp)
                                     .height(54.dp),
                                 shape = RoundedCornerShape(27.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                                 shadowElevation = 8.dp,
                                 tonalElevation = 4.dp
                             ) {
@@ -1826,6 +1825,45 @@ fun MainScreen(
                                 }
                             }
 
+                            // Dedicated Isolated Discover Hub Mode Switch Pill
+                            Surface(
+                                modifier = Modifier
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(27.dp))
+                                    .bounceClick(
+                                        pressedScale = 0.90f,
+                                        onClick = {
+                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                            onOpenDiscover()
+                                        }
+                                    )
+                                    .testTag("nav_discover_hub_btn"),
+                                shape = RoundedCornerShape(27.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                                shadowElevation = 8.dp,
+                                tonalElevation = 4.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Explore,
+                                        contentDescription = "Open Discover Movies, Series and Anime Hub",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Text(
+                                        text = "Discover",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
                             // Floating Download Pill Button -> Opens Torrent Manager
                             val torrentEngineStatus by viewModel.torrentEngineStatus.collectAsState()
                             val activeDownloads = torrentEngineStatus.activeCount
@@ -1844,16 +1882,11 @@ fun MainScreen(
                                 shape = RoundedCornerShape(27.dp),
                                 color = if (activeDownloads > 0) MaterialTheme.colorScheme.primaryContainer
                                 else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (activeDownloads > 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                                ),
                                 shadowElevation = 8.dp,
                                 tonalElevation = 4.dp
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -3158,9 +3191,8 @@ fun MainScreen(
                             .clickable { viewModel.updateUseGroupWiseFolderStyle(true) },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (prefs.useGroupWiseFolderStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (prefs.useGroupWiseFolderStyle) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (prefs.useGroupWiseFolderStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (prefs.useGroupWiseFolderStyle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3174,9 +3206,8 @@ fun MainScreen(
                             .clickable { viewModel.updateUseGroupWiseFolderStyle(false) },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (!prefs.useGroupWiseFolderStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (!prefs.useGroupWiseFolderStyle) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (!prefs.useGroupWiseFolderStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (!prefs.useGroupWiseFolderStyle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3201,9 +3232,8 @@ fun MainScreen(
                             .clickable { viewModel.updateListStyle("Grid") },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (prefs.listStyle == "Grid") MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (prefs.listStyle == "Grid") MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (prefs.listStyle == "Grid") MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (prefs.listStyle == "Grid") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3217,9 +3247,8 @@ fun MainScreen(
                             .clickable { viewModel.updateListStyle("List") },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (prefs.listStyle != "Grid") MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (prefs.listStyle != "Grid") MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (prefs.listStyle != "Grid") MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (prefs.listStyle != "Grid") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3253,9 +3282,8 @@ fun MainScreen(
                             .clickable { viewModel.updateSorting("title", prefs.sortAscending) },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isTitleSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (isTitleSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (isTitleSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
@@ -3277,9 +3305,8 @@ fun MainScreen(
                             .clickable { viewModel.updateSorting("date", prefs.sortAscending) },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isDateSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (isDateSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (isDateSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
@@ -3301,9 +3328,8 @@ fun MainScreen(
                             .clickable { viewModel.updateSorting("size", prefs.sortAscending) },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isSizeSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (isSizeSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (isSizeSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
@@ -3325,9 +3351,8 @@ fun MainScreen(
                             .clickable { viewModel.updateSorting("length", prefs.sortAscending) },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isDurationSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (isDurationSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (isDurationSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
@@ -3354,9 +3379,8 @@ fun MainScreen(
                             .clickable { viewModel.updateSorting(prefs.sortBy, true) },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (prefs.sortAscending) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (prefs.sortAscending) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (prefs.sortAscending) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Ascending", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -3369,9 +3393,8 @@ fun MainScreen(
                             .clickable { viewModel.updateSorting(prefs.sortBy, false) },
                         shape = RoundedCornerShape(10.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (!prefs.sortAscending) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ),
-                        border = BorderStroke(1.dp, if (!prefs.sortAscending) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            containerColor = if (!prefs.sortAscending) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                        )
                     ) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Descending", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -3403,9 +3426,8 @@ fun MainScreen(
                                 .clickable { viewModel.updateGroupByStyle("none") },
                             shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isNoneSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                            ),
-                            border = BorderStroke(1.dp, if (isNoneSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                containerColor = if (isNoneSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            )
                         ) {
                             Row(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Default.FilterNone, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (isNoneSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3421,9 +3443,8 @@ fun MainScreen(
                                 .clickable { viewModel.updateGroupByStyle("folder") },
                             shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isFolderSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                            ),
-                            border = BorderStroke(1.dp, if (isFolderSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                containerColor = if (isFolderSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            )
                         ) {
                             Row(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (isFolderSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3442,9 +3463,8 @@ fun MainScreen(
                                 .clickable { viewModel.updateGroupByStyle("artist") },
                             shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isArtistSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                            ),
-                            border = BorderStroke(1.dp, if (isArtistSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                containerColor = if (isArtistSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            )
                         ) {
                             Row(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (isArtistSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3460,9 +3480,8 @@ fun MainScreen(
                                 .clickable { viewModel.updateGroupByStyle("file_type") },
                             shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isTypeSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                            ),
-                            border = BorderStroke(1.dp, if (isTypeSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                containerColor = if (isTypeSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            )
                         ) {
                             Row(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Default.Category, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (isTypeSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3481,9 +3500,8 @@ fun MainScreen(
                                 .clickable { viewModel.updateGroupByStyle("genre") },
                             shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isGenreSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                            ),
-                            border = BorderStroke(1.dp, if (isGenreSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                containerColor = if (isGenreSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            )
                         ) {
                             Row(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp), tint = if (isGenreSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4701,7 +4719,6 @@ fun LibraryStatusCard(
             .fillMaxWidth()
             .padding(vertical = 4.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
         shape = RoundedCornerShape(24.dp)
     ) {
         Column(
@@ -4808,8 +4825,7 @@ fun QuickActionsRow(
                     .height(80.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .clickable { onScan() },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Column(
                     modifier = Modifier
@@ -4841,8 +4857,7 @@ fun QuickActionsRow(
                     .height(80.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .clickable { onAddStream() },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Column(
                     modifier = Modifier
@@ -4874,8 +4889,7 @@ fun QuickActionsRow(
                     .height(80.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .clickable { onClearHistory() },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Column(
                     modifier = Modifier
@@ -6621,10 +6635,6 @@ fun BrowseTabContent(
                             shape = RoundedCornerShape(12.dp),
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isFavSelected) accentOrange.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
-                            ),
-                            border = BorderStroke(
-                                if (isFavSelected) 2.dp else 0.dp,
-                                if (isFavSelected) accentOrange else Color.Transparent
                             )
                         ) {
                             Row(
@@ -6790,8 +6800,7 @@ fun BrowseTabContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(130.dp)
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f), RoundedCornerShape(16.dp)),
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f), RoundedCornerShape(16.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
@@ -6925,9 +6934,7 @@ fun FavoritesTabContent(
                 items(favoriteList, key = { it.uriString }) { item ->
                     Card(
                         onClick = { onPlayItem(item) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f), RoundedCornerShape(12.dp)),
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)
@@ -7071,9 +7078,7 @@ fun StreamOnlyTabContent(
                                 onPlayItem(streamItem)
                             }
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.1f), RoundedCornerShape(16.dp)),
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {

@@ -8,6 +8,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import com.emptysol.aeroplayer.core.LayerDispatchers
 import com.emptysol.aeroplayer.data.database.AppDatabase
 import com.emptysol.aeroplayer.data.database.MediaEntity
 import com.emptysol.aeroplayer.data.database.PreferenceEntity
@@ -77,9 +78,26 @@ class TorrentEngineManager(
     private val metainfoCache = ConcurrentHashMap<String, TorrentMetainfo>()
     private val deletedHashes = ConcurrentHashMap.newKeySet<String>()
     private val completedHandledHashes = ConcurrentHashMap.newKeySet<String>()
+    private val lastDbPersistMs = ConcurrentHashMap<String, Long>()
+    private val liveTaskOverlay = MutableStateFlow<Map<String, TorrentTaskEntity>>(emptyMap())
 
-    val torrentsFlow: StateFlow<List<TorrentTaskEntity>> = torrentDao.getAllTorrentsFlow()
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val torrentsFlow: StateFlow<List<TorrentTaskEntity>> = combine(
+        torrentDao.getAllTorrentsFlow(),
+        liveTaskOverlay
+    ) { dbTasks, overlay ->
+        if (overlay.isEmpty()) {
+            dbTasks
+        } else {
+            dbTasks.map { task ->
+                val live = overlay[task.infoHash]
+                if (live != null && task.status in setOf("DOWNLOADING", "METADATA", "QUEUED")) {
+                    live
+                } else {
+                    task
+                }
+            }
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val rssFeedsFlow: StateFlow<List<RssFeedEntity>> = rssFeedDao.getAllFeedsFlow()
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -106,7 +124,7 @@ class TorrentEngineManager(
 
     fun isSpeedBoostEnabled(): Boolean = speedBoostEnabledFlag
 
-    suspend fun setSpeedBoostEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun setSpeedBoostEnabled(enabled: Boolean) = withContext(LayerDispatchers.torrentControlDispatcher) {
         speedBoostEnabledFlag = enabled
         try {
             boostPrefs.edit().putBoolean("torrent_speed_boost_enabled", enabled).apply()
@@ -128,7 +146,7 @@ class TorrentEngineManager(
 
     fun hasActiveWorkers(): Boolean = activeJobs.values.any { it.isActive }
 
-    suspend fun ensureActiveTorrentsRunning() = withContext(Dispatchers.IO) {
+    suspend fun ensureActiveTorrentsRunning() = withContext(LayerDispatchers.torrentControlDispatcher) {
         resumePersistedActiveTorrents()
     }
 
@@ -143,14 +161,14 @@ class TorrentEngineManager(
     private var preferencesObserverJob: Job? = null
 
     fun startMonitoring() {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(LayerDispatchers.torrentControlDispatcher) {
             natAndListenerManager.start()
             refreshVpnStatusOnly()
             registerVpnNetworkCallback()
             resumePersistedActiveTorrents()
         }
         if (automationJob == null) {
-            automationJob = scope.launch(Dispatchers.IO) {
+            automationJob = scope.launch(LayerDispatchers.torrentControlDispatcher) {
                 var rssTick = 0
                 while (isActive) {
                     try {
@@ -172,7 +190,7 @@ class TorrentEngineManager(
 
         if (preferencesObserverJob == null) {
             // Observe preference changes to reconfigure Remote Server, IP Filter, Throttlers immediately
-            preferencesObserverJob = scope.launch(Dispatchers.IO) {
+            preferencesObserverJob = scope.launch(LayerDispatchers.torrentControlDispatcher) {
                 preferenceRepository.getPreferencesFlow().collect { prefs ->
                     try {
                         applyPreferences(prefs)
@@ -328,7 +346,7 @@ class TorrentEngineManager(
         }
     }
 
-    suspend fun addTorrentFromInput(rawInput: String): Result<TorrentTaskEntity> = withContext(Dispatchers.IO) {
+    suspend fun addTorrentFromInput(rawInput: String): Result<TorrentTaskEntity> = withContext(LayerDispatchers.torrentControlDispatcher) {
         val trimmed = rawInput.trim()
         if (trimmed.isBlank()) return@withContext Result.failure(IllegalArgumentException("Empty torrent link"))
 
@@ -391,7 +409,7 @@ class TorrentEngineManager(
     }
 
     suspend fun enqueueTorrentBytes(torrentBytes: ByteArray, sourceUri: String = ""): Result<TorrentTaskEntity> =
-        withContext(Dispatchers.IO) {
+        withContext(LayerDispatchers.torrentControlDispatcher) {
             try {
                 val meta = TorrentMetainfoParser.parse(torrentBytes)
                 metainfoCache[meta.infoHashHex] = meta
@@ -610,6 +628,8 @@ class TorrentEngineManager(
             speedBoostEnabled = speedBoostEnabledFlag,
             onFatalError = { errorMsg ->
                 if (deletedHashes.contains(task.infoHash)) return@TorrentDownloadCoordinator
+                liveTaskOverlay.update { it - task.infoHash }
+                lastDbPersistMs.remove(task.infoHash)
                 val latest = torrentDao.getTorrentByHash(task.infoHash) ?: return@TorrentDownloadCoordinator
                 torrentDao.upsertTorrent(
                     latest.copy(
@@ -623,7 +643,9 @@ class TorrentEngineManager(
             onProgressUpdate = { meta, dlBytes, ulBytes, dlRate, ulRate, peers, seeds, donePieces, playableFile, isCompleted ->
                 if (deletedHashes.contains(task.infoHash)) return@TorrentDownloadCoordinator
                 if (meta != null) metainfoCache[task.infoHash] = meta
-                val latest = torrentDao.getTorrentByHash(task.infoHash) ?: return@TorrentDownloadCoordinator
+                val latest = liveTaskOverlay.value[task.infoHash]
+                    ?: torrentDao.getTorrentByHash(task.infoHash)
+                    ?: return@TorrentDownloadCoordinator
                 if (latest.status in setOf("PAUSED", "VPN_PAUSED", "SCHEDULE_PAUSED", "ERROR", "COMPLETED")) {
                     return@TorrentDownloadCoordinator
                 }
@@ -659,7 +681,28 @@ class TorrentEngineManager(
                     completedAtMs = if (isCompleted && latest.completedAtMs == null) System.currentTimeMillis() else latest.completedAtMs
                 )
                 if (deletedHashes.contains(task.infoHash)) return@TorrentDownloadCoordinator
-                torrentDao.upsertTorrent(updated)
+
+                // Publish smoothly to UI in memory without acquiring a SQLite write lock every second
+                if (isCompleted) {
+                    liveTaskOverlay.update { it - task.infoHash }
+                } else {
+                    liveTaskOverlay.update { it + (task.infoHash to updated) }
+                }
+
+                // Persist to Room immediately on status/metadata transitions or completion, and otherwise every 6 seconds
+                val nowMs = System.currentTimeMillis()
+                val lastSaved = lastDbPersistMs[task.infoHash] ?: 0L
+                val mustPersistNow = isCompleted ||
+                    latest.status != newStatus ||
+                    latest.filesJson != updatedFilesJson ||
+                    latest.title != updated.title ||
+                    latest.primaryMediaPath != updated.primaryMediaPath ||
+                    (nowMs - lastSaved >= 6_000L)
+
+                if (mustPersistNow) {
+                    lastDbPersistMs[task.infoHash] = nowMs
+                    torrentDao.upsertTorrent(updated)
+                }
 
                 if (isCompleted && completedHandledHashes.add(task.infoHash)) {
                     activeCoordinators.remove(task.infoHash)?.stop()
@@ -670,13 +713,14 @@ class TorrentEngineManager(
 
         deletedHashes.remove(task.infoHash)
         activeCoordinators[task.infoHash] = coordinator
-        activeJobs[task.infoHash] = scope.launch(Dispatchers.IO) {
+        activeJobs[task.infoHash] = scope.launch(LayerDispatchers.torrentControlDispatcher) {
             try {
                 coordinator.runSession()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 android.util.Log.e("TorrentEngine", "Torrent session failed for ${task.infoHash}", t)
+                liveTaskOverlay.update { it - task.infoHash }
                 if (!deletedHashes.contains(task.infoHash)) {
                     torrentDao.getTorrentByHash(task.infoHash)?.let { cur ->
                         if (cur.status in setOf("DOWNLOADING", "METADATA", "QUEUED")) {
@@ -769,14 +813,17 @@ class TorrentEngineManager(
         return report
     }
 
-    suspend fun pauseTorrent(infoHash: String) = withContext(Dispatchers.IO) {
+    suspend fun pauseTorrent(infoHash: String) = withContext(LayerDispatchers.torrentControlDispatcher) {
         stopWorker(infoHash)
-        torrentDao.getTorrentByHash(infoHash)?.let {
+        val liveSnapshot = liveTaskOverlay.value[infoHash]
+        liveTaskOverlay.update { it - infoHash }
+        lastDbPersistMs.remove(infoHash)
+        (liveSnapshot ?: torrentDao.getTorrentByHash(infoHash))?.let {
             torrentDao.upsertTorrent(it.copy(status = "PAUSED", downloadRateBps = 0L, uploadRateBps = 0L))
         }
     }
 
-    suspend fun resumeTorrent(infoHash: String) = withContext(Dispatchers.IO) {
+    suspend fun resumeTorrent(infoHash: String) = withContext(LayerDispatchers.torrentControlDispatcher) {
         deletedHashes.remove(infoHash)
         val task = torrentDao.getTorrentByHash(infoHash) ?: return@withContext
         val nextStatus = if (task.totalPieces > 0 || metainfoCache.containsKey(infoHash)) "DOWNLOADING" else "METADATA"
@@ -785,7 +832,7 @@ class TorrentEngineManager(
         startWorker(next, metainfoCache[infoHash])
     }
 
-    suspend fun pauseAllTorrents() = withContext(Dispatchers.IO) {
+    suspend fun pauseAllTorrents() = withContext(LayerDispatchers.torrentControlDispatcher) {
         torrentDao.getAllTorrentsDirect().forEach { t ->
             if (t.status in setOf("DOWNLOADING", "METADATA", "SEEDING", "QUEUED")) {
                 pauseTorrent(t.infoHash)
@@ -793,7 +840,7 @@ class TorrentEngineManager(
         }
     }
 
-    suspend fun resumeAllTorrents() = withContext(Dispatchers.IO) {
+    suspend fun resumeAllTorrents() = withContext(LayerDispatchers.torrentControlDispatcher) {
         torrentDao.getAllTorrentsDirect().forEach { t ->
             if (t.status in setOf("PAUSED", "VPN_PAUSED", "SCHEDULE_PAUSED", "QUEUED", "ERROR")) {
                 resumeTorrent(t.infoHash)
@@ -801,9 +848,11 @@ class TorrentEngineManager(
         }
     }
 
-    suspend fun removeTorrent(infoHash: String, deleteFiles: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun removeTorrent(infoHash: String, deleteFiles: Boolean) = withContext(LayerDispatchers.torrentControlDispatcher) {
         // Mark deleted FIRST so any in-flight progress callback can never re-insert the row
         deletedHashes.add(infoHash)
+        liveTaskOverlay.update { it - infoHash }
+        lastDbPersistMs.remove(infoHash)
         val runningJob = activeJobs.remove(infoHash)
         activeCoordinators.remove(infoHash)?.stop()
         runningJob?.cancel()
@@ -970,7 +1019,7 @@ class TorrentEngineManager(
         }
     }
 
-    suspend fun refreshSingleFeed(feed: RssFeedEntity): Result<List<RssFeedItem>> = withContext(Dispatchers.IO) {
+    suspend fun refreshSingleFeed(feed: RssFeedEntity): Result<List<RssFeedItem>> = withContext(LayerDispatchers.torrentControlDispatcher) {
         val res = rssDownloader.fetchFeedItems(feed.feedUrl, feed.includeFilter, feed.excludeFilter)
         res.onSuccess { items ->
             _lastRssPreviewItems.update { it + (feed.id to items) }
@@ -1130,7 +1179,7 @@ object TorrentEngineHolder {
     private val engineHandler = CoroutineExceptionHandler { _, t ->
         android.util.Log.w("TorrentEngineHolder", "Handled engine error: ${t.message}")
     }
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + engineHandler)
+    private val engineScope = CoroutineScope(SupervisorJob() + LayerDispatchers.torrentControlDispatcher + engineHandler)
 
     fun getOrCreate(context: Context): TorrentEngineManager {
         instance?.let { return it }

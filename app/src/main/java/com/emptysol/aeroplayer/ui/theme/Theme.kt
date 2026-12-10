@@ -76,7 +76,7 @@ private val LightColorScheme = lightColorScheme(
 @Composable
 fun MyApplicationTheme(
     themeMode: String = "System",
-    useDynamicColor: Boolean = true,
+    useDynamicColor: Boolean = false,
     darkTheme: Boolean = when (themeMode) {
         "Dark" -> true
         "Light" -> false

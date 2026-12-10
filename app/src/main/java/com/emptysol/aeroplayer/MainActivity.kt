@@ -484,13 +484,35 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
         )
     }
 
-    // App Navigation Flow
-    var currentScreen by remember { mutableStateOf("Main") } // "Main", "Player", "Settings", "Torrents", "VpnManager", "DownloadManager"
-    var previousScreen by remember { mutableStateOf("Main") }
+    // App Navigation Flow (respects prefs.defaultLaunchMode and prefs.lastActiveAppMode)
+    val initialLaunchScreen = remember {
+        when (prefs.defaultLaunchMode) {
+            "DISCOVER" -> "Discover"
+            "LAST_USED" -> if (prefs.lastActiveAppMode == "DISCOVER") "Discover" else "Main"
+            else -> "Main"
+        }
+    }
+    var currentScreen by remember { mutableStateOf(initialLaunchScreen) } // "Main", "Discover", "Player", "Settings", "Torrents", "VpnManager", "DownloadManager"
+    var previousScreen by remember { mutableStateOf(initialLaunchScreen) }
+    var hasAppliedInitialLaunchPref by remember { mutableStateOf(false) }
     var torrentHubInitialTab by remember { mutableStateOf("DOWNLOADS") }
     val currentPlayingItem by viewModel.currentPlayingItem.collectAsState()
     val pendingExternalScreen by MainActivity.requestedScreenState.collectAsState()
     val pendingTorrentTab by MainActivity.requestedTorrentTabState.collectAsState()
+
+    LaunchedEffect(prefs.defaultLaunchMode, prefs.lastActiveAppMode) {
+        if (!hasAppliedInitialLaunchPref && (currentScreen == "Main" || currentScreen == "Discover")) {
+            hasAppliedInitialLaunchPref = true
+            val desired = when (prefs.defaultLaunchMode) {
+                "DISCOVER" -> "Discover"
+                "LAST_USED" -> if (prefs.lastActiveAppMode == "DISCOVER") "Discover" else "Main"
+                else -> "Main"
+            }
+            if (currentScreen != desired) {
+                currentScreen = desired
+            }
+        }
+    }
 
     LaunchedEffect(pendingExternalScreen) {
         when (pendingExternalScreen) {
@@ -525,7 +547,7 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
     }
 
     androidx.activity.compose.BackHandler(
-        enabled = currentScreen in setOf("Settings", "Torrents", "VpnManager", "DownloadManager")
+        enabled = currentScreen in setOf("Settings", "Torrents", "VpnManager", "DownloadManager", "Discover")
     ) {
         currentScreen = previousScreen.ifBlank { "Main" }
     }
@@ -593,6 +615,131 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                         onOpenDownloadManager = {
                             previousScreen = "Main"
                             currentScreen = "DownloadManager"
+                        },
+                        onOpenDiscover = {
+                            viewModel.updateLastActiveAppMode("DISCOVER")
+                            previousScreen = "Main"
+                            currentScreen = "Discover"
+                        }
+                    )
+                }
+                "Discover" -> {
+                    LaunchedEffect(Unit) {
+                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                    com.emptysol.aeroplayer.ui.screens.DiscoverScreen(
+                        onSwitchToLibrary = {
+                            viewModel.updateLastActiveAppMode("PLAYER")
+                            currentScreen = "Main"
+                        },
+                        onOpenTorrents = {
+                            previousScreen = "Discover"
+                            torrentHubInitialTab = "DOWNLOADS"
+                            currentScreen = "Torrents"
+                        },
+                        onPlayStream = { title, streamUrl, subtitleUrl ->
+                            val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
+                            val media = com.emptysol.aeroplayer.data.database.MediaEntity(
+                                uriString = streamUrl,
+                                title = title,
+                                artist = "Aero Discover",
+                                album = "Open Media Stream",
+                                duration = 0L,
+                                size = 0L,
+                                dateAdded = System.currentTimeMillis() / 1000L,
+                                isVideo = true,
+                                path = streamUrl,
+                                mimeType = if (isHls) "application/x-mpegURL" else "video/mp4",
+                                genre = "Discover"
+                            )
+                            if (!subtitleUrl.isNullOrBlank()) {
+                                viewModel.updatePerVideoSubtitle(
+                                    uriString = streamUrl,
+                                    subtitleGroupIndex = -1,
+                                    subtitleTrackIndex = -1,
+                                    isDisabled = false,
+                                    externalSubtitleUri = subtitleUrl,
+                                    subtitleTrackName = "Discover Subtitles"
+                                )
+                            }
+                            previousScreen = "Discover"
+                            viewModel.setPlayingItem(media)
+                            currentScreen = "Player"
+                        },
+                        onPlayStreamQueue = { selectedIndex, episodes ->
+                            val nowSec = System.currentTimeMillis() / 1000L
+                            val mediaQueue = episodes.mapIndexed { idx, (epTitle, epUrl) ->
+                                val isHls = epUrl.contains(".m3u8", ignoreCase = true)
+                                com.emptysol.aeroplayer.data.database.MediaEntity(
+                                    uriString = epUrl,
+                                    title = epTitle,
+                                    artist = "Aero Discover",
+                                    album = "Episode Queue",
+                                    duration = 0L,
+                                    size = 0L,
+                                    dateAdded = nowSec + idx,
+                                    isVideo = true,
+                                    path = epUrl,
+                                    mimeType = if (isHls) "application/x-mpegURL" else "video/mp4",
+                                    genre = "Discover"
+                                )
+                            }
+                            if (mediaQueue.isNotEmpty()) {
+                                val safeIndex = selectedIndex.coerceIn(0, mediaQueue.lastIndex)
+                                previousScreen = "Discover"
+                                viewModel.setPlayingItemWithQueue(mediaQueue[safeIndex], mediaQueue, safeIndex)
+                                currentScreen = "Player"
+                            }
+                        },
+                        onStreamTorrentSequential = { title, torrentOrMagnetUrl ->
+                            viewModel.addTorrentFromInput(torrentOrMagnetUrl) { result ->
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    result.onSuccess { task ->
+                                        viewModel.setTorrentSequential(task.infoHash, true)
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Sequential Live P2P started: $title",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                        previousScreen = "Discover"
+                                        torrentHubInitialTab = "DOWNLOADS"
+                                        currentScreen = "Torrents"
+                                    }.onFailure { err ->
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Live torrent error: ${err.message ?: "Unable to start"}",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+                        },
+                        onDownloadDirect = { title, downloadUrl ->
+                            viewModel.downloadFileFromWeb(context, downloadUrl)
+                            android.widget.Toast.makeText(
+                                context,
+                                "Started direct download: $title",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onDownloadTorrent = { title, torrentOrMagnetUrl ->
+                            viewModel.addTorrentFromInput(torrentOrMagnetUrl) { result ->
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    if (result.isSuccess) {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Added to Torrent Queue: $title",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Torrent error: ${result.exceptionOrNull()?.message ?: "Unable to add"}",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
                         }
                     )
                 }
@@ -710,6 +857,10 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                         onOpenDownloadManager = {
                             previousScreen = "Settings"
                             currentScreen = "DownloadManager"
+                        },
+                        onSwitchAppMode = { targetMode ->
+                            viewModel.updateLastActiveAppMode(targetMode)
+                            currentScreen = if (targetMode == "DISCOVER") "Discover" else "Main"
                         }
                     )
                 }
@@ -723,6 +874,17 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                     appSp.edit().putBoolean("onboarding_completed", true).apply()
                     isOnboardingCompleted = true
                     viewModel.scanLocalMedia(showIndicator = true)
+                },
+                initialDefaultMode = prefs.defaultLaunchMode,
+                onSelectDefaultMode = { selectedMode ->
+                    viewModel.updateDefaultLaunchMode(selectedMode)
+                    if (selectedMode == "DISCOVER") {
+                        viewModel.updateLastActiveAppMode("DISCOVER")
+                        currentScreen = "Discover"
+                    } else if (selectedMode == "PLAYER") {
+                        viewModel.updateLastActiveAppMode("PLAYER")
+                        currentScreen = "Main"
+                    }
                 }
             )
         }

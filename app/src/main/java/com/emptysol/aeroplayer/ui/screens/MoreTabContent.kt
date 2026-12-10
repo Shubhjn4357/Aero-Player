@@ -258,12 +258,9 @@ fun MoreTabContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(110.dp)
-                    .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f),
-                        RoundedCornerShape(20.dp)
-                    )
+                    .clip(RoundedCornerShape(20.dp))
                     .clickable { onOpenAddStream() },
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
                 )
@@ -789,10 +786,6 @@ private fun UtilityCard(
             .testTag(testTag),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
-        ),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
         )
     ) {
         Column(

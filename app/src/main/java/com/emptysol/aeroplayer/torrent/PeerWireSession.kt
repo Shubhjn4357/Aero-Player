@@ -3,6 +3,7 @@ package com.emptysol.aeroplayer.torrent
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.emptysol.aeroplayer.core.LayerDispatchers
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.io.BufferedInputStream
@@ -244,7 +245,7 @@ class TorrentDownloadCoordinator(
                 } else {
                     val key = "in:${incomingSocket.inetAddress?.hostAddress}:${incomingSocket.port}"
                     if (activePeerKeys.add(key)) {
-                        val job = scope.launch(Dispatchers.IO) {
+                        val job = scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
                             try {
                                 runPeerWireLoop(
                                     socket = incomingSocket,
@@ -274,7 +275,7 @@ class TorrentDownloadCoordinator(
 
         // Multi-threaded SHA-1 verification + NIO FileChannel disk writers
         val writerJobs = (0 until diskWriterWorkers).map {
-            scope.launch(Dispatchers.IO) {
+            scope.launch(LayerDispatchers.torrentDiskDispatcher) {
                 val hashScratch = ByteArray(64 * 1024)
                 for (pending in verifyChannel) {
                     try {
@@ -330,7 +331,7 @@ class TorrentDownloadCoordinator(
         }
 
         // Parallel tracker + parallel DHT + LSD peer discovery loop
-        val discoveryJob = scope.launch(Dispatchers.IO) {
+        val discoveryJob = scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
             var firstPass = true
             val portToAdvertise = natAndListenerManager?.listenPort ?: 6881
             while (running.get() && isActive) {
@@ -349,7 +350,7 @@ class TorrentDownloadCoordinator(
 
                 supervisorScope {
                     val announceJobs = trackers.take(24).map { trUrl ->
-                        async(Dispatchers.IO) {
+                        async(LayerDispatchers.torrentNetworkDispatcher) {
                             if (!running.get()) return@async
                             try {
                                 val res = trackerClient.announceTracker(
@@ -375,7 +376,7 @@ class TorrentDownloadCoordinator(
                     }
 
                     val dhtDeferred = if (dhtEnabled) {
-                        async(Dispatchers.IO) {
+                        async(LayerDispatchers.torrentNetworkDispatcher) {
                             if (!running.get()) return@async
                             try {
                                 val dhtPeers = trackerClient.queryDhtPeersParallel(
@@ -408,7 +409,7 @@ class TorrentDownloadCoordinator(
 
         // Fast wave-based peer connection dialer
         val attemptedPeers = ConcurrentHashMap<String, Long>()
-        val peerManagerJob = scope.launch(Dispatchers.IO) {
+        val peerManagerJob = scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
             while (running.get() && isActive) {
                 val now = System.currentTimeMillis()
                 val availableSlots = (maxConcurrentPeers - activeWorkerJobs.size).coerceAtLeast(0)
@@ -429,7 +430,7 @@ class TorrentDownloadCoordinator(
                         if (!running.get()) break
                         if (!activePeerKeys.add(ep.key)) continue
                         attemptedPeers[ep.key] = now
-                        val workerJob = scope.launch(Dispatchers.IO) {
+                        val workerJob = scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
                             try {
                                 connectOutboundPeer(ep, verifyChannel)
                             } finally {
@@ -446,7 +447,7 @@ class TorrentDownloadCoordinator(
 
         // BEP-19 WebSeed HTTP/HTTPS hybrid booster workers
         val activeWebSeedJobs = ConcurrentHashMap<String, Job>()
-        val webSeedManagerJob = scope.launch(Dispatchers.IO) {
+        val webSeedManagerJob = scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
             while (running.get() && isActive && !seedOnlyMode) {
                 val meta = metainfo
                 if (meta != null) {
@@ -458,7 +459,7 @@ class TorrentDownloadCoordinator(
                     for (wsUrl in urls) {
                         if (!running.get()) break
                         if (activeWebSeedJobs.containsKey(wsUrl)) continue
-                        val wsJob = scope.launch(Dispatchers.IO) {
+                        val wsJob = scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
                             try {
                                 runWebSeedWorker(wsUrl, verifyChannel)
                             } finally {
@@ -601,7 +602,7 @@ class TorrentDownloadCoordinator(
         }
         if (!anyFileExists) return
 
-        withContext(Dispatchers.IO) {
+        withContext(LayerDispatchers.torrentDiskDispatcher) {
             val scratch = ByteArray(64 * 1024)
             var restoredBytes = 0L
             for (p in cachedRequiredPieces) {
@@ -1512,7 +1513,7 @@ class TorrentDownloadCoordinator(
         baseWebSeedUrl: String,
         pieceIdx: Int,
         pieceLen: Int
-    ): ByteArray? = withContext(Dispatchers.IO) {
+    ): ByteArray? = withContext(LayerDispatchers.torrentNetworkDispatcher) {
         val pieceStart = pieceIdx.toLong() * meta.pieceLength
         val pieceEnd = pieceStart + pieceLen
         val outBuf = ByteArray(pieceLen)

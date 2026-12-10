@@ -1,5 +1,6 @@
 package com.emptysol.aeroplayer.torrent
 
+import com.emptysol.aeroplayer.core.LayerDispatchers
 import com.emptysol.aeroplayer.data.database.TorrentTaskEntity
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -57,7 +58,7 @@ class RemoteAccessServer(
         stop()
         currentPort = port.coerceIn(1024, 65535)
         requiredPin = pin.trim()
-        val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+        val serverScope = CoroutineScope(SupervisorJob() + LayerDispatchers.torrentNetworkDispatcher + exceptionHandler)
         scope = serverScope
 
         serverJob = serverScope.launch {

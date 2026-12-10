@@ -1,5 +1,6 @@
 package com.emptysol.aeroplayer.torrent
 
+import com.emptysol.aeroplayer.core.LayerDispatchers
 import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -303,7 +304,7 @@ class TrackerAndDhtClient(
             if (batch.isEmpty()) return@repeat
 
             val waveResults = batch.map { (host, port) ->
-                async(Dispatchers.IO) {
+                async(LayerDispatchers.torrentNetworkDispatcher) {
                     querySingleDhtNode(host, port, infoHashBytes, nodeId)
                 }
             }.awaitAll()

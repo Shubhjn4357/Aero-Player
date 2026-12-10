@@ -137,7 +137,6 @@ fun AeroExplorerFolderGridCard(
                 MaterialTheme.colorScheme.surfaceContainerLow
             }
         ),
-        border = if (isSelected) BorderStroke(1.5.dp, primary) else null,
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Box(
@@ -248,7 +247,6 @@ fun AeroExplorerFolderListRow(
                 MaterialTheme.colorScheme.surfaceContainerLow
             }
         ),
-        border = if (isSelected) BorderStroke(1.5.dp, primary) else null,
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(

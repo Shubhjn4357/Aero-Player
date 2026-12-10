@@ -132,7 +132,7 @@ data class PreferenceEntity(
     val saveVolumeBrightnessBehavior: String = "None", // "None", "Global", "Individual"
     val globalVolume: Float = 1.0f,
     val globalBrightness: Float = 0.5f,
-    val useDynamicColor: Boolean = true,
+    val useDynamicColor: Boolean = false,
     val useGroupWiseFolderStyle: Boolean = true,
     val groupByStyle: String = "none",
     val deletedUrisJson: String = "[]",
@@ -172,7 +172,9 @@ data class PreferenceEntity(
     val torrentScheduleStartMinute: Int = 0,
     val torrentScheduleEndMinute: Int = 1439,
     val torrentScheduleAction: String = "DOWNLOAD_AND_SEED", // "DOWNLOAD_AND_SEED", "SEED_ONLY", "PAUSE_ALL"
-    val torrentPostCompleteAction: String = "NONE" // "NONE", "PAUSE_SEEDING", "STOP_SERVICE", "EXIT_APP"
+    val torrentPostCompleteAction: String = "NONE", // "NONE", "PAUSE_SEEDING", "STOP_SERVICE", "EXIT_APP"
+    val defaultLaunchMode: String = "PLAYER", // "PLAYER", "DISCOVER", "LAST_USED"
+    val lastActiveAppMode: String = "PLAYER" // "PLAYER", "DISCOVER"
 )
 
 @Entity(tableName = "torrent_tasks")

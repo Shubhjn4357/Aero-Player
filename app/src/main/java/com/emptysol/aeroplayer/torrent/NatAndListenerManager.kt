@@ -2,6 +2,7 @@ package com.emptysol.aeroplayer.torrent
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import com.emptysol.aeroplayer.core.LayerDispatchers
 import kotlinx.coroutines.*
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -55,11 +56,11 @@ class NatAndListenerManager(
         status = status.copy(listenPort = port)
 
         // 1. Accept incoming BitTorrent peer handshakes and route by infoHash
-        acceptJob = scope.launch(Dispatchers.IO) {
+        acceptJob = scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
             while (isActive && !boundSocket.isClosed) {
                 try {
                     val client = boundSocket.accept()
-                    launch(Dispatchers.IO) {
+                    launch(LayerDispatchers.torrentNetworkDispatcher) {
                         handleIncomingConnection(client)
                     }
                 } catch (_: SocketException) {
@@ -70,12 +71,12 @@ class NatAndListenerManager(
         }
 
         // 2. Attempt UPnP IGD + NAT-PMP port mapping on the LAN gateway
-        natJob = scope.launch(Dispatchers.IO) {
+        natJob = scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
             tryNatPmpAndUpnp(port)
         }
 
         // 3. Start BEP-14 Local Service Discovery (LSD) listener on 239.192.152.143:6771
-        lsdListenerJob = scope.launch(Dispatchers.IO) {
+        lsdListenerJob = scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
             runLsdListener()
         }
     }
@@ -89,7 +90,7 @@ class NatAndListenerManager(
         incomingHandlers[key] = onIncomingPeer
         lsdPeerCallbacks[key] = onLsdPeer
         if (!started.get()) start()
-        scope.launch(Dispatchers.IO) {
+        scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
             broadcastLsdAnnounce(key, listenPort)
         }
     }
@@ -101,7 +102,7 @@ class NatAndListenerManager(
     }
 
     fun announceLsd(infoHashHex: String) {
-        scope.launch(Dispatchers.IO) {
+        scope.launch(LayerDispatchers.torrentNetworkDispatcher) {
             broadcastLsdAnnounce(infoHashHex.lowercase(), listenPort)
         }
     }

@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
+import com.emptysol.aeroplayer.core.LayerDispatchers
 import com.emptysol.aeroplayer.data.database.AppDatabase
 import com.emptysol.aeroplayer.data.database.HistoryEntity
 import com.emptysol.aeroplayer.data.database.MediaEntity
@@ -978,6 +979,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateDefaultLaunchMode(mode: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = preferencesState.value
+            preferenceRepository.updatePreferences(current.copy(defaultLaunchMode = mode))
+        }
+    }
+
+    fun updateLastActiveAppMode(mode: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = preferencesState.value
+            if (current.lastActiveAppMode != mode) {
+                preferenceRepository.updatePreferences(current.copy(lastActiveAppMode = mode))
+            }
+        }
+    }
+
     private var pendingDeleteItemsList: List<MediaEntity> = emptyList()
 
     fun clearPendingDeleteIntent() {
@@ -1577,78 +1594,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pauseTorrent(infoHash: String) {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.pauseTorrent(infoHash) }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.pauseTorrent(infoHash) }
     }
 
     fun resumeTorrent(infoHash: String) {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.resumeTorrent(infoHash) }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.resumeTorrent(infoHash) }
     }
 
     fun pauseAllTorrents() {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.pauseAllTorrents() }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.pauseAllTorrents() }
     }
 
     fun resumeAllTorrents() {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.resumeAllTorrents() }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.resumeAllTorrents() }
     }
 
     fun removeTorrent(infoHash: String, deleteFiles: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.removeTorrent(infoHash, deleteFiles) }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.removeTorrent(infoHash, deleteFiles) }
     }
 
     fun setTorrentSequential(infoHash: String, sequential: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.setTorrentSequential(infoHash, sequential) }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.setTorrentSequential(infoHash, sequential) }
     }
 
     fun setTorrentCapsAndEncryption(infoHash: String, dlCapKbps: Int, ulCapKbps: Int, encryptionMode: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
             torrentEngineManager.setTorrentSpeedCaps(infoHash, dlCapKbps, ulCapKbps, encryptionMode)
         }
     }
 
     fun updateTorrentFilePriority(infoHash: String, fileIndex: Int, priority: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
             torrentEngineManager.updateFilePriority(infoHash, fileIndex, priority)
         }
     }
 
     fun removeTorrentFile(infoHash: String, fileIndex: Int, deleteFromDisk: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
             torrentEngineManager.removeTorrentFile(infoHash, fileIndex, deleteFromDisk)
         }
     }
 
     fun moveTorrentQueueOrder(infoHash: String, delta: Int) {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.moveQueueOrder(infoHash, delta) }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.moveQueueOrder(infoHash, delta) }
     }
 
     fun scanTorrentSafety(infoHash: String, onDone: ((com.emptysol.aeroplayer.torrent.TorrentScanReport) -> Unit)? = null) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(LayerDispatchers.torrentDiskDispatcher) {
             val report = torrentEngineManager.scanTorrentFiles(infoHash)
             withContext(Dispatchers.Main) { onDone?.invoke(report) }
         }
     }
 
     fun addRssFeed(title: String, feedUrl: String, includeFilter: String, excludeFilter: String, autoDownload: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
             torrentEngineManager.addRssFeed(title, feedUrl, includeFilter, excludeFilter, autoDownload)
         }
     }
 
     fun deleteRssFeed(feedId: Long) {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.deleteRssFeed(feedId) }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.deleteRssFeed(feedId) }
     }
 
     fun refreshRssFeed(feed: com.emptysol.aeroplayer.data.database.RssFeedEntity) {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.refreshSingleFeed(feed) }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.refreshSingleFeed(feed) }
     }
 
     fun refreshAllRssFeeds() {
-        viewModelScope.launch(Dispatchers.IO) { torrentEngineManager.pollEnabledRssFeeds() }
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) { torrentEngineManager.pollEnabledRssFeeds() }
     }
 
     fun updateTorrentDownloadFolder(uriString: String, label: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(LayerDispatchers.settingsDispatcher) {
             val current = preferenceRepository.getPreferencesDirect()
             preferenceRepository.updatePreferences(
                 current.copy(
@@ -1660,14 +1677,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTorrentPreferences(transform: (PreferenceEntity) -> PreferenceEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(LayerDispatchers.settingsDispatcher) {
             val current = preferenceRepository.getPreferencesDirect()
             preferenceRepository.updatePreferences(transform(current))
         }
     }
 
     fun setTorrentSpeedBoostEnabled(enabled: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
             torrentEngineManager.setSpeedBoostEnabled(enabled)
         }
     }

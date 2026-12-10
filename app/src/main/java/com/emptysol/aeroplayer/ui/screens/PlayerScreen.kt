@@ -5415,11 +5415,9 @@ fun PlayerScreen(
 
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrent) pointColor.copy(alpha = 0.12f)
+                                containerColor = if (isCurrent) pointColor.copy(alpha = 0.16f)
                                 else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)
                             ),
-                            border = if (isCurrent) BorderStroke(1.5.dp, pointColor)
-                            else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()

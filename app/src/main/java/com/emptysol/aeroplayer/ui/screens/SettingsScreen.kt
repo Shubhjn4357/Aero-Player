@@ -73,7 +73,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenTorrents: () -> Unit = {},
     onOpenVpnManager: () -> Unit = {},
-    onOpenDownloadManager: () -> Unit = {}
+    onOpenDownloadManager: () -> Unit = {},
+    onSwitchAppMode: (String) -> Unit = {}
 ) {
     val prefs by viewModel.preferencesState.collectAsState()
     val context = LocalContext.current
@@ -231,7 +232,8 @@ fun SettingsScreen(
                                 onOpenAbout = { showAboutDialog = true },
                                 onOpenTorrents = onOpenTorrents,
                                 onOpenVpnManager = onOpenVpnManager,
-                                onOpenDownloadManager = onOpenDownloadManager
+                                onOpenDownloadManager = onOpenDownloadManager,
+                                onSwitchAppMode = onSwitchAppMode
                             )
                         }
                         SettingsSubScreen.VIDEO -> {
@@ -676,10 +678,12 @@ private fun MainSettingsContent(
     onOpenAbout: () -> Unit,
     onOpenTorrents: () -> Unit,
     onOpenVpnManager: () -> Unit = {},
-    onOpenDownloadManager: () -> Unit = {}
+    onOpenDownloadManager: () -> Unit = {},
+    onSwitchAppMode: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var showEngineDialog by remember { mutableStateOf(false) }
+    var showDefaultLaunchModeDialog by remember { mutableStateOf(false) }
     val downloadFolderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
@@ -700,6 +704,69 @@ private fun MainSettingsContent(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
+        // Section: App Mode & Startup Experience (Full Isolated Mode Switcher)
+        com.emptysol.aeroplayer.ui.components.AeroSectionHeader(title = "App Mode & Startup Experience")
+
+        val launchModeLabel = when (prefs.defaultLaunchMode) {
+            "DISCOVER" -> "Discover OTT Mode (Isolated Streaming & Open Media)"
+            "LAST_USED" -> "Last Used Mode (Resume previous mode)"
+            else -> "Player Mode (Local Video & Audio Library)"
+        }
+        com.emptysol.aeroplayer.ui.components.AeroClickableItem(
+            title = "Default launch mode",
+            subtitle = "Choose which isolated app mode opens on startup\nCurrent: $launchModeLabel",
+            onClick = { showDefaultLaunchModeDialog = true },
+            testTag = "settings_default_launch_mode"
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = "Full App Mode Switch",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Transform full UI between isolated Local Player and Discover OTT",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+            }
+            com.emptysol.aeroplayer.ui.components.AeroModeSwitchPillBar(
+                isDiscoverModeActive = prefs.lastActiveAppMode == "DISCOVER",
+                onSelectPlayerMode = { onSwitchAppMode("PLAYER") },
+                onSelectDiscoverMode = { onSwitchAppMode("DISCOVER") }
+            )
+        }
+
+        if (showDefaultLaunchModeDialog) {
+            val modeOptions = listOf(
+                "PLAYER" to "Player Mode (Local Video & Audio Library)",
+                "DISCOVER" to "Discover OTT Mode (Isolated Streaming & Open Media)",
+                "LAST_USED" to "Last Used Mode (Resume previous mode)"
+            )
+            SingleChoiceOptionDialog(
+                title = "Default launch mode",
+                options = modeOptions.map { it.second },
+                selectedOption = launchModeLabel,
+                onDismiss = { showDefaultLaunchModeDialog = false },
+                onSelect = { selectedText ->
+                    val chosenMode = modeOptions.firstOrNull { it.second == selectedText }?.first ?: "PLAYER"
+                    viewModel.updateDefaultLaunchMode(chosenMode)
+                    showDefaultLaunchModeDialog = false
+                }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
         // Section: Media library
         SettingsSectionHeader(title = "Media library")
 

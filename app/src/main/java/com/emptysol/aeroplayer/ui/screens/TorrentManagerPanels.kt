@@ -121,8 +121,7 @@ fun RssAutoDownloaderTab(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -689,7 +688,6 @@ fun RemoteAndVpnTab(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                             else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
-                            border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -736,7 +734,6 @@ fun RemoteAndVpnTab(
                         shape = RoundedCornerShape(12.dp),
                         color = if (isCustomSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                         else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f),
-                        border = if (isCustomSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {

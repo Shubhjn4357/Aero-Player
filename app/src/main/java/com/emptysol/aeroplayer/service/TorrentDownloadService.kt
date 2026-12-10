@@ -15,6 +15,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.emptysol.aeroplayer.MainActivity
 import com.emptysol.aeroplayer.R
+import com.emptysol.aeroplayer.core.LayerDispatchers
 import com.emptysol.aeroplayer.data.database.AppDatabase
 import com.emptysol.aeroplayer.torrent.TorrentEngineHolder
 import kotlinx.coroutines.*
@@ -29,7 +30,7 @@ class TorrentDownloadService : Service() {
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, t ->
         android.util.Log.w("TorrentDownloadService", "Service coroutine handled error: ${t.message}")
     }
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + scopeExceptionHandler)
+    private val scope = CoroutineScope(LayerDispatchers.torrentControlDispatcher + SupervisorJob() + scopeExceptionHandler)
     private var monitorJob: Job? = null
     private var lastCompletedAnnouncedCount = 0
     private var isForegroundActive = false
@@ -205,12 +206,11 @@ class TorrentDownloadService : Service() {
         monitorJob?.cancel()
         monitorJob = scope.launch {
             val engine = TorrentEngineHolder.getOrCreate(applicationContext)
-            val dao = AppDatabase.getDatabase(applicationContext).torrentDao()
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             var idleTicks = 0
             while (isActive) {
                 try {
-                    val tasks = dao.getAllTorrentsDirect()
+                    val tasks = engine.torrentsFlow.value
                     val active = tasks.filter { it.status in setOf("DOWNLOADING", "METADATA", "SEEDING", "QUEUED") }
                     val completed = tasks.filter { it.status == "COMPLETED" }
                     if (completed.size > lastCompletedAnnouncedCount) {
