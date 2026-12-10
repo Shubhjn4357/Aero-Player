@@ -20,7 +20,10 @@ class TmdbMetadataProvider(
     override val providerId: String = "tmdb"
     override val displayName: String = "TMDB"
 
-    private fun resolveApiKey(): String = (apiKeyOverride ?: BuildConfig.TMDB_API_KEY).trim()
+    private fun resolveApiKey(): String {
+        val raw = (apiKeyOverride ?: BuildConfig.TMDB_API_KEY).trim()
+        return if (raw.isBlank() || raw == "YOUR_TMDB_API_KEY" || raw == "null") "" else raw
+    }
 
     override fun isAvailable(): Boolean = resolveApiKey().isNotEmpty()
 

@@ -18,7 +18,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
 import com.emptysol.aeroplayer.BuildConfig
+import com.emptysol.aeroplayer.R
 import com.emptysol.aeroplayer.ui.components.AeroTonalCard
 import com.emptysol.aeroplayer.ui.components.AppScreenScaffold
 
@@ -192,7 +194,23 @@ fun AboutScreen(
                             LicenseItem("Jellyfin Media3 FFmpeg Extension", "LGPL v2.1 / GPL v2+", "Jellyfin Project & FFmpeg Team")
                             LicenseItem("Jetpack Compose & Material 3", "Apache License 2.0", "Google LLC")
                             LicenseItem("Kotlin Coroutines & Flow", "Apache License 2.0", "JetBrains s.r.o.")
-                            LicenseItem("Room Persistence Library", "Apache License 2.0", "Google LLC")
+                            LicenseItem("Room Persistence Library & WorkManager", "Apache License 2.0", "Google LLC")
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            Text(
+                                text = stringResource(R.string.tmdb_attribution_notice),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = stringResource(R.string.anilist_attribution_notice),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = stringResource(R.string.tvmaze_attribution_notice),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                     AboutSheetType.PRIVACY -> {
@@ -258,10 +276,11 @@ fun AboutScreen(
                                 .verticalScroll(rememberScrollState())
                         ) {
                             Text(
-                                "• Streaming disk-backed BitTorrent engine eliminating OutOfMemory crashes.\n" +
-                                "• Reliable background torrent downloads with WakeLock, Wi-Fi lock, and seamless resume.\n" +
-                                "• Material 3 semantic surfaces, uncrowded headers, and native bottom sheets.\n" +
-                                "• Dedicated Torrent, VPN, and Direct Download Managers.",
+                                "• Unified local-first MediaHub Room catalog with multi-source deduplication & identity resolution.\n" +
+                                "• AniList GraphQL anime catalog, optional TMDB enrichment, release comparison & logarithmic seeder ranking.\n" +
+                                "• Personal Library custom collections, SAF local video import, and versioned JSON file backup & restore.\n" +
+                                "• Background WorkManager catalog synchronization with per-source rate limiting & diagnostics.\n" +
+                                "• Upgraded Plus Jakarta Sans + Inter typography and clean, gap-free Discover layout.",
                                 fontSize = 13.sp,
                                 lineHeight = 20.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

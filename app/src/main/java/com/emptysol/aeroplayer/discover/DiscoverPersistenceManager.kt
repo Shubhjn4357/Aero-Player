@@ -213,7 +213,7 @@ class DiscoverPersistenceManager(context: Context) {
                     if (!subFile.exists()) {
                         val req = Request.Builder()
                             .url(sub.url)
-                            .header("User-Agent", "AeroPlayer/1.4.8")
+                            .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME}")
                             .build()
                         okHttp.newCall(req).execute().use { resp ->
                             if (resp.isSuccessful) {

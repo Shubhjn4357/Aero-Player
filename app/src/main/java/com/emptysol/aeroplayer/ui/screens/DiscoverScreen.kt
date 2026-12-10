@@ -34,7 +34,38 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.emptysol.aeroplayer.core.security.PlaybackSourcePolicy
+import com.emptysol.aeroplayer.core.security.SourceUrlValidator
+import com.emptysol.aeroplayer.data.database.AppDatabase
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSourceSyncRunEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CustomCollectionWithCount
+import com.emptysol.aeroplayer.data.database.catalogue.LibraryItemWithMedia
+import com.emptysol.aeroplayer.data.library.PersonalLibraryRepository
+import com.emptysol.aeroplayer.data.library.RestoreConflictStrategy
+import com.emptysol.aeroplayer.data.library.WatchStatus
+import com.emptysol.aeroplayer.data.metadata.JikanMetadataProvider
+import com.emptysol.aeroplayer.data.metadata.MetadataMatchingPipeline
+import com.emptysol.aeroplayer.data.metadata.ScoredMetadataCandidate
+import com.emptysol.aeroplayer.data.metadata.TmdbMetadataProvider
+import com.emptysol.aeroplayer.data.metadata.TvMazeMetadataProvider
+import com.emptysol.aeroplayer.data.repository.CatalogueRepository
+import com.emptysol.aeroplayer.data.source.repository.ArchiveCatalogRepository
+import com.emptysol.aeroplayer.data.source.repository.DiscoverySourceCatalogAdapter
+import com.emptysol.aeroplayer.data.source.repository.MultiSourceCatalogRepository
+import com.emptysol.aeroplayer.data.sources.AniListConnector
+import com.emptysol.aeroplayer.data.sources.BlenderStudioDiscoverySource
+import com.emptysol.aeroplayer.data.sources.DiscoverySource
+import com.emptysol.aeroplayer.data.sources.InternetArchiveDiscoverySource
+import com.emptysol.aeroplayer.data.sources.PublicDomainCatalogDiscoverySource
+import com.emptysol.aeroplayer.data.sources.TmdbDiscoverySource
+import com.emptysol.aeroplayer.data.sync.SourceSyncCoordinator
+import com.emptysol.aeroplayer.data.sync.SourceSyncWorker
 import com.emptysol.aeroplayer.discover.*
+import com.emptysol.aeroplayer.domain.identity.TitleNormalizer
+import com.emptysol.aeroplayer.domain.model.MediaItem
+import com.emptysol.aeroplayer.domain.model.MediaType
 import com.emptysol.aeroplayer.ui.components.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -58,11 +89,33 @@ fun DiscoverScreen(
 
     val repository = remember { DiscoverRepository() }
     val persistence = remember(context) { DiscoverPersistenceManager(context) }
+    val appDb = remember(context) { AppDatabase.getDatabase(context) }
+    val catalogueRepo = remember(appDb) { CatalogueRepository(appDb.catalogueDao()) }
+    val personalLibraryRepo = remember(appDb, catalogueRepo) {
+        PersonalLibraryRepository(appDb.catalogueDao(), appDb.mediaHubDao(), catalogueRepo)
+    }
+    val metadataPipeline = remember(catalogueRepo) {
+        MetadataMatchingPipeline(
+            providers = listOf(
+                AniListConnector(),
+                JikanMetadataProvider(),
+                TvMazeMetadataProvider(),
+                TmdbMetadataProvider()
+            ),
+            catalogueRepository = catalogueRepo
+        )
+    }
 
     val watchlistItems by persistence.watchlistItems.collectAsState()
     val watchProgressList by persistence.watchProgressList.collectAsState()
     val userReviews by persistence.userReviews.collectAsState()
     val customPlugins by persistence.customPlugins.collectAsState()
+
+    val customCollections by personalLibraryRepo.observeCustomCollections().collectAsState(initial = emptyList())
+    val roomLibraryItems by personalLibraryRepo.observeLibrary().collectAsState(initial = emptyList())
+    val searchHistory by personalLibraryRepo.observeSearchHistory().collectAsState(initial = emptyList())
+    val pendingIdentityReviews by personalLibraryRepo.observePendingIdentityReviews().collectAsState(initial = emptyList())
+    val recentSyncRuns by personalLibraryRepo.observeRecentSyncRuns().collectAsState(initial = emptyList())
 
     var activeTab by remember { mutableStateOf(DiscoverAppTab.HOME) }
     var selectedCategory by remember { mutableStateOf(DiscoverCategory.ALL) }
@@ -70,6 +123,31 @@ fun DiscoverScreen(
     var searchQuery by remember { mutableStateOf("") }
     var activeSearchQuery by remember { mutableStateOf("") }
     var isSearchExpanded by remember { mutableStateOf(false) }
+
+    val archiveCatalogRepo = remember(catalogueRepo, metadataPipeline, appDb) {
+        val providers = buildList {
+            add(ArchiveCatalogRepository(catalogueRepository = catalogueRepo))
+            add(DiscoverySourceCatalogAdapter(BlenderStudioDiscoverySource()))
+            add(DiscoverySourceCatalogAdapter(PublicDomainCatalogDiscoverySource()))
+            add(DiscoverySourceCatalogAdapter(AniListConnector()))
+            val tmdb = TmdbDiscoverySource()
+            if (tmdb.isConfigured()) add(DiscoverySourceCatalogAdapter(tmdb))
+        }
+        MultiSourceCatalogRepository(
+            providers = providers,
+            metadataPipeline = metadataPipeline,
+            mediaHubDao = appDb.mediaHubDao()
+        )
+    }
+
+    var advancedFilter by remember { mutableStateOf(DiscoverAdvancedFilterState()) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var showArchiveExplorerSheet by remember { mutableStateOf(false) }
+    var releaseComparisonItem by remember { mutableStateOf<DiscoverItem?>(null) }
+    var metadataReviewItem by remember { mutableStateOf<DiscoverItem?>(null) }
+    var metadataCandidates by remember { mutableStateOf<List<ScoredMetadataCandidate>>(emptyList()) }
+    var isLoadingMetadataCandidates by remember { mutableStateOf(false) }
+    var isSyncingCatalog by remember { mutableStateOf(false) }
 
     var loadedItems by remember { mutableStateOf<List<DiscoverItem>>(emptyList()) }
     var serverStatuses by remember { mutableStateOf<List<DiscoverServerStatus>>(emptyList()) }
@@ -86,6 +164,72 @@ fun DiscoverScreen(
     var newsArticles by remember { mutableStateOf(repository.defaultOpenSourceNewsSeeds()) }
     var selectedNewsSubCategory by remember { mutableStateOf(DiscoverNewsCategory.ALL) }
     var selectedNewsArticleForSheet by remember { mutableStateOf<DiscoverNewsArticle?>(null) }
+
+    // Schedule periodic background catalog sync safely (no-op in tests without WorkManager init)
+    LaunchedEffect(Unit) {
+        runCatching { SourceSyncWorker.schedulePeriodicSync(context) }
+    }
+
+    // SAF Backup Export Launcher
+    val exportSafLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val json = personalLibraryRepo.exportBackupJson()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                }.onSuccess {
+                    Toast.makeText(context, "Library backup saved to file", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, "Export failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    // SAF Backup Restore Launcher
+    val importSafLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        .orEmpty()
+                    personalLibraryRepo.restoreBackupJson(raw, RestoreConflictStrategy.MERGE).getOrThrow()
+                }
+                Toast.makeText(
+                    context,
+                    res.fold(
+                        onSuccess = { count -> "Restored $count library records" },
+                        onFailure = { err -> "Restore failed: ${err.message}" }
+                    ),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    // SAF Local Video Import Launcher (Zero broad storage permissions)
+    val importLocalVideosLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val imported = personalLibraryRepo.importLocalSafVideos(context, uris)
+                Toast.makeText(
+                    context,
+                    if (imported.isNotEmpty()) "Imported ${imported.size} local video(s) into catalog" else "No readable video files selected",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
 
     // Dynamic debounced search: updates results smoothly as user types
     LaunchedEffect(searchQuery) {
@@ -176,6 +320,11 @@ fun DiscoverScreen(
     }
 
     fun playItemWithTracking(item: DiscoverItem, title: String, streamUrl: String, subtitleUrl: String?) {
+        val policy = PlaybackSourcePolicy.validatePlaybackUri(streamUrl)
+        if (!policy.allowed) {
+            Toast.makeText(context, policy.reason ?: "Blocked unsafe media source", Toast.LENGTH_SHORT).show()
+            return
+        }
         scope.launch {
             persistence.recordWatchProgress(
                 item = item,
@@ -183,8 +332,57 @@ fun DiscoverScreen(
                 progressFraction = 0.18f
             )
             persistence.cacheItemMetadataOffline(item)
+            runCatching {
+                personalLibraryRepo.saveWatchProgressCheckpoint(
+                    media = item.toDomainMediaItem(),
+                    positionMs = 18_000L,
+                    durationMs = 100_000L,
+                    sourceUri = streamUrl
+                )
+            }
         }
         onPlayStream(title, streamUrl, subtitleUrl)
+    }
+
+    fun triggerManualCatalogSync() {
+        if (isSyncingCatalog) return
+        isSyncingCatalog = true
+        scope.launch {
+            val sources = buildList<DiscoverySource> {
+                add(BlenderStudioDiscoverySource())
+                add(PublicDomainCatalogDiscoverySource())
+                add(InternetArchiveDiscoverySource())
+                add(AniListConnector())
+                val tmdb = TmdbDiscoverySource()
+                if (tmdb.isConfigured()) add(tmdb)
+            }
+            val coordinator = SourceSyncCoordinator(
+                sources = sources,
+                catalogueRepository = catalogueRepo,
+                mediaHubDao = appDb.mediaHubDao()
+            )
+            val results = coordinator.syncAllSources(maxPagesPerCategory = 1)
+            val ingested = results.sumOf { it.itemsIngested }
+            isSyncingCatalog = false
+            Toast.makeText(context, "Catalog sync finished ($ingested items updated)", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun openMetadataReviewFor(item: DiscoverItem) {
+        metadataReviewItem = item
+        metadataCandidates = emptyList()
+        isLoadingMetadataCandidates = true
+        scope.launch {
+            val res = runCatching {
+                metadataPipeline.resolveForRelease(
+                    rawTitleOrFilename = item.title,
+                    hintedYear = item.year,
+                    hintedMediaType = item.toDomainMediaItem().mediaType
+                )
+            }.getOrNull()
+            metadataCandidates = res?.candidates.orEmpty()
+            isLoadingMetadataCandidates = false
+        }
     }
 
     val watchlistKeys = remember(watchlistItems) {
@@ -246,8 +444,12 @@ fun DiscoverScreen(
                         },
                         onSearchQueryChange = { searchQuery = it },
                         onSubmitSearch = {
-                            activeSearchQuery = searchQuery.trim()
+                            val trimmed = searchQuery.trim()
+                            activeSearchQuery = trimmed
                             focusManager.clearFocus()
+                            if (trimmed.length >= 2) {
+                                scope.launch { personalLibraryRepo.recordSearchQuery(trimmed) }
+                            }
                         },
                         onClearSearch = {
                             searchQuery = ""
@@ -290,6 +492,7 @@ fun DiscoverScreen(
                         watchlistKeys = watchlistKeys,
                         selectedCategory = selectedCategory,
                         selectedProvider = selectedProvider,
+                        advancedFilter = advancedFilter,
                         searchQuery = searchQuery,
                         activeSearchQuery = activeSearchQuery,
                         isLoading = isLoading,
@@ -297,10 +500,16 @@ fun DiscoverScreen(
                         hasMorePages = hasMorePages,
                         onSelectCategory = { selectedCategory = it },
                         onSelectProvider = { selectedProvider = it },
+                        onUpdateSortMode = { mode -> advancedFilter = advancedFilter.copy(sortMode = mode) },
+                        onOpenFilterSheet = { showFilterSheet = true },
                         onSearchQueryChange = { searchQuery = it },
                         onSubmitSearch = {
-                            activeSearchQuery = searchQuery.trim()
+                            val trimmed = searchQuery.trim()
+                            activeSearchQuery = trimmed
                             focusManager.clearFocus()
+                            if (trimmed.length >= 2) {
+                                scope.launch { personalLibraryRepo.recordSearchQuery(trimmed) }
+                            }
                         },
                         onClearSearch = {
                             searchQuery = ""
@@ -316,7 +525,16 @@ fun DiscoverScreen(
                             }
                         },
                         onToggleWatchlist = { item ->
-                            scope.launch { persistence.toggleWatchlist(item) }
+                            scope.launch {
+                                persistence.toggleWatchlist(item)
+                                runCatching {
+                                    personalLibraryRepo.upsertLibraryStatus(
+                                        media = item.toDomainMediaItem(),
+                                        watchStatus = WatchStatus.PLAN_TO_WATCH,
+                                        inWatchlist = !watchlistKeys.contains(item.canonicalKey)
+                                    )
+                                }
+                            }
                         },
                         onLoadMore = { loadNextPage() }
                     )
@@ -327,8 +545,26 @@ fun DiscoverScreen(
                         watchlistItems = watchlistItems,
                         watchProgressList = watchProgressList,
                         userReviews = userReviews,
+                        customCollections = customCollections,
+                        roomLibraryItems = roomLibraryItems,
                         allLoadedItems = loadedItems,
                         onOpenDetail = { openDetailSheet(it) },
+                        onPlayRoomLibraryItem = { entry ->
+                            scope.launch {
+                                val releases = appDb.catalogueDao().getReleasesForMedia(entry.media.id)
+                                val streamUrl = releases.firstOrNull { !it.streamUrl.isNullOrBlank() }?.streamUrl
+                                if (streamUrl != null) {
+                                    val policy = PlaybackSourcePolicy.validatePlaybackUri(streamUrl)
+                                    if (policy.allowed) {
+                                        onPlayStream(entry.media.title, streamUrl, releases.firstOrNull()?.subtitleUrl)
+                                    } else {
+                                        Toast.makeText(context, policy.reason ?: "Blocked playback URI", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    Toast.makeText(context, "No playable stream attached to \"${entry.media.title}\"", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
                         onQuickPlay = { item ->
                             val stream = item.bestStreamUrl
                             if (!stream.isNullOrBlank()) {
@@ -349,6 +585,26 @@ fun DiscoverScreen(
                         },
                         onToggleWatchlist = { item ->
                             scope.launch { persistence.toggleWatchlist(item) }
+                        },
+                        onCreateCollection = { name, desc ->
+                            scope.launch {
+                                personalLibraryRepo.createCustomCollection(name, desc)
+                                Toast.makeText(context, "Created list \"$name\"", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onDeleteCollection = { colId ->
+                            scope.launch {
+                                personalLibraryRepo.deleteCustomCollection(colId)
+                            }
+                        },
+                        onImportLocalVideos = {
+                            importLocalVideosLauncher.launch(arrayOf("video/*"))
+                        },
+                        onExportSafBackup = {
+                            exportSafLauncher.launch("aero_library_backup.json")
+                        },
+                        onImportSafBackup = {
+                            importSafLauncher.launch(arrayOf("application/json", "text/plain"))
                         },
                         onExportBackup = {
                             val json = persistence.exportWatchDataJson()
@@ -376,13 +632,30 @@ fun DiscoverScreen(
                         tmdbActive = tmdbActive,
                         customPlugins = customPlugins,
                         persistence = persistence,
+                        recentSyncRuns = recentSyncRuns,
+                        isSyncingNow = isSyncingCatalog,
+                        onTriggerManualSync = { triggerManualCatalogSync() },
+                        onOpenArchiveExplorer = { showArchiveExplorerSheet = true },
                         onSelectProvider = {
                             selectedProvider = it
                             activeTab = DiscoverAppTab.HOME
                         },
                         onAddCustomPlugin = { name, url, type ->
-                            scope.launch {
-                                persistence.addCustomPlugin(name = name, type = type, endpointUrl = url)
+                            val validation = SourceUrlValidator.validateRemoteSourceUrl(
+                                rawUrl = url,
+                                requireHttps = false,
+                                requireStandardPort = false
+                            )
+                            if (!validation.isValid) {
+                                Toast.makeText(context, validation.reason ?: "Invalid source URL", Toast.LENGTH_LONG).show()
+                            } else {
+                                scope.launch {
+                                    persistence.addCustomPlugin(
+                                        name = name,
+                                        type = type,
+                                        endpointUrl = validation.normalizedUrl ?: url
+                                    )
+                                }
                             }
                         },
                         onRemoveCustomPlugin = { id ->
@@ -474,7 +747,116 @@ fun DiscoverScreen(
                 searchQuery = relatedTitle
                 activeSearchQuery = relatedTitle
                 activeTab = DiscoverAppTab.EXPLORE
+            },
+            availableCollections = customCollections,
+            onOpenReleaseComparison = {
+                releaseComparisonItem = detailItem
+            },
+            onOpenMetadataReview = {
+                openMetadataReviewFor(detailItem)
+            },
+            onAddToCollection = { colId ->
+                scope.launch {
+                    personalLibraryRepo.addMediaToCollection(colId, detailItem.toDomainMediaItem())
+                    Toast.makeText(context, "Added \"${detailItem.title}\" to list", Toast.LENGTH_SHORT).show()
+                }
             }
+        )
+    }
+
+    // Advanced Filter & Search History Modal Sheet
+    if (showFilterSheet) {
+        DiscoverFilterSortBottomSheet(
+            currentFilter = advancedFilter,
+            searchHistory = searchHistory,
+            onApplyFilter = { advancedFilter = it },
+            onSelectHistoryQuery = { query ->
+                searchQuery = query
+                activeSearchQuery = query
+            },
+            onClearHistory = {
+                scope.launch { personalLibraryRepo.clearSearchHistory() }
+            },
+            onDismiss = { showFilterSheet = false }
+        )
+    }
+
+    // Phase 12: Authorized Internet Archive API Explorer Modal Sheet
+    if (showArchiveExplorerSheet) {
+        AuthorizedCatalogExplorerSheet(
+            catalogRepository = archiveCatalogRepo,
+            onPlayStream = { title, url, subUrl ->
+                val policy = PlaybackSourcePolicy.validatePlaybackUri(url)
+                if (policy.allowed) {
+                    onPlayStream(title, url, subUrl)
+                } else {
+                    Toast.makeText(context, policy.reason ?: "Blocked unsafe media source", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDownloadFile = { title, url ->
+                onDownloadDirect(title, url)
+            },
+            onDismiss = { showArchiveExplorerSheet = false }
+        )
+    }
+
+    // Technical Release Comparison Sheet (Phase 5)
+    releaseComparisonItem?.let { compItem ->
+        ReleaseComparisonBottomSheet(
+            item = compItem,
+            onPlayStream = { title, url, subUrl ->
+                releaseComparisonItem = null
+                selectedItemForSheet = null
+                playItemWithTracking(compItem, title, url, subUrl)
+            },
+            onStreamTorrent = { title, magnet ->
+                releaseComparisonItem = null
+                selectedItemForSheet = null
+                onStreamTorrentSequential(title, magnet)
+            },
+            onDismiss = { releaseComparisonItem = null }
+        )
+    }
+
+    // Metadata Candidate & Identity Conflict Review Sheet (Phases 4 & 6)
+    metadataReviewItem?.let { reviewItem ->
+        MetadataAndIdentityReviewSheet(
+            title = reviewItem.title,
+            metadataCandidates = metadataCandidates,
+            pendingReviews = pendingIdentityReviews,
+            isLoadingCandidates = isLoadingMetadataCandidates,
+            onSelectMetadataCandidate = { scored ->
+                val cand = scored.candidate
+                scope.launch {
+                    runCatching {
+                        metadataPipeline.applyManualMatch(reviewItem.id, cand)
+                    }
+                }
+                val updated = reviewItem.copy(
+                    title = cand.title.ifBlank { reviewItem.title },
+                    year = cand.releaseYear ?: reviewItem.year,
+                    posterUrl = cand.posterUrl.ifBlank { reviewItem.posterUrl },
+                    backdropUrl = cand.backdropUrl.ifBlank { reviewItem.backdropUrl },
+                    synopsis = cand.synopsis.ifBlank { reviewItem.synopsis },
+                    rating = if (cand.rating > 0f) cand.rating else reviewItem.rating
+                )
+                if (selectedItemForSheet?.id == reviewItem.id) {
+                    selectedItemForSheet = updated
+                }
+                metadataReviewItem = null
+                Toast.makeText(context, "Applied verified metadata from ${cand.providerId}", Toast.LENGTH_SHORT).show()
+            },
+            onResolveIdentityReview = { reviewId, status ->
+                scope.launch {
+                    personalLibraryRepo.resolveIdentityReview(
+                        reviewId = reviewId,
+                        sourceMediaIdToMerge = null,
+                        targetMediaId = null,
+                        decisionStatus = status
+                    )
+                }
+            },
+            onDismiss = { metadataReviewItem = null }
         )
     }
 
@@ -775,34 +1157,22 @@ private fun DiscoverHomeTabContent(
                 }
             }
 
-            // Ref 4 Right-Hand Screen: Compact Collapsible Preview & Provider Drawer
+            // Clean, flat Provider Brand Strip (no misplaced mid-screen drawer handle)
             item {
-                var isDrawerExpanded by remember { mutableStateOf(true) }
-                val activeResume = watchProgressList.firstOrNull()
-                val previewTitle = activeResume?.title ?: primaryHero?.title ?: "Sintel (4K Open Movie)"
-                val previewSubtitle = activeResume?.episodeTitle ?: "Instant HTTP & Sequential Torrent Preview"
-                val previewProgress = activeResume?.progressFraction ?: 0.34f
-
-                AeroCollapsibleBottomDrawer(
-                    title = previewTitle,
-                    subtitle = previewSubtitle,
-                    elapsedLabel = "26:57",
-                    remainingLabel = "-32:49",
-                    progressFraction = previewProgress,
-                    isExpanded = isDrawerExpanded,
-                    onToggleExpanded = { isDrawerExpanded = !isDrawerExpanded },
-                    onPlayPreview = {
-                        when {
-                            activeResume != null -> onResumeWatchProgress(activeResume)
-                            primaryHero != null -> onQuickPlay(primaryHero)
-                        }
-                    }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    DiscoverProviderBrandRow(
-                        selectedProvider = selectedProvider,
-                        onSelectProvider = onSelectProvider,
-                        onOpenCustomSources = onOpenSourcesTab
-                    )
+                    Box(modifier = Modifier.padding(vertical = 8.dp)) {
+                        DiscoverProviderBrandRow(
+                            selectedProvider = selectedProvider,
+                            onSelectProvider = onSelectProvider,
+                            onOpenCustomSources = onOpenSourcesTab
+                        )
+                    }
                 }
             }
 
@@ -973,6 +1343,7 @@ private fun DiscoverExploreTabContent(
     watchlistKeys: Set<String>,
     selectedCategory: DiscoverCategory,
     selectedProvider: DiscoverProviderId,
+    advancedFilter: DiscoverAdvancedFilterState,
     searchQuery: String,
     activeSearchQuery: String,
     isLoading: Boolean,
@@ -980,6 +1351,8 @@ private fun DiscoverExploreTabContent(
     hasMorePages: Boolean,
     onSelectCategory: (DiscoverCategory) -> Unit,
     onSelectProvider: (DiscoverProviderId) -> Unit,
+    onUpdateSortMode: (String) -> Unit,
+    onOpenFilterSheet: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
     onClearSearch: () -> Unit,
@@ -988,7 +1361,7 @@ private fun DiscoverExploreTabContent(
     onToggleWatchlist: (DiscoverItem) -> Unit,
     onLoadMore: () -> Unit
 ) {
-    var sortMode by remember { mutableStateOf("TOP_RATED") }
+    val sortMode = advancedFilter.sortMode
     val listState = rememberLazyListState()
 
     val shouldLoadMore by remember {
@@ -1006,13 +1379,25 @@ private fun DiscoverExploreTabContent(
         }
     }
 
-    val sortedItems = remember(allItems, sortMode) {
-        when (sortMode) {
-            "NEWEST" -> allItems.sortedByDescending { it.releaseYear ?: 0 }
-            "SOURCES" -> allItems.sortedByDescending { it.mergedSources.size }
-            else -> allItems.sortedByDescending { it.rating ?: 0f }
+    val sortedItems = remember(allItems, advancedFilter) {
+        val filtered = allItems.filter { item ->
+            val maxRes = item.sources.maxOfOrNull { it.resolutionRank } ?: 0
+            val passesRes = advancedFilter.minResolutionRank <= 0 || maxRes >= advancedFilter.minResolutionRank
+            val passesDirect = !advancedFilter.directStreamOnly || !item.bestStreamUrl.isNullOrBlank()
+            passesRes && passesDirect
+        }
+        when (advancedFilter.sortMode) {
+            "NEWEST" -> filtered.sortedByDescending { it.releaseYear ?: 0 }
+            "SOURCES" -> filtered.sortedByDescending { it.mergedSources.size }
+            "QUALITY" -> filtered.sortedByDescending { item ->
+                val best = item.bestSource
+                (best?.resolutionRank ?: 0) * 10 + (best?.healthScore ?: 0)
+            }
+            else -> filtered.sortedByDescending { it.rating ?: 0f }
         }
     }
+
+    val hasActiveFilter = advancedFilter.minResolutionRank > 0 || advancedFilter.directStreamOnly
 
     LazyColumn(
         state = listState,
@@ -1029,12 +1414,34 @@ private fun DiscoverExploreTabContent(
                     .padding(top = 10.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Explore",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Explore",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    FilledTonalButton(
+                        onClick = onOpenFilterSheet,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("discover_open_filter_sheet")
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = "Filters and Sort", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (hasActiveFilter) "Filters • On" else "Filters",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 AeroDynamicSearchBar(
                     query = searchQuery,
                     onQueryChange = onSearchQueryChange,
@@ -1090,6 +1497,7 @@ private fun DiscoverExploreTabContent(
                 )
                 listOf(
                     "TOP_RATED" to "Top Rated",
+                    "QUALITY" to "Best Quality",
                     "NEWEST" to "Newest Year",
                     "SOURCES" to "Most Mirrors"
                 ).forEach { (key, label) ->
@@ -1099,7 +1507,7 @@ private fun DiscoverExploreTabContent(
                         color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .clickable { sortMode = key }
+                            .clickable { onUpdateSortMode(key) }
                     ) {
                         Text(
                             text = label,
@@ -1165,12 +1573,20 @@ private fun DiscoverWatchlistTabContent(
     watchlistItems: List<DiscoverItem>,
     watchProgressList: List<DiscoverWatchProgress>,
     userReviews: Map<String, DiscoverUserReview>,
+    customCollections: List<CustomCollectionWithCount>,
+    roomLibraryItems: List<LibraryItemWithMedia>,
     allLoadedItems: List<DiscoverItem>,
     onOpenDetail: (DiscoverItem) -> Unit,
+    onPlayRoomLibraryItem: (LibraryItemWithMedia) -> Unit,
     onQuickPlay: (DiscoverItem) -> Unit,
     onResumeProgress: (DiscoverWatchProgress) -> Unit,
     onRemoveProgress: (String) -> Unit,
     onToggleWatchlist: (DiscoverItem) -> Unit,
+    onCreateCollection: (name: String, description: String) -> Unit,
+    onDeleteCollection: (String) -> Unit,
+    onImportLocalVideos: () -> Unit,
+    onExportSafBackup: () -> Unit,
+    onImportSafBackup: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: (String) -> Unit
 ) {
@@ -1268,6 +1684,79 @@ private fun DiscoverWatchlistTabContent(
                                 color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Room-backed Custom Collections & SAF Import/Export Controls
+        item {
+            CustomCollectionsSection(
+                collections = customCollections,
+                onCreateCollection = onCreateCollection,
+                onDeleteCollection = onDeleteCollection,
+                onImportLocalVideos = onImportLocalVideos,
+                onExportSafBackup = onExportSafBackup,
+                onImportSafBackup = onImportSafBackup
+            )
+        }
+
+        // Room-Persisted Local SAF Videos & Personal Library Strip
+        if (roomLibraryItems.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Personal & Local Library (${roomLibraryItems.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(roomLibraryItems, key = { it.libraryEntry.id }) { item ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .width(196.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onPlayRoomLibraryItem(item) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.media.title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.libraryEntry.watchStatus.replace('_', ' '),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.PlayCircleOutline,
+                                        contentDescription = "Play ${item.media.title}",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1391,6 +1880,10 @@ private fun DiscoverSourcesTabContent(
     tmdbActive: Boolean,
     customPlugins: List<CustomDiscoverSourcePlugin>,
     persistence: DiscoverPersistenceManager,
+    recentSyncRuns: List<CatalogueSourceSyncRunEntity>,
+    isSyncingNow: Boolean,
+    onTriggerManualSync: () -> Unit,
+    onOpenArchiveExplorer: () -> Unit,
     onSelectProvider: (DiscoverProviderId) -> Unit,
     onAddCustomPlugin: (name: String, endpointUrl: String, pluginType: String) -> Unit,
     onRemoveCustomPlugin: (String) -> Unit,
@@ -1418,6 +1911,18 @@ private fun DiscoverSourcesTabContent(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            FilledTonalButton(
+                onClick = onOpenArchiveExplorer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_archive_api_explorer_btn")
+            ) {
+                Icon(Icons.Default.TravelExplore, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Explore Authorized Internet Archive API", fontWeight = FontWeight.Bold)
+            }
             Spacer(modifier = Modifier.height(12.dp))
         }
 
@@ -1658,9 +2163,40 @@ private fun DiscoverSourcesTabContent(
                     }
                 }
             }
+        }
+
+        // Background Sync Diagnostics & Required Metadata Provider Attribution
+        item {
+            Spacer(modifier = Modifier.height(16.dp))
+            SourceSyncHealthAndAttributionPanel(
+                recentRuns = recentSyncRuns,
+                isSyncingNow = isSyncingNow,
+                onTriggerManualSync = onTriggerManualSync
+            )
             Spacer(modifier = Modifier.height(110.dp))
         }
     }
+}
+
+private fun DiscoverItem.toDomainMediaItem(): MediaItem {
+    val mappedType = when (category) {
+        DiscoverCategory.ANIME, DiscoverCategory.INDIE_ANIMATION -> MediaType.ANIME
+        DiscoverCategory.WEB_SERIES -> MediaType.TV_SERIES
+        else -> MediaType.MOVIE
+    }
+    return MediaItem(
+        id = id,
+        metadataId = archiveIdentifier,
+        metadataProvider = metadataSource.name,
+        title = title,
+        normalizedTitle = TitleNormalizer.normalize(title),
+        mediaType = mappedType,
+        year = year,
+        posterUrl = posterUrl,
+        backdropUrl = backdropUrl,
+        overview = synopsis,
+        rating = rating
+    )
 }
 
 @Composable

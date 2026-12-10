@@ -1,4 +1,21 @@
 <resources>
     <string name="app_name">Aero Player</string>
     <string name="app_description">Made with 🍁 By Shubh jain</string>
+
+    <!-- Discovery & Catalog -->
+    <string name="discover_title">Aero Discover</string>
+    <string name="discover_search_placeholder">Movies, series, anime, news…</string>
+    <string name="discover_filter_button">Filters &amp; Sort</string>
+    <string name="discover_release_compare_title">Release Comparison</string>
+    <string name="discover_metadata_review_title">Metadata &amp; Identity Review</string>
+    <string name="discover_collections_title">Custom Collections</string>
+    <string name="discover_sync_now">Sync Sources Now</string>
+    <string name="discover_import_local_video">Import Local Videos</string>
+    <string name="discover_export_backup">Export Backup File</string>
+    <string name="discover_import_backup">Restore Backup File</string>
+
+    <!-- Metadata Attribution -->
+    <string name="tmdb_attribution_notice">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
+    <string name="anilist_attribution_notice">Anime metadata and airing schedules powered by the public AniList GraphQL API and Jikan/MyAnimeList open API.</string>
+    <string name="tvmaze_attribution_notice">Television episode guides powered by TVMaze (CC BY-SA).</string>
 </resources>

@@ -153,7 +153,7 @@ class InternetArchiveDiscoverySource(
 
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "AeroPlayer/1.4.8 (OpenMediaDiscover)")
+            .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME} (OpenMediaDiscover)")
             .get()
             .build()
 
@@ -226,7 +226,7 @@ class InternetArchiveDiscoverySource(
         val url = "https://archive.org/metadata/$identifier"
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "AeroPlayer/1.4.8 (OpenMediaDiscover)")
+            .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME} (OpenMediaDiscover)")
             .get()
             .build()
         val body = httpClient.newCall(req).execute().use { resp ->
@@ -281,7 +281,7 @@ class InternetArchiveDiscoverySource(
         return try {
             val req = Request.Builder()
                 .url("https://archive.org/advancedsearch.php?q=mediatype:movies&rows=1&output=json")
-                .header("User-Agent", "AeroPlayer/1.4.8 (OpenMediaDiscover)")
+                .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME} (OpenMediaDiscover)")
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
@@ -332,7 +332,7 @@ class TorznabRssDiscoverySource(
         } else {
             val req = Request.Builder()
                 .url(resolvedUrl)
-                .header("User-Agent", "AeroPlayer/1.4.8 (OpenMediaDiscover)")
+                .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME} (OpenMediaDiscover)")
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->

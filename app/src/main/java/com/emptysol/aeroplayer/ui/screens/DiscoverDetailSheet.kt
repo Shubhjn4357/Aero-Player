@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.emptysol.aeroplayer.data.database.catalogue.CustomCollectionWithCount
 import com.emptysol.aeroplayer.discover.*
 import com.emptysol.aeroplayer.ui.components.DiscoverAsyncImage
 
@@ -42,13 +43,18 @@ fun DiscoverDetailBottomSheet(
     onStreamTorrentSequential: (title: String, torrentOrMagnetUrl: String) -> Unit,
     onDownloadDirect: (title: String, downloadUrl: String) -> Unit,
     onDownloadTorrent: (title: String, torrentOrMagnetUrl: String) -> Unit,
-    onSelectRelatedTitle: (String) -> Unit = {}
+    onSelectRelatedTitle: (String) -> Unit = {},
+    availableCollections: List<CustomCollectionWithCount> = emptyList(),
+    onOpenReleaseComparison: () -> Unit = {},
+    onOpenMetadataReview: () -> Unit = {},
+    onAddToCollection: (collectionId: String) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedSourceIdx by remember(item.id, item.sources.size) { mutableIntStateOf(0) }
     var selectedSeasonIdx by remember(item.id, item.seasons.size) { mutableIntStateOf(0) }
     var seasonDropdownExpanded by remember(item.id) { mutableStateOf(false) }
     var detailTabIdx by remember(item.id) { mutableIntStateOf(0) } // 0 = About & Episodes, 1 = Rate & Moods (Ref 6)
+    var showCollectionPicker by remember(item.id) { mutableStateOf(false) }
 
     val selectedSource = item.sources.getOrNull(selectedSourceIdx) ?: item.bestSource
     val selectedSeason = item.seasons.getOrNull(selectedSeasonIdx)
@@ -456,6 +462,43 @@ fun DiscoverDetailBottomSheet(
                                 )
                             }
                         }
+
+                        // Compact Utility Actions: Compare Releases | Match Metadata | Add to List
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AssistChip(
+                                onClick = onOpenReleaseComparison,
+                                label = { Text("Compare", fontSize = 11.sp, maxLines = 1) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("discover_detail_compare_releases_btn")
+                            )
+                            AssistChip(
+                                onClick = onOpenMetadataReview,
+                                label = { Text("Metadata", fontSize = 11.sp, maxLines = 1) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("discover_detail_metadata_review_btn")
+                            )
+                            AssistChip(
+                                onClick = { showCollectionPicker = true },
+                                label = { Text("+ List", fontSize = 11.sp, maxLines = 1) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.PlaylistAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("discover_detail_add_to_collection_btn")
+                            )
+                        }
                     }
                 }
 
@@ -779,6 +822,59 @@ fun DiscoverDetailBottomSheet(
                 }
             }
         }
+    }
+
+    if (showCollectionPicker) {
+        AlertDialog(
+            onDismissRequest = { showCollectionPicker = false },
+            title = { Text("Add to Custom List", fontWeight = FontWeight.Bold) },
+            text = {
+                if (availableCollections.isEmpty()) {
+                    Text(
+                        text = "No custom lists yet. Create a list in the Watchlist tab first.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        availableCollections.forEach { col ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onAddToCollection(col.collection.id)
+                                        showCollectionPicker = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = col.collection.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${col.itemCount} items",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCollectionPicker = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 

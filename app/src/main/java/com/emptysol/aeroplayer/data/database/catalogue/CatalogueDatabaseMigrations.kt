@@ -275,4 +275,220 @@ object CatalogueDatabaseMigrations {
             }
         }
     }
+
+    val MIGRATION_27_28 = object : Migration(27, 28) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_media_aliases` (
+                    `id` TEXT NOT NULL,
+                    `mediaId` TEXT NOT NULL,
+                    `aliasTitle` TEXT NOT NULL,
+                    `normalizedAlias` TEXT NOT NULL,
+                    `language` TEXT,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`mediaId`) REFERENCES `catalogue_media_items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_media_aliases_mediaId` ON `catalogue_media_aliases` (`mediaId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_media_aliases_normalizedAlias` ON `catalogue_media_aliases` (`normalizedAlias`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_media_external_ids` (
+                    `id` TEXT NOT NULL,
+                    `mediaId` TEXT NOT NULL,
+                    `provider` TEXT NOT NULL,
+                    `externalId` TEXT NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`mediaId`) REFERENCES `catalogue_media_items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_media_external_ids_mediaId` ON `catalogue_media_external_ids` (`mediaId`)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_catalogue_media_external_ids_provider_externalId` ON `catalogue_media_external_ids` (`provider`, `externalId`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_source_observations` (
+                    `id` TEXT NOT NULL,
+                    `releaseId` TEXT NOT NULL,
+                    `sourceId` TEXT NOT NULL,
+                    `seeders` INTEGER,
+                    `leechers` INTEGER,
+                    `observedAtMs` INTEGER NOT NULL,
+                    `isAvailable` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`releaseId`) REFERENCES `catalogue_releases`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_source_observations_releaseId` ON `catalogue_source_observations` (`releaseId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_source_observations_sourceId` ON `catalogue_source_observations` (`sourceId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_source_observations_releaseId_sourceId_observedAtMs` ON `catalogue_source_observations` (`releaseId`, `sourceId`, `observedAtMs`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_pending_identity_reviews` (
+                    `id` TEXT NOT NULL,
+                    `incomingTitle` TEXT NOT NULL,
+                    `incomingCategory` TEXT NOT NULL,
+                    `incomingYear` INTEGER,
+                    `sourceId` TEXT NOT NULL,
+                    `candidateMediaIdsCsv` TEXT NOT NULL,
+                    `topConfidence` REAL NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `createdAtMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_pending_identity_reviews_status` ON `catalogue_pending_identity_reviews` (`status`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_pending_identity_reviews_createdAtMs` ON `catalogue_pending_identity_reviews` (`createdAtMs`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_metadata_provenance` (
+                    `id` TEXT NOT NULL,
+                    `mediaId` TEXT NOT NULL,
+                    `fieldName` TEXT NOT NULL,
+                    `providerId` TEXT NOT NULL,
+                    `confidence` REAL NOT NULL,
+                    `updatedAtMs` INTEGER NOT NULL,
+                    `expiresAtMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`mediaId`) REFERENCES `catalogue_media_items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_metadata_provenance_mediaId` ON `catalogue_metadata_provenance` (`mediaId`)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_catalogue_metadata_provenance_mediaId_fieldName` ON `catalogue_metadata_provenance` (`mediaId`, `fieldName`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_user_library` (
+                    `id` TEXT NOT NULL,
+                    `profileId` TEXT NOT NULL,
+                    `mediaId` TEXT NOT NULL,
+                    `watchStatus` TEXT NOT NULL,
+                    `isFavorite` INTEGER NOT NULL,
+                    `inWatchlist` INTEGER NOT NULL,
+                    `userRating` INTEGER,
+                    `notes` TEXT,
+                    `updatedAtMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`mediaId`) REFERENCES `catalogue_media_items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_user_library_mediaId` ON `catalogue_user_library` (`mediaId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_user_library_profileId_watchStatus` ON `catalogue_user_library` (`profileId`, `watchStatus`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_user_library_profileId_isFavorite` ON `catalogue_user_library` (`profileId`, `isFavorite`)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_catalogue_user_library_profileId_mediaId` ON `catalogue_user_library` (`profileId`, `mediaId`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_watch_progress` (
+                    `id` TEXT NOT NULL,
+                    `profileId` TEXT NOT NULL,
+                    `mediaId` TEXT NOT NULL,
+                    `seasonNumber` INTEGER NOT NULL,
+                    `episodeNumber` INTEGER NOT NULL,
+                    `positionMs` INTEGER NOT NULL,
+                    `durationMs` INTEGER NOT NULL,
+                    `completed` INTEGER NOT NULL,
+                    `sourceUri` TEXT,
+                    `episodeTitle` TEXT,
+                    `updatedAtMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`mediaId`) REFERENCES `catalogue_media_items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_watch_progress_mediaId` ON `catalogue_watch_progress` (`mediaId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_watch_progress_profileId_updatedAtMs` ON `catalogue_watch_progress` (`profileId`, `updatedAtMs`)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_catalogue_watch_progress_profileId_mediaId_seasonNumber_episodeNumber` ON `catalogue_watch_progress` (`profileId`, `mediaId`, `seasonNumber`, `episodeNumber`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_custom_collections` (
+                    `id` TEXT NOT NULL,
+                    `profileId` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `description` TEXT,
+                    `createdAtMs` INTEGER NOT NULL,
+                    `updatedAtMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_custom_collections_profileId` ON `catalogue_custom_collections` (`profileId`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_custom_collection_items` (
+                    `collectionId` TEXT NOT NULL,
+                    `mediaId` TEXT NOT NULL,
+                    `addedAtMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`collectionId`, `mediaId`),
+                    FOREIGN KEY(`collectionId`) REFERENCES `catalogue_custom_collections`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                    FOREIGN KEY(`mediaId`) REFERENCES `catalogue_media_items`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_custom_collection_items_collectionId` ON `catalogue_custom_collection_items` (`collectionId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_custom_collection_items_mediaId` ON `catalogue_custom_collection_items` (`mediaId`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_source_sync_states` (
+                    `id` TEXT NOT NULL,
+                    `sourceId` TEXT NOT NULL,
+                    `categoryKey` TEXT NOT NULL,
+                    `cursorToken` TEXT,
+                    `lastSyncAtMs` INTEGER NOT NULL,
+                    `lastSuccessAtMs` INTEGER NOT NULL,
+                    `consecutiveFailures` INTEGER NOT NULL,
+                    `backoffUntilMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_catalogue_source_sync_states_sourceId_categoryKey` ON `catalogue_source_sync_states` (`sourceId`, `categoryKey`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_source_sync_states_sourceId` ON `catalogue_source_sync_states` (`sourceId`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_source_sync_runs` (
+                    `id` TEXT NOT NULL,
+                    `sourceId` TEXT NOT NULL,
+                    `startedAtMs` INTEGER NOT NULL,
+                    `finishedAtMs` INTEGER NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `itemsFetched` INTEGER NOT NULL,
+                    `itemsIngested` INTEGER NOT NULL,
+                    `errorMessage` TEXT,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_source_sync_runs_sourceId` ON `catalogue_source_sync_runs` (`sourceId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_source_sync_runs_startedAtMs` ON `catalogue_source_sync_runs` (`startedAtMs`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `catalogue_search_history` (
+                    `id` TEXT NOT NULL,
+                    `query` TEXT NOT NULL,
+                    `normalizedQuery` TEXT NOT NULL,
+                    `searchedAtMs` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_catalogue_search_history_normalizedQuery` ON `catalogue_search_history` (`normalizedQuery`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_search_history_searchedAtMs` ON `catalogue_search_history` (`searchedAtMs`)")
+        }
+    }
 }

@@ -7,16 +7,29 @@ import androidx.room.RoomDatabase
 
 import com.emptysol.aeroplayer.core.LayerDispatchers
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueCollectionEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueCustomCollectionEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueCustomCollectionItemEntity
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueDao
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueDatabaseMigrations
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueDownloadJobEntity
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueEpisodeEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueMediaAliasEntity
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueMediaEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueMediaExternalIdEntity
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueMediaFtsEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueMetadataProvenanceEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CataloguePendingIdentityReviewEntity
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueReleaseEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSearchHistoryEntity
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSeasonEntity
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSeriesEntity
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSourceEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSourceObservationEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSourceSyncRunEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSourceSyncStateEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueUserLibraryEntity
+import com.emptysol.aeroplayer.data.database.catalogue.CatalogueWatchProgressEntity
+import com.emptysol.aeroplayer.data.database.catalogue.MediaHubDao
 
 @Database(
     entities = [
@@ -33,9 +46,21 @@ import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSourceEntity
         CatalogueEpisodeEntity::class,
         CatalogueReleaseEntity::class,
         CatalogueDownloadJobEntity::class,
-        CatalogueCollectionEntity::class
+        CatalogueCollectionEntity::class,
+        CatalogueMediaAliasEntity::class,
+        CatalogueMediaExternalIdEntity::class,
+        CatalogueSourceObservationEntity::class,
+        CataloguePendingIdentityReviewEntity::class,
+        CatalogueMetadataProvenanceEntity::class,
+        CatalogueUserLibraryEntity::class,
+        CatalogueWatchProgressEntity::class,
+        CatalogueCustomCollectionEntity::class,
+        CatalogueCustomCollectionItemEntity::class,
+        CatalogueSourceSyncStateEntity::class,
+        CatalogueSourceSyncRunEntity::class,
+        CatalogueSearchHistoryEntity::class
     ],
-    version = 27,
+    version = 28,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -45,6 +70,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun torrentDao(): TorrentDao
     abstract fun rssFeedDao(): RssFeedDao
     abstract fun catalogueDao(): CatalogueDao
+    abstract fun mediaHubDao(): MediaHubDao
 
     companion object {
         private const val DB_NAME = "aero_player_main.db"
@@ -71,7 +97,10 @@ abstract class AppDatabase : RoomDatabase() {
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .setQueryExecutor(LayerDispatchers.roomQueryExecutor)
                     .setTransactionExecutor(LayerDispatchers.roomTransactionExecutor)
-                    .addMigrations(CatalogueDatabaseMigrations.MIGRATION_26_27)
+                    .addMigrations(
+                        CatalogueDatabaseMigrations.MIGRATION_26_27,
+                        CatalogueDatabaseMigrations.MIGRATION_27_28
+                    )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
@@ -92,7 +121,10 @@ abstract class AppDatabase : RoomDatabase() {
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .setQueryExecutor(LayerDispatchers.roomQueryExecutor)
                     .setTransactionExecutor(LayerDispatchers.roomTransactionExecutor)
-                    .addMigrations(CatalogueDatabaseMigrations.MIGRATION_26_27)
+                    .addMigrations(
+                        CatalogueDatabaseMigrations.MIGRATION_26_27,
+                        CatalogueDatabaseMigrations.MIGRATION_27_28
+                    )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
