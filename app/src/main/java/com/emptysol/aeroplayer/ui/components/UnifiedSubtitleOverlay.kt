@@ -4,6 +4,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,7 +47,9 @@ fun UnifiedSubtitleOverlay(
     cues: List<SubtitleCue>,
     prefs: PreferenceEntity,
     modifier: Modifier = Modifier,
-    isVisible: Boolean = true
+    isVisible: Boolean = true,
+    secondaryCues: List<SubtitleCue> = emptyList(),
+    onWordClick: ((String) -> Unit)? = null
 ) {
     val fullSubtitleText = remember(cues, isVisible) {
         if (!isVisible || cues.isEmpty()) {
@@ -58,13 +61,23 @@ fun UnifiedSubtitleOverlay(
         }
     }
 
+    val secondarySubtitleText = remember(secondaryCues) {
+        if (secondaryCues.isEmpty()) {
+            ""
+        } else {
+            secondaryCues.mapNotNull { cue ->
+                cue.text.trim().takeIf { it.isNotEmpty() }
+            }.distinct().joinToString("\n")
+        }
+    }
+
     val overlayAlpha by animateFloatAsState(
-        targetValue = if (fullSubtitleText.isNotEmpty()) 1f else 0f,
+        targetValue = if (fullSubtitleText.isNotEmpty() || secondarySubtitleText.isNotEmpty()) 1f else 0f,
         animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
         label = "subtitleFadeAlpha"
     )
 
-    if (fullSubtitleText.isEmpty() && overlayAlpha <= 0.01f) return
+    if (fullSubtitleText.isEmpty() && secondarySubtitleText.isEmpty() && overlayAlpha <= 0.01f) return
 
     // Calculate colors and typography from user preferences
     val textColor = remember(prefs.subtitleTextColor, prefs.subtitleOpacity) {
@@ -205,62 +218,197 @@ fun UnifiedSubtitleOverlay(
             SubtitleAlignment.BOTTOM_CENTER -> Alignment.BottomCenter
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    top = if (cueAlignment == SubtitleAlignment.TOP_CENTER) verticalOffsetDp else 16.dp,
-                    bottom = if (cueAlignment == SubtitleAlignment.TOP_CENTER) 16.dp else verticalOffsetDp,
-                    start = 24.dp,
-                    end = 24.dp
-                ),
-            contentAlignment = alignment
-        ) {
+        // Secondary (Dual-Language) Subtitle rendered at Top Center
+        if (secondarySubtitleText.isNotEmpty()) {
             Box(
                 modifier = Modifier
-                    .wrapContentSize()
-                    .widthIn(max = 680.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .then(
-                        if (backgroundColor != Color.Transparent) {
-                            Modifier.background(backgroundColor)
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .fillMaxSize()
                     .padding(
-                        horizontal = if (backgroundColor != Color.Transparent) 10.dp else 4.dp,
-                        vertical = if (backgroundColor != Color.Transparent) 4.dp else 2.dp
+                        top = verticalOffsetDp.coerceAtLeast(20.dp),
+                        bottom = 16.dp,
+                        start = 24.dp,
+                        end = 24.dp
                     ),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.TopCenter
             ) {
-                if (outlineColor != Color.Transparent) {
-                    Text(
-                        text = fullSubtitleText,
-                        color = outlineColor,
-                        fontSize = fontSizeSp,
-                        fontWeight = fontWeight,
-                        fontStyle = fontStyle,
-                        fontFamily = fontFamily,
-                        textAlign = TextAlign.Center,
-                        lineHeight = (fontSizeSp.value * 1.25f).sp,
-                        style = TextStyle(drawStyle = outlineDrawStyle),
-                        modifier = Modifier.clearAndSetSemantics {}
-                    )
+                Box(
+                    modifier = Modifier
+                        .wrapContentSize()
+                        .widthIn(max = 680.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (backgroundColor != Color.Transparent) backgroundColor
+                            else Color.Black.copy(alpha = 0.45f)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val secFontSize = (fontSizeSp.value * 0.92f).coerceAtLeast(11f).sp
+                    if (onWordClick != null) {
+                        InteractiveSubtitleWordFlow(
+                            text = secondarySubtitleText,
+                            textColor = Color(0xFFFFE082),
+                            fontSize = secFontSize,
+                            fontWeight = fontWeight,
+                            fontStyle = fontStyle,
+                            fontFamily = fontFamily,
+                            textShadow = textShadow,
+                            onWordClick = onWordClick
+                        )
+                    } else {
+                        if (outlineColor != Color.Transparent) {
+                            Text(
+                                text = secondarySubtitleText,
+                                color = outlineColor,
+                                fontSize = secFontSize,
+                                fontWeight = fontWeight,
+                                fontStyle = fontStyle,
+                                fontFamily = fontFamily,
+                                textAlign = TextAlign.Center,
+                                lineHeight = (secFontSize.value * 1.25f).sp,
+                                style = TextStyle(drawStyle = outlineDrawStyle),
+                                modifier = Modifier.clearAndSetSemantics {}
+                            )
+                        }
+                        Text(
+                            text = secondarySubtitleText,
+                            color = Color(0xFFFFE082), // Warm gold tint to distinguish 2nd language track
+                            fontSize = secFontSize,
+                            fontWeight = fontWeight,
+                            fontStyle = fontStyle,
+                            fontFamily = fontFamily,
+                            textAlign = TextAlign.Center,
+                            lineHeight = (secFontSize.value * 1.25f).sp,
+                            style = TextStyle(shadow = textShadow)
+                        )
+                    }
                 }
+            }
+        }
 
-                Text(
-                    text = fullSubtitleText,
-                    color = textColor,
-                    fontSize = fontSizeSp,
-                    fontWeight = fontWeight,
-                    fontStyle = fontStyle,
-                    fontFamily = fontFamily,
-                    textAlign = TextAlign.Center,
-                    lineHeight = (fontSizeSp.value * 1.25f).sp,
-                    style = TextStyle(shadow = textShadow)
-                )
+        // Primary Subtitle
+        if (fullSubtitleText.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        top = if (cueAlignment == SubtitleAlignment.TOP_CENTER) verticalOffsetDp else 16.dp,
+                        bottom = if (cueAlignment == SubtitleAlignment.TOP_CENTER) 16.dp else verticalOffsetDp,
+                        start = 24.dp,
+                        end = 24.dp
+                    ),
+                contentAlignment = alignment
+            ) {
+                Box(
+                    modifier = Modifier
+                        .wrapContentSize()
+                        .widthIn(max = 680.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .then(
+                            if (backgroundColor != Color.Transparent) {
+                                Modifier.background(backgroundColor)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(
+                            horizontal = if (backgroundColor != Color.Transparent) 10.dp else 4.dp,
+                            vertical = if (backgroundColor != Color.Transparent) 4.dp else 2.dp
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (onWordClick != null) {
+                        InteractiveSubtitleWordFlow(
+                            text = fullSubtitleText,
+                            textColor = textColor,
+                            fontSize = fontSizeSp,
+                            fontWeight = fontWeight,
+                            fontStyle = fontStyle,
+                            fontFamily = fontFamily,
+                            textShadow = textShadow,
+                            onWordClick = onWordClick
+                        )
+                    } else {
+                        if (outlineColor != Color.Transparent) {
+                            Text(
+                                text = fullSubtitleText,
+                                color = outlineColor,
+                                fontSize = fontSizeSp,
+                                fontWeight = fontWeight,
+                                fontStyle = fontStyle,
+                                fontFamily = fontFamily,
+                                textAlign = TextAlign.Center,
+                                lineHeight = (fontSizeSp.value * 1.25f).sp,
+                                style = TextStyle(drawStyle = outlineDrawStyle),
+                                modifier = Modifier.clearAndSetSemantics {}
+                            )
+                        }
+
+                        Text(
+                            text = fullSubtitleText,
+                            color = textColor,
+                            fontSize = fontSizeSp,
+                            fontWeight = fontWeight,
+                            fontStyle = fontStyle,
+                            fontFamily = fontFamily,
+                            textAlign = TextAlign.Center,
+                            lineHeight = (fontSizeSp.value * 1.25f).sp,
+                            style = TextStyle(shadow = textShadow)
+                        )
+                    }
+                }
             }
         }
     }
 }
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun InteractiveSubtitleWordFlow(
+    text: String,
+    textColor: Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    fontWeight: FontWeight,
+    fontStyle: FontStyle,
+    fontFamily: FontFamily,
+    textShadow: Shadow,
+    onWordClick: (String) -> Unit
+) {
+    val lines = remember(text) { text.lines().filter { it.isNotBlank() } }
+    androidx.compose.foundation.layout.Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)
+    ) {
+        lines.forEach { line ->
+            val words = remember(line) {
+                com.emptysol.aeroplayer.util.SubtitleDictionaryLookup.tokenizeLine(line)
+            }
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+            ) {
+                words.forEach { token ->
+                    Text(
+                        text = token,
+                        color = textColor,
+                        fontSize = fontSize,
+                        fontWeight = fontWeight,
+                        fontStyle = fontStyle,
+                        fontFamily = fontFamily,
+                        style = TextStyle(shadow = textShadow),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable {
+                                val clean = com.emptysol.aeroplayer.util.SubtitleDictionaryLookup.cleanWord(token)
+                                if (clean.isNotBlank()) {
+                                    onWordClick(clean)
+                                }
+                            }
+                            .padding(horizontal = 1.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+

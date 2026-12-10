@@ -86,6 +86,8 @@ fun PlayerRightDrawerContent(
     onToggleNightBoost: (Boolean) -> Unit = {},
     autoFrameRateEnabled: Boolean = true,
     onToggleAutoFrameRate: (Boolean) -> Unit = {},
+    skipSilenceEnabled: Boolean = false,
+    onToggleSkipSilence: (Boolean) -> Unit = {},
     onAutoMatchSubtitleHash: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -737,6 +739,44 @@ fun PlayerRightDrawerContent(
                                 checked = nightBoostEnabled,
                                 onCheckedChange = onToggleNightBoost
                             )
+                        }
+                    }
+
+                    // Skip Silence / Trim Dead Air (ExoPlayer SilenceSkippingAudioProcessor)
+                    if (effectiveEngine != "VLC") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (skipSilenceEnabled) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleSkipSilence(!skipSilenceEnabled) }
+                                .testTag("skip_silence_dead_air_toggle")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Skip Silence (Trim Dead Air)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        color = if (skipSilenceEnabled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Fast-forward silent pauses with natural pitch",
+                                        fontSize = 10.sp,
+                                        color = if (skipSilenceEnabled) MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = skipSilenceEnabled,
+                                    onCheckedChange = onToggleSkipSilence
+                                )
+                            }
                         }
                     }
                 }

@@ -209,8 +209,44 @@ fun PlayerScreen(
 
     var nightBoostEnabled by remember { mutableStateOf(false) }
     var autoFrameRateEnabled by remember { mutableStateOf(true) }
+    var skipSilenceEnabled by remember { mutableStateOf(false) }
+    var inspectedSubtitleWord by remember { mutableStateOf<String?>(null) }
     var isLongPressSpeedBoostActive by remember { mutableStateOf(false) }
     var preLongPressSpeed by remember { androidx.compose.runtime.mutableFloatStateOf(1.0f) }
+    var isSelectingSecondarySubFile by remember { mutableStateOf(false) }
+
+    // Audio Pitch-Independent Silence Trimmer ("Skip Dead Air") via ExoPlayer SilenceSkippingAudioProcessor
+    LaunchedEffect(skipSilenceEnabled, exoPlayer, effectiveEngine) {
+        if (effectiveEngine != "VLC") {
+            runCatching {
+                exoPlayer.skipSilenceEnabled = skipSilenceEnabled
+            }
+        }
+    }
+
+    // Per-Folder Playback Memory: automatically restore saved folder defaults (speed, subtitle delay, night boost, audio language)
+    LaunchedEffect(activeMediaItem.uriString) {
+        val rawPath = activeMediaItem.path?.takeIf { it.isNotBlank() } ?: activeMediaItem.uriString
+        val folderProfile = com.emptysol.aeroplayer.util.FolderPlaybackMemoryManager.getProfileForMedia(context, rawPath)
+        if (folderProfile != null) {
+            val targetSpeed = folderProfile.playbackSpeed.coerceIn(0.25f, 4.0f)
+            if (effectiveEngine == "VLC") {
+                vlcPlayer.setSpeed(targetSpeed)
+            } else {
+                exoPlayer.setPlaybackSpeed(targetSpeed)
+            }
+            viewModel.subtitleEngine.setSubtitleDelay(folderProfile.subtitleDelayMs)
+            nightBoostEnabled = folderProfile.nightBoostEnabled
+            if (folderProfile.preferredAudioLanguage.isNotBlank() && effectiveEngine != "VLC") {
+                runCatching {
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .setPreferredAudioLanguage(folderProfile.preferredAudioLanguage)
+                        .build()
+                }
+            }
+        }
+    }
 
     // Night-Mode / Dialogue Loudness Boost via Android native LoudnessEnhancer
     DisposableEffect(nightBoostEnabled, exoPlayer, effectiveEngine, hasRenderedFirstVideoFrame) {
@@ -2956,15 +2992,27 @@ fun PlayerScreen(
                     }
                 }
 
-                // Unified Subtitle Engine Overlay (renders dynamically styled subtitles across both VLC & ExoPlayer)
-                val isSubtitleOverlayVisible = subEngineState.isEnabled &&
+                // Unified Subtitle Engine Overlay (renders dynamically styled primary + secondary subtitles across both VLC & ExoPlayer)
+                val hasSecondaryOverlay = subEngineState.secondaryCues.isNotEmpty()
+                val isSubtitleOverlayVisible = (subEngineState.isEnabled &&
                     !subEngineState.isBitmapSubtitleActive &&
-                    !(effectiveEngine == "VLC" && !viewModel.subtitleEngine.hasParsedCues())
+                    !(effectiveEngine == "VLC" && !viewModel.subtitleEngine.hasParsedCues())) || hasSecondaryOverlay
 
                 UnifiedSubtitleOverlay(
                     cues = subEngineState.currentCues,
+                    secondaryCues = subEngineState.secondaryCues,
                     prefs = prefs,
                     isVisible = isSubtitleOverlayVisible,
+                    onWordClick = { tappedWord ->
+                        if (effectiveEngine == "VLC") {
+                            vlcPlayer.pause()
+                        } else {
+                            exoPlayer.pause()
+                        }
+                        isPlaying = false
+                        viewModel.setPlayingState(false)
+                        inspectedSubtitleWord = tappedWord
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -4262,6 +4310,15 @@ fun PlayerScreen(
 
                                 Spacer(modifier = Modifier.height(6.dp))
 
+                                val bufferedFraction = remember(currentPosition, duration, effectiveEngine) {
+                                    if (duration <= 0L) 0f
+                                    else if (effectiveEngine == "VLC") {
+                                        ((currentPosition + 15_000L).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        (exoPlayer.bufferedPosition.coerceAtLeast(currentPosition).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                                    }
+                                }
+
                                 SmoothSeekBar(
                                     position = displayPosition,
                                     duration = duration,
@@ -4275,6 +4332,7 @@ fun PlayerScreen(
                                         isScrubbing = false
                                         performSeek(pos)
                                     },
+                                    bufferedFraction = bufferedFraction,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("player_timeline_slider")
@@ -5082,6 +5140,15 @@ fun PlayerScreen(
                     android.widget.Toast.LENGTH_SHORT
                 ).show()
             },
+            skipSilenceEnabled = skipSilenceEnabled,
+            onToggleSkipSilence = { enabled ->
+                skipSilenceEnabled = enabled
+                android.widget.Toast.makeText(
+                    context,
+                    if (enabled) "Skip Silence (Dead-Air Trimmer) ON" else "Skip Silence OFF",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            },
             onAutoMatchSubtitleHash = {
                 val rawPath = activeMediaItem.path
                 val videoFile = if (rawPath.isNotBlank()) java.io.File(rawPath) else null
@@ -5130,6 +5197,134 @@ fun PlayerScreen(
                 } else {
                     showAdvancedControlsSheet = false
                     showOnlineSubtitleDownloader = true
+                }
+            }
+        )
+    }
+
+    // Interactive Subtitle Tap-to-Dictionary & Word Inspector Popup
+    inspectedSubtitleWord?.let { activeWord ->
+        var definitionState by remember(activeWord) {
+            mutableStateOf(com.emptysol.aeroplayer.util.SubtitleDictionaryLookup.lookupOffline(activeWord))
+        }
+        var isFetchingOnlineDef by remember(activeWord) { mutableStateOf(true) }
+
+        LaunchedEffect(activeWord) {
+            isFetchingOnlineDef = true
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.emptysol.aeroplayer.util.SubtitleDictionaryLookup.lookupOnlineOrOffline(activeWord)
+            }
+            definitionState = result
+            isFetchingOnlineDef = false
+        }
+
+        AlertDialog(
+            onDismissRequest = { inspectedSubtitleWord = null },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = definitionState.word,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 20.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (definitionState.phonetic.isNotBlank()) {
+                                Text(
+                                    text = definitionState.phonetic,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    text = definitionState.partOfSpeech,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (isFetchingOnlineDef) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = definitionState.definition,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (definitionState.example.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "\"${definitionState.example}\"",
+                                fontSize = 12.sp,
+                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (definitionState.isOnlineSource) "Source: Open Dictionary API (dictionaryapi.dev)" else "Source: Instant Offline Subtitle Glossary",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        inspectedSubtitleWord = null
+                        if (effectiveEngine == "VLC") {
+                            vlcPlayer.play()
+                        } else {
+                            exoPlayer.play()
+                        }
+                        isPlaying = true
+                        viewModel.setPlayingState(true)
+                    },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Resume Video")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Subtitle Word", definitionState.word))
+                            android.widget.Toast.makeText(context, "Copied '${definitionState.word}'", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("Copy Word")
+                    }
+                    TextButton(onClick = { inspectedSubtitleWord = null }) {
+                        Text("Close")
+                    }
                 }
             }
         )
@@ -6793,21 +6988,254 @@ fun PlayerScreen(
              @Composable
              fun SubtitlesColumnContent() {
                  val trigger = tracksUpdateTrigger
-                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                     Text(
-                         text = "Subtitles",
-                         fontWeight = FontWeight.Bold,
-                         fontSize = 14.sp,
-                         color = MaterialTheme.colorScheme.secondary
+                 var subtitleTrackFilterQuery by remember { mutableStateOf("") }
+                 val rawPathForFolder = activeMediaItem.path?.takeIf { it.isNotBlank() } ?: activeMediaItem.uriString
+                 val folderDisplayName = remember(rawPathForFolder) {
+                     com.emptysol.aeroplayer.util.FolderPlaybackMemoryManager.resolveFolderDisplayName(rawPathForFolder)
+                 }
+                 var hasSavedFolderMemory by remember(rawPathForFolder) {
+                     mutableStateOf(
+                         com.emptysol.aeroplayer.util.FolderPlaybackMemoryManager.getProfileForMedia(context, rawPathForFolder) != null
                      )
+                 }
+
+                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                     Row(
+                         modifier = Modifier.fillMaxWidth(),
+                         horizontalArrangement = Arrangement.SpaceBetween,
+                         verticalAlignment = Alignment.CenterVertically
+                     ) {
+                         Text(
+                             text = "Subtitles",
+                             fontWeight = FontWeight.Bold,
+                             fontSize = 14.sp,
+                             color = MaterialTheme.colorScheme.secondary
+                         )
+                         // Per-Folder Playback Memory 1-tap pill
+                         Surface(
+                             onClick = {
+                                 val activeAudioLang = if (effectiveEngine != "VLC") {
+                                     audioTracks.firstOrNull { (gIdx, tIdx, _) ->
+                                         currentTracks.groups.getOrNull(gIdx)?.isTrackSelected(tIdx) == true
+                                     }?.let { (gIdx, tIdx, _) ->
+                                         currentTracks.groups.getOrNull(gIdx)?.getTrackFormat(tIdx)?.language.orEmpty()
+                                     }.orEmpty()
+                                 } else ""
+                                 val currentActiveSpeed = if (effectiveEngine == "VLC") {
+                                     vlcPlayer.playbackSpeed
+                                 } else {
+                                     exoPlayer.playbackParameters.speed
+                                 }
+                                 com.emptysol.aeroplayer.util.FolderPlaybackMemoryManager.saveProfileForMedia(
+                                     context = context,
+                                     rawPathOrUri = rawPathForFolder,
+                                     playbackSpeed = currentActiveSpeed,
+                                     preferredAudioLanguage = activeAudioLang,
+                                     subtitleDelayMs = subEngineState.subDelayMs,
+                                     nightBoostEnabled = nightBoostEnabled
+                                 )
+                                 hasSavedFolderMemory = true
+                                 android.widget.Toast.makeText(
+                                     context,
+                                     "Saved defaults for folder '$folderDisplayName' (${String.format("%.2fx", currentActiveSpeed)})",
+                                     android.widget.Toast.LENGTH_SHORT
+                                 ).show()
+                             },
+                             shape = RoundedCornerShape(12.dp),
+                             color = if (hasSavedFolderMemory) {
+                                 MaterialTheme.colorScheme.tertiaryContainer
+                             } else {
+                                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                             },
+                             modifier = Modifier.testTag("save_folder_defaults_chip")
+                         ) {
+                             Row(
+                                 verticalAlignment = Alignment.CenterVertically,
+                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                             ) {
+                                 Icon(
+                                     imageVector = if (hasSavedFolderMemory) Icons.Default.BookmarkAdded else Icons.Default.BookmarkBorder,
+                                     contentDescription = "Save Folder Defaults",
+                                     tint = if (hasSavedFolderMemory) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                     modifier = Modifier.size(13.dp)
+                                 )
+                                 Text(
+                                     text = if (hasSavedFolderMemory) "Folder Saved ($folderDisplayName)" else "Save Folder Defaults",
+                                     fontSize = 10.sp,
+                                     fontWeight = FontWeight.SemiBold,
+                                     color = if (hasSavedFolderMemory) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                     maxLines = 1
+                                 )
+                             }
+                         }
+                     }
                      HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                     Column(
+                     // PINNED TOP QUICK-ACTION STRIP (No scrolling down past 30+ tracks required)
+                     Row(
                          modifier = Modifier.fillMaxWidth(),
+                         horizontalArrangement = Arrangement.spacedBy(6.dp)
+                     ) {
+                         Button(
+                             onClick = {
+                                 isSelectingSecondarySubFile = false
+                                 showAudioSubtitleSelectorSheet = false
+                                 showFileBrowserForSubtitle = true
+                             },
+                             modifier = Modifier.weight(1f).testTag("load_srt_vtt_button"),
+                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                             colors = ButtonDefaults.buttonColors(
+                                 containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                 contentColor = MaterialTheme.colorScheme.primary
+                             ),
+                             shape = RoundedCornerShape(8.dp)
+                         ) {
+                             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                             Spacer(modifier = Modifier.width(4.dp))
+                             Text("Load .srt/.vtt", fontSize = 11.sp, maxLines = 1)
+                         }
+
+                         Button(
+                             onClick = {
+                                 showAudioSubtitleSelectorSheet = false
+                                 showOnlineSubtitleDownloader = true
+                             },
+                             modifier = Modifier.weight(1f).testTag("download_online_subtitles_button"),
+                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                             colors = ButtonDefaults.buttonColors(
+                                 containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f),
+                                 contentColor = MaterialTheme.colorScheme.secondary
+                             ),
+                             shape = RoundedCornerShape(8.dp)
+                         ) {
+                             Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                             Spacer(modifier = Modifier.width(4.dp))
+                             Text("Download Sub", fontSize = 11.sp, maxLines = 1)
+                         }
+                     }
+
+                     Row(
+                         modifier = Modifier.fillMaxWidth(),
+                         horizontalArrangement = Arrangement.spacedBy(6.dp)
+                     ) {
+                         Button(
+                             onClick = {
+                                 isSelectingSecondarySubFile = true
+                                 showAudioSubtitleSelectorSheet = false
+                                 showFileBrowserForSubtitle = true
+                             },
+                             modifier = Modifier.weight(1f).testTag("load_dual_subtitle_button"),
+                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                             colors = ButtonDefaults.buttonColors(
+                                 containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
+                                 contentColor = MaterialTheme.colorScheme.tertiary
+                             ),
+                             shape = RoundedCornerShape(8.dp)
+                         ) {
+                             Icon(Icons.Default.Subtitles, contentDescription = null, modifier = Modifier.size(15.dp))
+                             Spacer(modifier = Modifier.width(4.dp))
+                             Text("Dual Sub (2nd)", fontSize = 11.sp, maxLines = 1)
+                         }
+
+                         if (effectiveEngine != "VLC") {
+                             Button(
+                                 onClick = {
+                                     showAudioSubtitleSelectorSheet = false
+                                     showSubtitleCustomizationSheet = true
+                                 },
+                                 modifier = Modifier.weight(1f).testTag("subtitle_customization_button"),
+                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                 colors = ButtonDefaults.buttonColors(
+                                     containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                 ),
+                                 shape = RoundedCornerShape(8.dp)
+                             ) {
+                                 Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                                 Spacer(modifier = Modifier.width(4.dp))
+                                 Text("Style & Sync", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                             }
+                         }
+                     }
+
+                     // Active Dual-Subtitle (Top Track) status banner
+                     subEngineState.secondaryTrack?.let { secTrack ->
+                         Surface(
+                             shape = RoundedCornerShape(8.dp),
+                             color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                             modifier = Modifier.fillMaxWidth()
+                         ) {
+                             Row(
+                                 modifier = Modifier
+                                     .fillMaxWidth()
+                                     .padding(horizontal = 10.dp, vertical = 6.dp),
+                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                 verticalAlignment = Alignment.CenterVertically
+                             ) {
+                                 Column(modifier = Modifier.weight(1f)) {
+                                     Text(
+                                         text = "2nd Subtitle (Top Display Active)",
+                                         fontSize = 10.sp,
+                                         fontWeight = FontWeight.Bold,
+                                         color = MaterialTheme.colorScheme.tertiary
+                                     )
+                                     Text(
+                                         text = secTrack.name,
+                                         fontSize = 11.sp,
+                                         color = MaterialTheme.colorScheme.onSurface,
+                                         maxLines = 1
+                                     )
+                                 }
+                                 TextButton(
+                                     onClick = { viewModel.subtitleEngine.clearSecondarySubtitle() },
+                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                 ) {
+                                     Text("Clear 2nd", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                 }
+                             }
+                         }
+                     }
+
+                     val vlcSubs = if (effectiveEngine == "VLC") {
+                         remember(trigger) { vlcPlayer.getSubtitleTracks() }
+                     } else emptyList()
+                     val totalEmbeddedCount = if (effectiveEngine == "VLC") {
+                         vlcSubs.count { it.id != -1 }
+                     } else {
+                         subtitleTracks.size
+                     }
+
+                     if (totalEmbeddedCount >= 4) {
+                         OutlinedTextField(
+                             value = subtitleTrackFilterQuery,
+                             onValueChange = { subtitleTrackFilterQuery = it },
+                             placeholder = { Text("Filter $totalEmbeddedCount embedded tracks...", fontSize = 12.sp) },
+                             leadingIcon = {
+                                 Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                             },
+                             trailingIcon = {
+                                 if (subtitleTrackFilterQuery.isNotEmpty()) {
+                                     IconButton(onClick = { subtitleTrackFilterQuery = "" }, modifier = Modifier.size(24.dp)) {
+                                         Icon(Icons.Default.Close, contentDescription = "Clear filter", modifier = Modifier.size(14.dp))
+                                     }
+                                 }
+                             },
+                             singleLine = true,
+                             shape = RoundedCornerShape(10.dp),
+                             modifier = Modifier.fillMaxWidth().testTag("subtitle_track_filter_input")
+                         )
+                     }
+
+                     // Bounded Scrollable Embedded Subtitle Track List so 30+ tracks never push UI off-screen
+                     Column(
+                         modifier = Modifier
+                             .fillMaxWidth()
+                             .heightIn(max = if (isLandscape) 195.dp else 270.dp)
+                             .verticalScroll(rememberScrollState()),
                          verticalArrangement = Arrangement.spacedBy(4.dp)
                      ) {
                          if (effectiveEngine == "VLC") {
-                             val vlcSubs = remember(trigger) { vlcPlayer.getSubtitleTracks() }
                              val isVlcSubDisabled = vlcSubs.none { it.selected } || vlcSubs.any { it.id == -1 && it.selected }
                              
                              Card(
@@ -6834,7 +7262,10 @@ fun PlayerScreen(
                                  }
                              }
 
-                             vlcSubs.filter { it.id != -1 }.forEach { track ->
+                             val filteredVlcSubs = vlcSubs.filter {
+                                 it.id != -1 && (subtitleTrackFilterQuery.isBlank() || it.name.contains(subtitleTrackFilterQuery.trim(), ignoreCase = true))
+                             }
+                             filteredVlcSubs.forEach { track ->
                                  val isSelected = track.selected
                                  Card(
                                      colors = CardDefaults.cardColors(containerColor = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent),
@@ -6883,12 +7314,12 @@ fun PlayerScreen(
                                              .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                              .build()
                                          viewModel.subtitleEngine.setEnabled(false)
-                                          viewModel.updatePerVideoSubtitle(
-                                              uriString = activeMediaItem.uriString,
-                                              subtitleGroupIndex = -1,
-                                              subtitleTrackIndex = -1,
-                                              isDisabled = true
-                                          )
+                                         viewModel.updatePerVideoSubtitle(
+                                             uriString = activeMediaItem.uriString,
+                                             subtitleGroupIndex = -1,
+                                             subtitleTrackIndex = -1,
+                                             isDisabled = true
+                                         )
                                          tracksUpdateTrigger++
                                      }
                                  ) {
@@ -6904,7 +7335,10 @@ fun PlayerScreen(
                                      }
                                  }
 
-                                 subtitleTracks.forEach { (gIndex, tIndex, label) ->
+                                 val filteredExoSubs = subtitleTracks.filter { (_, _, label) ->
+                                     subtitleTrackFilterQuery.isBlank() || label.contains(subtitleTrackFilterQuery.trim(), ignoreCase = true)
+                                 }
+                                 filteredExoSubs.forEach { (gIndex, tIndex, label) ->
                                      val group = currentTracks.groups[gIndex]
                                      val isSelected = group.isTrackSelected(tIndex) && !isSubtitlesDisabled
                                      Card(
@@ -6926,14 +7360,14 @@ fun PlayerScreen(
                                                  .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                                  .setOverrideForType(TrackSelectionOverride(trackGroup, tIndex))
                                                  .build()
-                                              viewModel.updatePerVideoSubtitle(
-                                                  uriString = activeMediaItem.uriString,
-                                                  subtitleGroupIndex = gIndex,
-                                                  subtitleTrackIndex = tIndex,
-                                                  isDisabled = false,
-                                                  subtitleTrackName = label,
-                                                  subtitleLanguage = format.language
-                                              )
+                                             viewModel.updatePerVideoSubtitle(
+                                                 uriString = activeMediaItem.uriString,
+                                                 subtitleGroupIndex = gIndex,
+                                                 subtitleTrackIndex = tIndex,
+                                                 isDisabled = false,
+                                                 subtitleTrackName = label,
+                                                 subtitleLanguage = format.language
+                                             )
                                              tracksUpdateTrigger++
                                          }
                                      ) {
@@ -6957,62 +7391,6 @@ fun PlayerScreen(
                                      }
                                  }
                              }
-                         }
-                     }
-
-                     Spacer(modifier = Modifier.height(4.dp))
-                     Button(
-                         onClick = {
-                             showAudioSubtitleSelectorSheet = false
-                             showFileBrowserForSubtitle = true
-                         },
-                         modifier = Modifier.fillMaxWidth(),
-                         colors = ButtonDefaults.buttonColors(
-                             containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                             contentColor = MaterialTheme.colorScheme.primary
-                         ),
-                         shape = RoundedCornerShape(8.dp)
-                     ) {
-                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                         Spacer(modifier = Modifier.width(6.dp))
-                         Text("Load .srt/.vtt File", fontSize = 11.sp)
-                     }
-
-                     Spacer(modifier = Modifier.height(4.dp))
-                     Button(
-                         onClick = {
-                             showAudioSubtitleSelectorSheet = false
-                             showOnlineSubtitleDownloader = true
-                         },
-                         modifier = Modifier.fillMaxWidth(),
-                         colors = ButtonDefaults.buttonColors(
-                             containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f),
-                             contentColor = MaterialTheme.colorScheme.secondary
-                         ),
-                         shape = RoundedCornerShape(8.dp)
-                     ) {
-                         Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                         Spacer(modifier = Modifier.width(6.dp))
-                         Text("Download Online Subtitles", fontSize = 11.sp)
-                     }
-
-                     if (effectiveEngine != "VLC") {
-                         Spacer(modifier = Modifier.height(4.dp))
-                         Button(
-                             onClick = {
-                                 showAudioSubtitleSelectorSheet = false
-                                 showSubtitleCustomizationSheet = true
-                             },
-                             modifier = Modifier.fillMaxWidth(),
-                             colors = ButtonDefaults.buttonColors(
-                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                             ),
-                             shape = RoundedCornerShape(8.dp)
-                         ) {
-                             Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                             Spacer(modifier = Modifier.width(6.dp))
-                             Text("Subtitle Styling & Customization", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                          }
                      }
                  }
@@ -7199,7 +7577,7 @@ fun PlayerScreen(
          }
     }
 
-    // Custom Storage Browser Popup for Subtitle File
+    // Custom Storage Browser Popup for Subtitle File (supports Primary or Secondary Dual-Subtitle slot)
     if (showFileBrowserForSubtitle) {
         Box(
             modifier = Modifier
@@ -7207,50 +7585,74 @@ fun PlayerScreen(
                 .background(Color.Black.copy(alpha = 0.5f))
         ) {
             CustomFileBrowser(
-                title = "Select Subtitle File (.srt, .vtt, .ass, .sub, .sbv, .smi, .lrc)",
+                title = if (isSelectingSecondarySubFile) {
+                    "Select 2nd Subtitle (Top Display) (.srt, .vtt, .ass)"
+                } else {
+                    "Select Subtitle File (.srt, .vtt, .ass, .sub, .sbv, .smi, .lrc)"
+                },
                 allowedExtensions = com.emptysol.aeroplayer.player.subtitle.SubtitleParser.SUPPORTED_SUBTITLE_EXTENSIONS,
-                onDismiss = { showFileBrowserForSubtitle = false },
+                onDismiss = {
+                    showFileBrowserForSubtitle = false
+                    isSelectingSecondarySubFile = false
+                },
                 onFileSelected = { selectedFile ->
                     showFileBrowserForSubtitle = false
+                    val loadAsSecondary = isSelectingSecondarySubFile
+                    isSelectingSecondarySubFile = false
                     try {
                         val fileUri = android.net.Uri.fromFile(selectedFile)
                         val subtitleUri = fileUri.toString()
-                        val isIdxBitmap = selectedFile.extension.equals("idx", ignoreCase = true)
-                        if (!isIdxBitmap) {
-                            viewModel.subtitleEngine.loadExternalSubtitle(
+                        if (loadAsSecondary) {
+                            viewModel.subtitleEngine.loadSecondarySubtitle(
                                 context = context,
                                 uriString = subtitleUri,
                                 encoding = prefs.subtitleEncoding,
                                 trackName = selectedFile.name
                             )
                             viewModel.subtitleEngine.setEnabled(true)
-                            viewModel.subtitleEngine.setBitmapSubtitleActive(false)
+                            android.widget.Toast.makeText(
+                                context,
+                                "Loaded 2nd Subtitle (Top): ${selectedFile.name}",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                         } else {
-                            viewModel.subtitleEngine.setBitmapSubtitleActive(true)
-                        }
-                        viewModel.updatePerVideoSubtitle(
-                            uriString = activeMediaItem.uriString,
-                            subtitleGroupIndex = -1,
-                            subtitleTrackIndex = -1,
-                            isDisabled = false,
-                            externalSubtitleUri = subtitleUri,
-                            subtitleTrackName = selectedFile.name
-                        )
-                        if (effectiveEngine == "VLC") {
-                            if (isIdxBitmap) {
-                                vlcPlayer.addSubtitleTrack(subtitleUri, select = true)
+                            val isIdxBitmap = selectedFile.extension.equals("idx", ignoreCase = true)
+                            if (!isIdxBitmap) {
+                                viewModel.subtitleEngine.loadExternalSubtitle(
+                                    context = context,
+                                    uriString = subtitleUri,
+                                    encoding = prefs.subtitleEncoding,
+                                    trackName = selectedFile.name
+                                )
+                                viewModel.subtitleEngine.setEnabled(true)
+                                viewModel.subtitleEngine.setBitmapSubtitleActive(false)
                             } else {
-                                vlcPlayer.disableInternalSpu()
+                                viewModel.subtitleEngine.setBitmapSubtitleActive(true)
                             }
-                            tracksUpdateTrigger++
-                        } else {
-                            // Disable embedded ExoPlayer text track while UnifiedSubtitleEngine renders the external subtitle
-                            // without resetting/rebuffering active playback.
-                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                .build()
-                            tracksUpdateTrigger++
+                            viewModel.updatePerVideoSubtitle(
+                                uriString = activeMediaItem.uriString,
+                                subtitleGroupIndex = -1,
+                                subtitleTrackIndex = -1,
+                                isDisabled = false,
+                                externalSubtitleUri = subtitleUri,
+                                subtitleTrackName = selectedFile.name
+                            )
+                            if (effectiveEngine == "VLC") {
+                                if (isIdxBitmap) {
+                                    vlcPlayer.addSubtitleTrack(subtitleUri, select = true)
+                                } else {
+                                    vlcPlayer.disableInternalSpu()
+                                }
+                                tracksUpdateTrigger++
+                            } else {
+                                // Disable embedded ExoPlayer text track while UnifiedSubtitleEngine renders the external subtitle
+                                // without resetting/rebuffering active playback.
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                    .build()
+                                tracksUpdateTrigger++
+                            }
                         }
                     } catch (e: Exception) {
                         playbackErrorMsg = "Failed to load external subtitle: ${e.localizedMessage}"
@@ -7263,9 +7665,17 @@ fun PlayerScreen(
     if (showOnlineSubtitleDownloader) {
         var searchQuery by remember { mutableStateOf(activeMediaItem.title) }
         var isSearchingSubtitles by remember { mutableStateOf(false) }
-        var selectedLanguage by remember { mutableStateOf(prefs.defaultSubtitleLanguage) }
-        var showLangDropdown by remember { mutableStateOf(false) }
+        var selectedLanguage by remember { mutableStateOf(prefs.defaultSubtitleLanguage.ifBlank { "English" }) }
         var directUrlInput by remember { mutableStateOf("") }
+        var downloadIntoSecondarySlot by remember { mutableStateOf(false) }
+        val isLandscapeDialog = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val subtitleLanguages = remember {
+            listOf(
+                "English", "Hindi", "Spanish", "French", "German",
+                "Japanese", "Chinese", "Russian", "Arabic", "Portuguese",
+                "Bengali", "Korean", "Italian"
+            )
+        }
 
         // Automatically fill URL for popular open-source media
         LaunchedEffect(searchQuery) {
@@ -7281,78 +7691,137 @@ fun PlayerScreen(
 
         AlertDialog(
             onDismissRequest = { showOnlineSubtitleDownloader = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = !isLandscapeDialog),
+            modifier = if (isLandscapeDialog) Modifier.fillMaxWidth(0.88f) else Modifier,
             title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.ClosedCaption, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Download Subtitles Online", fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.ClosedCaption, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Download Subtitles Online", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    }
+                    FilterChip(
+                        selected = downloadIntoSecondarySlot,
+                        onClick = { downloadIntoSecondarySlot = !downloadIntoSecondarySlot },
+                        label = {
+                            Text(
+                                text = if (downloadIntoSecondarySlot) "2nd Slot (Top)" else "Primary Slot",
+                                fontSize = 11.sp
+                            )
+                        }
+                    )
                 }
             },
             text = {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    Text("Enter search query or paste a direct .vtt/.srt subtitle URL to download.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        label = { Text("Search Query") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Text(
+                        text = "Select language below, enter a title query, or paste a direct .vtt/.srt URL.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    OutlinedTextField(
-                        value = directUrlInput,
-                        onValueChange = { directUrlInput = it },
-                        label = { Text("Direct Subtitle URL (vtt/srt)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("https://example.com/sub.vtt") }
-                    )
-
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = selectedLanguage,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Subtitle Language") },
-                            trailingIcon = {
-                                IconButton(onClick = { showLangDropdown = true }) {
-                                    Icon(Icons.Default.ArrowDropDown, contentDescription = "Select language")
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().clickable { showLangDropdown = true }
+                    // Responsive Language Selector: Horizontal Scrollable FilterChip Bar (never clips or shrinks in landscape mode)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Subtitle Language: $selectedLanguage",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
                         )
-
-                        DropdownMenu(
-                            expanded = showLangDropdown,
-                            onDismissRequest = { showLangDropdown = false }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .testTag("subtitle_language_chip_row"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            listOf("English", "Hindi", "Spanish", "French", "German", "Japanese", "Chinese", "Russian", "Arabic", "Portuguese", "Bengali").forEach { lang ->
-                                DropdownMenuItem(
-                                    text = { Text(lang) },
-                                    onClick = {
-                                        selectedLanguage = lang
-                                        showLangDropdown = false
-                                    }
+                            subtitleLanguages.forEach { lang ->
+                                val isSelected = selectedLanguage.equals(lang, ignoreCase = true)
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { selectedLanguage = lang },
+                                    label = {
+                                        Text(
+                                            text = lang,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    } else null
                                 )
                             }
                         }
                     }
 
+                    if (isLandscapeDialog) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                label = { Text("Search Query") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = directUrlInput,
+                                onValueChange = { directUrlInput = it },
+                                label = { Text("Direct Subtitle URL (vtt/srt)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                                placeholder = { Text("https://example.com/sub.vtt") }
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            label = { Text("Search Query") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = directUrlInput,
+                            onValueChange = { directUrlInput = it },
+                            label = { Text("Direct Subtitle URL (vtt/srt)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("https://example.com/sub.vtt") }
+                        )
+                    }
+
                     if (isSearchingSubtitles) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text("Downloading track...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Downloading $selectedLanguage track...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -7410,7 +7879,8 @@ Subtitle for ${activeMediaItem.title} ($selectedLanguage)
                                 if (!subtitleDir.exists()) {
                                     subtitleDir.mkdirs()
                                 }
-                                val subFile = java.io.File(subtitleDir, "sub_${videoId}_${selectedLanguage}.vtt")
+                                val slotSuffix = if (downloadIntoSecondarySlot) "_2nd" else ""
+                                val subFile = java.io.File(subtitleDir, "sub_${videoId}_${selectedLanguage}${slotSuffix}.vtt")
 
                                 val vttContent = if (finalContent.contains("WEBVTT")) {
                                     finalContent
@@ -7422,37 +7892,50 @@ Subtitle for ${activeMediaItem.title} ($selectedLanguage)
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                     isSearchingSubtitles = false
                                     showOnlineSubtitleDownloader = false
-                                    android.widget.Toast.makeText(context, "Downloaded $selectedLanguage subtitles!", android.widget.Toast.LENGTH_LONG).show()
-
                                     val subFileUri = android.net.Uri.fromFile(subFile)
                                     val downloadedSubUri = subFileUri.toString()
-                                    viewModel.subtitleEngine.loadExternalSubtitle(
-                                        context = context,
-                                        uriString = downloadedSubUri,
-                                        encoding = prefs.subtitleEncoding,
-                                        trackName = "Downloaded ($selectedLanguage)"
-                                    )
-                                    viewModel.subtitleEngine.setEnabled(true)
-                                    viewModel.subtitleEngine.setBitmapSubtitleActive(false)
-                                    viewModel.updatePerVideoSubtitle(
-                                        uriString = activeMediaItem.uriString,
-                                        subtitleGroupIndex = -1,
-                                        subtitleTrackIndex = -1,
-                                        isDisabled = false,
-                                        externalSubtitleUri = downloadedSubUri
-                                    )
 
-                                    if (effectiveEngine == "VLC") {
-                                        // Keep VLC internal SPU disabled so UnifiedSubtitleOverlay renders without double subtitles
-                                        vlcPlayer.disableInternalSpu()
-                                        tracksUpdateTrigger++
+                                    if (downloadIntoSecondarySlot) {
+                                        viewModel.subtitleEngine.loadSecondarySubtitle(
+                                            context = context,
+                                            uriString = downloadedSubUri,
+                                            encoding = prefs.subtitleEncoding,
+                                            trackName = "2nd: $selectedLanguage"
+                                        )
+                                        viewModel.subtitleEngine.setEnabled(true)
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Loaded $selectedLanguage into 2nd Subtitle (Top)!",
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
                                     } else {
-                                        // UnifiedSubtitleEngine already parsed & synced the downloaded VTT with zero rebuffer glitch
-                                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                            .buildUpon()
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                            .build()
-                                        tracksUpdateTrigger++
+                                        android.widget.Toast.makeText(context, "Downloaded $selectedLanguage subtitles!", android.widget.Toast.LENGTH_LONG).show()
+                                        viewModel.subtitleEngine.loadExternalSubtitle(
+                                            context = context,
+                                            uriString = downloadedSubUri,
+                                            encoding = prefs.subtitleEncoding,
+                                            trackName = "Downloaded ($selectedLanguage)"
+                                        )
+                                        viewModel.subtitleEngine.setEnabled(true)
+                                        viewModel.subtitleEngine.setBitmapSubtitleActive(false)
+                                        viewModel.updatePerVideoSubtitle(
+                                            uriString = activeMediaItem.uriString,
+                                            subtitleGroupIndex = -1,
+                                            subtitleTrackIndex = -1,
+                                            isDisabled = false,
+                                            externalSubtitleUri = downloadedSubUri
+                                        )
+
+                                        if (effectiveEngine == "VLC") {
+                                            vlcPlayer.disableInternalSpu()
+                                            tracksUpdateTrigger++
+                                        } else {
+                                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                .buildUpon()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                                .build()
+                                            tracksUpdateTrigger++
+                                        }
                                     }
                                 }
                             } catch (e: Exception) {
@@ -7466,7 +7949,7 @@ Subtitle for ${activeMediaItem.title} ($selectedLanguage)
                     enabled = !isSearchingSubtitles,
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Download & Sync")
+                    Text(if (downloadIntoSecondarySlot) "Download to 2nd Slot" else "Download & Sync")
                 }
             },
             dismissButton = {
@@ -8593,6 +9076,7 @@ fun SmoothSeekBar(
     onScrubStart: () -> Unit,
     onScrubPositionChange: (Long) -> Unit,
     onScrubEnd: (Long) -> Unit,
+    bufferedFraction: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val currentPositionState by rememberUpdatedState(position)
@@ -8621,6 +9105,7 @@ fun SmoothSeekBar(
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)
+    val bufferColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
     val activeColor = if (isInternalDragging || isScrubbing) {
         MaterialTheme.colorScheme.secondary
     } else {
@@ -8633,6 +9118,23 @@ fun SmoothSeekBar(
             .height(36.dp),
         contentAlignment = Alignment.Center
     ) {
+        // Buffer-ahead window indicator drawn smoothly behind the active Slider track
+        val clampedBuffer = bufferedFraction.coerceIn(0f, 1f)
+        if (clampedBuffer > sliderFraction) {
+            androidx.compose.foundation.Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .padding(horizontal = 10.dp)
+            ) {
+                drawRoundRect(
+                    color = bufferColor,
+                    topLeft = androidx.compose.ui.geometry.Offset(0f, 0f),
+                    size = androidx.compose.ui.geometry.Size(size.width * clampedBuffer, size.height),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f, size.height / 2f)
+                )
+            }
+        }
         Slider(
             value = sliderFraction.coerceIn(0f, 1f),
             onValueChange = { newValue ->

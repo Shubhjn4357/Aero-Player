@@ -102,6 +102,7 @@ fun TorrentManagerScreen(
     var longPressedTorrent by remember { mutableStateOf<TorrentTaskEntity?>(null) }
     var folderViewerTask by remember { mutableStateOf<TorrentTaskEntity?>(null) }
     var torrentToRemove by remember { mutableStateOf<TorrentTaskEntity?>(null) }
+    var qrCodeTorrentTask by remember { mutableStateOf<TorrentTaskEntity?>(null) }
 
     val openTorrentFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -372,6 +373,10 @@ fun TorrentManagerScreen(
                     Toast.makeText(context, "Buffering initial pieces — try again shortly", Toast.LENGTH_SHORT).show()
                 }
             },
+            onShareQrCode = {
+                longPressedTorrent = null
+                qrCodeTorrentTask = freshTask
+            },
             onDeleteConfirmed = { deleteFiles ->
                 viewModel.removeTorrent(freshTask.infoHash, deleteFiles = deleteFiles)
                 longPressedTorrent = null
@@ -381,6 +386,13 @@ fun TorrentManagerScreen(
                     Toast.LENGTH_SHORT
                 ).show()
             }
+        )
+    }
+
+    qrCodeTorrentTask?.let { qrTask ->
+        TorrentQrCodeBottomSheet(
+            task = qrTask,
+            onDismiss = { qrCodeTorrentTask = null }
         )
     }
 
@@ -814,6 +826,7 @@ private fun TorrentLongPressBottomSheet(
     onInspectFiles: () -> Unit,
     onViewFolder: () -> Unit,
     onStreamPlay: () -> Unit,
+    onShareQrCode: () -> Unit,
     onDeleteConfirmed: (deleteFiles: Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -960,6 +973,17 @@ private fun TorrentLongPressBottomSheet(
                         Toast.makeText(context, "Magnet link copied", Toast.LENGTH_SHORT).show()
                         onDismiss()
                     }
+            )
+
+            ListItem(
+                headlineContent = { Text("Share Magnet / Wi-Fi QR Code", fontWeight = FontWeight.Medium) },
+                supportingContent = { Text("Scan on another device or TV to join swarm or stream on LAN") },
+                leadingContent = { Icon(Icons.Default.QrCode2, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onShareQrCode)
+                    .testTag("sheet_share_qr_code_item")
             )
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1469,3 +1493,126 @@ private fun formatHumanBytes(bytes: Long): String {
     return if (mb >= 1024.0) String.format(Locale.US, "%.2f GB", mb / 1024.0)
     else String.format(Locale.US, "%.1f MB", mb)
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TorrentQrCodeBottomSheet(
+    task: TorrentTaskEntity,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var qrMode by remember { mutableStateOf("MAGNET") } // "MAGNET" or "WIFI_STREAM"
+    val wifiStreamUrl = remember(task.infoHash, task.primaryMediaPath) {
+        val rawPath = task.primaryMediaPath ?: task.saveLocation
+        val encodedPath = java.net.URLEncoder.encode(rawPath, "UTF-8")
+        "http://192.168.1.100:8090/api/stream?path=$encodedPath&hash=${task.infoHash}"
+    }
+    val activePayload = if (qrMode == "MAGNET") {
+        task.sourceUri.ifBlank { "magnet:?xt=urn:btih:${task.infoHash}&dn=${task.title}" }
+    } else {
+        wifiStreamUrl
+    }
+    val qrMatrix = remember(activePayload) {
+        com.emptysol.aeroplayer.util.QrMatrixGenerator.generateMatrix(activePayload, gridSize = 29)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        modifier = Modifier.testTag("torrent_qr_code_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Instant Share QR Code",
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = task.title,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = qrMode == "MAGNET",
+                    onClick = { qrMode = "MAGNET" },
+                    label = { Text("Magnet Swarm QR", fontSize = 12.sp) }
+                )
+                FilterChip(
+                    selected = qrMode == "WIFI_STREAM",
+                    onClick = { qrMode = "WIFI_STREAM" },
+                    label = { Text("Wi-Fi Direct Stream QR", fontSize = 12.sp) }
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = androidx.compose.ui.graphics.Color.White,
+                shadowElevation = 6.dp,
+                modifier = Modifier.size(220.dp)
+            ) {
+                androidx.compose.foundation.Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp)
+                ) {
+                    val grid = qrMatrix.size.coerceAtLeast(1)
+                    val cellSize = size.width / grid.toFloat()
+                    for (r in 0 until grid) {
+                        for (c in 0 until grid) {
+                            if (qrMatrix[r][c]) {
+                                drawRect(
+                                    color = androidx.compose.ui.graphics.Color(0xFF10141C),
+                                    topLeft = androidx.compose.ui.geometry.Offset(c * cellSize, r * cellSize),
+                                    size = androidx.compose.ui.geometry.Size(cellSize + 0.5f, cellSize + 0.5f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = if (qrMode == "MAGNET") {
+                    "Scan to add this magnet link directly to another device's torrent swarm."
+                } else {
+                    "Scan on a smart TV or phone on the same Wi-Fi to stream over HTTP Range."
+                },
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            FilledTonalButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Aero Share URI", activePayload))
+                    Toast.makeText(context, "Copied link to clipboard", Toast.LENGTH_SHORT).show()
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (qrMode == "MAGNET") "Copy Magnet URI" else "Copy Wi-Fi Stream URL")
+            }
+
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+

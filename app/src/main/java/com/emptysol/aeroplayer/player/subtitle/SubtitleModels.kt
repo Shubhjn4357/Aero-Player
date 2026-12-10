@@ -45,6 +45,8 @@ data class SubtitleEngineState(
     val activeTrack: SubtitleTrack? = null,
     val availableTracks: List<SubtitleTrack> = emptyList(),
     val currentCues: List<SubtitleCue> = emptyList(),
+    val secondaryTrack: SubtitleTrack? = null,
+    val secondaryCues: List<SubtitleCue> = emptyList(),
     val subDelayMs: Long = 0L,
     val lastLoadedSource: String? = null
 )

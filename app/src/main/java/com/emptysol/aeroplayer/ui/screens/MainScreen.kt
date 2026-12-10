@@ -350,6 +350,7 @@ fun MainScreen(
     val inbuiltVpnState by viewModel.inbuiltVpnState.collectAsState()
     var showPrivateVaultSheet by remember { mutableStateOf(false) }
     var showStorageCleanerSheet by remember { mutableStateOf(false) }
+    var showNetworkDrivesSheet by remember { mutableStateOf(false) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -634,6 +635,29 @@ fun MainScreen(
                     modifier = Modifier
                         .padding(horizontal = 12.dp, vertical = 4.dp)
                         .testTag("drawer_storage_cleaner_item")
+                )
+
+                NavigationDrawerItem(
+                    label = { Text("Network Drives (WebDAV / LAN)", fontWeight = FontWeight.SemiBold) },
+                    selected = false,
+                    onClick = {
+                        scope.launch {
+                            drawerState.close()
+                            showNetworkDrivesSheet = true
+                        }
+                    },
+                    icon = { Icon(Icons.Default.Dns, contentDescription = "Network Drives") },
+                    badge = {
+                        Text(
+                            text = "NAS",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("drawer_network_drives_item")
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -1961,6 +1985,129 @@ fun MainScreen(
                                         }
                                     }
 
+                                    val continueWatchingVideos = remember(nonStreamMediaList, historyProgressMap, playSubTab) {
+                                        if (playSubTab != "Video") emptyList()
+                                        else {
+                                            nonStreamMediaList.filter { item ->
+                                                val prog = historyProgressMap[item.uriString] ?: 0f
+                                                prog in 0.03f..0.94f
+                                            }.take(8)
+                                        }
+                                    }
+
+                                    if (playSubTab == "Video" && activeFolderGroup == null && continueWatchingVideos.isNotEmpty()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 6.dp, bottom = 6.dp)
+                                                .testTag("continue_watching_carousel_section"),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.History,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Continue Watching",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${continueWatchingVideos.size} in progress",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+
+                                            androidx.compose.foundation.lazy.LazyRow(
+                                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                items(
+                                                    items = continueWatchingVideos,
+                                                    key = { "cw_${it.uriString}" }
+                                                ) { cwMedia ->
+                                                    val prog = (historyProgressMap[cwMedia.uriString] ?: 0f).coerceIn(0f, 1f)
+                                                    val remMinutes = if (cwMedia.duration > 0L) {
+                                                        (((cwMedia.duration * (1f - prog)) / 60_000f).toInt()).coerceAtLeast(1)
+                                                    } else 0
+                                                    Surface(
+                                                        onClick = { onPlayItem(cwMedia) },
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                                                        modifier = Modifier.width(195.dp)
+                                                    ) {
+                                                        Column(
+                                                            modifier = Modifier.padding(10.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                            ) {
+                                                                Surface(
+                                                                    shape = CircleShape,
+                                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                                    modifier = Modifier.size(28.dp)
+                                                                ) {
+                                                                    Box(contentAlignment = Alignment.Center) {
+                                                                        Icon(
+                                                                            imageVector = Icons.Default.PlayArrow,
+                                                                            contentDescription = "Resume",
+                                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                            modifier = Modifier.size(16.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                                Column(modifier = Modifier.weight(1f)) {
+                                                                    Text(
+                                                                        text = cwMedia.title,
+                                                                        fontSize = 12.sp,
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                    )
+                                                                    Text(
+                                                                        text = if (remMinutes > 0) "${(prog * 100).toInt()}% • ${remMinutes}m left" else "${(prog * 100).toInt()}% watched",
+                                                                        fontSize = 10.sp,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        maxLines = 1
+                                                                    )
+                                                                }
+                                                            }
+                                                            LinearProgressIndicator(
+                                                                progress = { prog },
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .height(3.5.dp)
+                                                                    .clip(RoundedCornerShape(2.dp)),
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     if (nonStreamMediaList.isEmpty()) {
                                         if (isScanning) {
                                             Box(
@@ -2541,6 +2688,297 @@ fun MainScreen(
                                         }
                                     ) {
                                         Icon(Icons.Default.DeleteOutline, contentDescription = "Delete large file", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showNetworkDrivesSheet) {
+        var savedMounts by remember {
+            mutableStateOf(com.emptysol.aeroplayer.util.NetworkMountManager.getSavedMounts(context))
+        }
+        var selectedMount by remember { mutableStateOf<com.emptysol.aeroplayer.util.NetworkDriveMount?>(null) }
+        var activeBrowseUrl by remember { mutableStateOf("") }
+        var remoteEntries by remember { mutableStateOf<List<com.emptysol.aeroplayer.util.RemoteNetworkEntry>>(emptyList()) }
+        var isLoadingRemote by remember { mutableStateOf(false) }
+        var remoteErrorText by remember { mutableStateOf<String?>(null) }
+        var showAddMountForm by remember { mutableStateOf(false) }
+        var newMountTitle by remember { mutableStateOf("") }
+        var newMountProtocol by remember { mutableStateOf("WebDAV") }
+        var newMountUrl by remember { mutableStateOf("http://192.168.1.") }
+
+        fun loadRemoteFolder(mount: com.emptysol.aeroplayer.util.NetworkDriveMount, targetUrl: String) {
+            selectedMount = mount
+            activeBrowseUrl = targetUrl
+            isLoadingRemote = true
+            remoteErrorText = null
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val conn = (java.net.URL(targetUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                        instanceFollowRedirects = true
+                        requestMethod = "GET"
+                        if (mount.username.isNotBlank()) {
+                            val creds = "${mount.username}:${mount.password}"
+                            val encoded = android.util.Base64.encodeToString(creds.toByteArray(), android.util.Base64.NO_WRAP)
+                            setRequestProperty("Authorization", "Basic $encoded")
+                        }
+                    }
+                    val status = conn.responseCode
+                    val body = if (status in 200..299) {
+                        conn.inputStream.bufferedReader().use { it.readText() }
+                    } else ""
+                    val parsed = com.emptysol.aeroplayer.util.NetworkMountManager.parseRemoteDirectoryListing(targetUrl, body)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        remoteEntries = parsed
+                        isLoadingRemote = false
+                        if (parsed.isEmpty()) {
+                            remoteErrorText = "No streamable video/audio files found at $targetUrl (HTTP $status)"
+                        }
+                    }
+                } catch (e: Throwable) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        isLoadingRemote = false
+                        remoteErrorText = "Connection note: ${e.localizedMessage ?: "Unable to reach host"}"
+                    }
+                }
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { showNetworkDrivesSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Default.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Network Drives & LAN Shares", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(
+                                text = selectedMount?.title ?: "Mount WebDAV, HTTP Index, or LAN NAS servers",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (selectedMount != null) {
+                        TextButton(onClick = {
+                            selectedMount = null
+                            remoteEntries = emptyList()
+                            remoteErrorText = null
+                        }) {
+                            Text("All Drives")
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = { showAddMountForm = !showAddMountForm },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(if (showAddMountForm) Icons.Default.Close else Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (showAddMountForm) "Cancel" else "Mount Drive", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                if (showAddMountForm && selectedMount == null) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("WebDAV", "HTTP-Index", "SMB-Gateway").forEach { proto ->
+                                    FilterChip(
+                                        selected = newMountProtocol == proto,
+                                        onClick = { newMountProtocol = proto },
+                                        label = { Text(proto, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = newMountTitle,
+                                onValueChange = { newMountTitle = it },
+                                label = { Text("Drive Label (e.g. Home NAS Movies)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = newMountUrl,
+                                onValueChange = { newMountUrl = it },
+                                label = { Text("Server URL (http:// or https://)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    if (newMountUrl.isNotBlank()) {
+                                        val mount = com.emptysol.aeroplayer.util.NetworkDriveMount(
+                                            id = "mount_${System.currentTimeMillis()}",
+                                            title = newMountTitle.ifBlank { "LAN Network Share" },
+                                            protocol = newMountProtocol,
+                                            serverUrl = newMountUrl.trim()
+                                        )
+                                        savedMounts = com.emptysol.aeroplayer.util.NetworkMountManager.saveMount(context, mount)
+                                        showAddMountForm = false
+                                        newMountTitle = ""
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Save Network Mount")
+                            }
+                        }
+                    }
+                }
+
+                if (selectedMount == null) {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 340.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(savedMounts, key = { it.id }) { mount ->
+                            Surface(
+                                onClick = { loadRemoteFolder(mount, mount.serverUrl) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer
+                                            ) {
+                                                Text(
+                                                    text = mount.protocol,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Text(mount.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Text(mount.serverUrl, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            savedMounts = com.emptysol.aeroplayer.util.NetworkMountManager.removeMount(context, mount.id)
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Mount", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (isLoadingRemote) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Listing remote directory...", fontSize = 13.sp)
+                        }
+                    } else {
+                        remoteErrorText?.let { err ->
+                            Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 340.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(remoteEntries, key = { it.fullUrl }) { entry ->
+                                Surface(
+                                    onClick = {
+                                        if (entry.isDirectory) {
+                                            selectedMount?.let { loadRemoteFolder(it, entry.fullUrl) }
+                                        } else {
+                                            val streamMedia = MediaEntity(
+                                                uriString = entry.fullUrl,
+                                                title = entry.name,
+                                                artist = selectedMount?.title ?: "Network Drive",
+                                                album = "LAN Stream",
+                                                duration = 0L,
+                                                size = 0L,
+                                                isVideo = entry.isVideo,
+                                                dateAdded = System.currentTimeMillis(),
+                                                path = entry.fullUrl,
+                                                mimeType = if (entry.isVideo) "video/*" else "audio/*"
+                                            )
+                                            showNetworkDrivesSheet = false
+                                            onPlayItem(streamMedia)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = when {
+                                                entry.isDirectory -> Icons.Default.Folder
+                                                entry.isVideo -> Icons.Default.Movie
+                                                else -> Icons.Default.MusicNote
+                                            },
+                                            contentDescription = null,
+                                            tint = if (entry.isDirectory) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(entry.name, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = if (entry.isDirectory) "Remote Directory" else "1-Tap Direct Network Stream",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (!entry.isDirectory) {
+                                            Icon(Icons.Default.PlayCircleFilled, contentDescription = "Stream", tint = MaterialTheme.colorScheme.primary)
+                                        }
                                     }
                                 }
                             }

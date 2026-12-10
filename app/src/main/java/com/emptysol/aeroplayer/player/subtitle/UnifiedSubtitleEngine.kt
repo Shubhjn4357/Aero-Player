@@ -35,12 +35,104 @@ class UnifiedSubtitleEngine(
     private var maxCueDurationMs: Long = 0L
 
     @Volatile
+    private var secondaryParsedCues: List<SubtitleCue> = emptyList()
+
+    @Volatile
+    private var secondaryMaxCueDurationMs: Long = 0L
+
+    @Volatile
     private var lastQueryPositionMs: Long = -1L
 
     private val loadGeneration = AtomicLong(0L)
     private var loadJob: Job? = null
+    private var secondaryLoadJob: Job? = null
 
     fun hasParsedCues(): Boolean = parsedCues.isNotEmpty()
+    fun hasSecondaryCues(): Boolean = secondaryParsedCues.isNotEmpty()
+
+    /**
+     * Load a secondary subtitle file (SRT, VTT, ASS, SSA, etc.) for simultaneous top-of-screen Dual-Subtitle display.
+     */
+    fun loadSecondarySubtitle(
+        context: Context,
+        uriString: String,
+        encoding: String = "UTF-8",
+        trackName: String = "Secondary Subtitle"
+    ) {
+        secondaryLoadJob?.cancel()
+        secondaryLoadJob = scope.launch {
+            try {
+                val cues = withContext(Dispatchers.IO) {
+                    SubtitleParser.parseFromUri(context, uriString, encoding)
+                }
+                applySecondaryParsedCues(
+                    cues = cues,
+                    track = SubtitleTrack(
+                        id = "sec_$uriString",
+                        name = trackName,
+                        isExternal = true,
+                        isBitmap = false,
+                        uriString = uriString
+                    )
+                )
+            } catch (e: Throwable) {
+                Log.w(TAG, "Silently handled secondary subtitle load error for $uriString: ${e.message}")
+            }
+        }
+    }
+
+    fun loadSecondarySubtitleText(
+        content: String,
+        formatHint: String? = null,
+        trackName: String = "Secondary Subtitle"
+    ) {
+        secondaryLoadJob?.cancel()
+        secondaryLoadJob = scope.launch {
+            try {
+                val cues = withContext(Dispatchers.Default) {
+                    SubtitleParser.parseText(content, formatHint)
+                }
+                applySecondaryParsedCues(
+                    cues = cues,
+                    track = SubtitleTrack(
+                        id = "sec_raw_${System.currentTimeMillis()}",
+                        name = trackName,
+                        isExternal = true,
+                        isBitmap = false
+                    )
+                )
+            } catch (e: Throwable) {
+                Log.w(TAG, "Silently handled secondary subtitle text load error: ${e.message}")
+            }
+        }
+    }
+
+    private fun applySecondaryParsedCues(cues: List<SubtitleCue>, track: SubtitleTrack) {
+        var maxDur = 0L
+        for (i in cues.indices) {
+            val d = cues[i].endMs - cues[i].startMs
+            if (d > maxDur) maxDur = d
+        }
+        secondaryMaxCueDurationMs = maxDur
+        secondaryParsedCues = cues
+        _state.update { current ->
+            current.copy(
+                isEnabled = true,
+                secondaryTrack = track
+            )
+        }
+        val pos = lastQueryPositionMs
+        if (pos >= 0L) {
+            updatePosition(pos)
+        }
+    }
+
+    fun clearSecondarySubtitle() {
+        secondaryLoadJob?.cancel()
+        secondaryParsedCues = emptyList()
+        secondaryMaxCueDurationMs = 0L
+        _state.update { it.copy(secondaryTrack = null, secondaryCues = emptyList()) }
+    }
 
     /**
      * Load an external subtitle file (SRT, VTT, ASS, SSA, LRC, SUB, SBV, SMI, MPL2, TMPlayer) cleanly.
@@ -141,21 +233,41 @@ class UnifiedSubtitleEngine(
     fun updatePosition(positionMs: Long) {
         lastQueryPositionMs = positionMs
         val currentState = _state.value
-        if (!currentState.isEnabled || currentState.isBitmapSubtitleActive) {
-            if (currentState.currentCues.isNotEmpty()) {
-                _state.update { it.copy(currentCues = emptyList()) }
+        if (!currentState.isEnabled) {
+            if (currentState.currentCues.isNotEmpty() || currentState.secondaryCues.isNotEmpty()) {
+                _state.update { it.copy(currentCues = emptyList(), secondaryCues = emptyList()) }
+            }
+            return
+        }
+
+        val effectivePosition = positionMs + currentState.subDelayMs
+
+        val secList = secondaryParsedCues
+        val matchingSecondary = if (secList.isNotEmpty()) {
+            deduplicateCues(findActiveCues(secList, secondaryMaxCueDurationMs, effectivePosition))
+        } else {
+            emptyList()
+        }
+
+        if (currentState.isBitmapSubtitleActive) {
+            if (currentState.currentCues.isNotEmpty() || currentState.secondaryCues != matchingSecondary) {
+                _state.update { it.copy(currentCues = emptyList(), secondaryCues = matchingSecondary) }
             }
             return
         }
 
         val list = parsedCues
-        if (list.isEmpty()) return
+        if (list.isEmpty()) {
+            if (currentState.secondaryCues != matchingSecondary) {
+                _state.update { it.copy(secondaryCues = matchingSecondary) }
+            }
+            return
+        }
 
-        val effectivePosition = positionMs + currentState.subDelayMs
         val matchingCues = deduplicateCues(findActiveCues(list, maxCueDurationMs, effectivePosition))
 
-        if (_state.value.currentCues != matchingCues) {
-            _state.update { it.copy(currentCues = matchingCues) }
+        if (_state.value.currentCues != matchingCues || _state.value.secondaryCues != matchingSecondary) {
+            _state.update { it.copy(currentCues = matchingCues, secondaryCues = matchingSecondary) }
         }
     }
 
@@ -251,7 +363,7 @@ class UnifiedSubtitleEngine(
     fun setEnabled(enabled: Boolean) {
         _state.update { it.copy(isEnabled = enabled) }
         if (!enabled) {
-            _state.update { it.copy(currentCues = emptyList()) }
+            _state.update { it.copy(currentCues = emptyList(), secondaryCues = emptyList()) }
         } else {
             val pos = lastQueryPositionMs
             if (pos >= 0L) updatePosition(pos)
@@ -287,13 +399,18 @@ class UnifiedSubtitleEngine(
     fun clear() {
         loadGeneration.incrementAndGet()
         loadJob?.cancel()
+        secondaryLoadJob?.cancel()
         parsedCues = emptyList()
         maxCueDurationMs = 0L
+        secondaryParsedCues = emptyList()
+        secondaryMaxCueDurationMs = 0L
         lastQueryPositionMs = -1L
         _state.update {
             it.copy(
                 currentCues = emptyList(),
                 activeTrack = null,
+                secondaryTrack = null,
+                secondaryCues = emptyList(),
                 isBitmapSubtitleActive = false,
                 lastLoadedSource = null
             )
