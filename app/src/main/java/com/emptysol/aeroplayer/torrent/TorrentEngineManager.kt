@@ -8,6 +8,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import com.emptysol.aeroplayer.core.BatterySaverPolicy
 import com.emptysol.aeroplayer.core.LayerDispatchers
 import com.emptysol.aeroplayer.data.database.AppDatabase
 import com.emptysol.aeroplayer.data.database.MediaEntity
@@ -26,6 +27,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class TorrentEngineStatus(
     val vpnStatus: VpnStatusInfo = VpnStatusInfo(false, "Checking network...", false, null),
@@ -41,7 +43,12 @@ data class TorrentEngineStatus(
     val listenPort: Int = 6881,
     val natMapped: Boolean = false,
     val speedBoostEnabled: Boolean = true,
-    val pipelineDepth: Int = 128
+    val pipelineDepth: Int = 128,
+    val batterySaverEnabled: Boolean = false,
+    val networkMonitorIntervalMs: Long = BatterySaverPolicy.normalIntervals.networkMonitorIntervalMs,
+    val bondingPollIntervalMs: Long = BatterySaverPolicy.normalIntervals.backgroundBondingPollIntervalMs,
+    val bondedInterfaceCount: Int = 0,
+    val bondingStatusSummary: String = "Checking links..."
 )
 
 /**
@@ -114,15 +121,42 @@ class TorrentEngineManager(
         true
     }
 
+    @Volatile
+    private var batterySaverEnabledFlag: Boolean = BatterySaverPolicy.init(context)
+
     private val _engineStatus = MutableStateFlow(
-        TorrentEngineStatus(
-            speedBoostEnabled = speedBoostEnabledFlag,
-            pipelineDepth = if (speedBoostEnabledFlag) 128 else 48
-        )
+        BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag).let { intervals ->
+            TorrentEngineStatus(
+                speedBoostEnabled = speedBoostEnabledFlag,
+                pipelineDepth = if (speedBoostEnabledFlag) 128 else 48,
+                batterySaverEnabled = batterySaverEnabledFlag,
+                networkMonitorIntervalMs = intervals.networkMonitorIntervalMs,
+                bondingPollIntervalMs = intervals.backgroundBondingPollIntervalMs
+            )
+        }
     )
     val engineStatus: StateFlow<TorrentEngineStatus> = _engineStatus.asStateFlow()
 
     fun isSpeedBoostEnabled(): Boolean = speedBoostEnabledFlag
+
+    fun isBatterySaverEnabled(): Boolean = batterySaverEnabledFlag
+
+    suspend fun setBatterySaverEnabled(enabled: Boolean) = withContext(LayerDispatchers.torrentControlDispatcher) {
+        batterySaverEnabledFlag = enabled
+        BatterySaverPolicy.setEnabled(context, enabled)
+        val intervals = BatterySaverPolicy.currentIntervals(enabled)
+        _engineStatus.update {
+            it.copy(
+                batterySaverEnabled = enabled,
+                networkMonitorIntervalMs = intervals.networkMonitorIntervalMs,
+                bondingPollIntervalMs = intervals.backgroundBondingPollIntervalMs
+            )
+        }
+        // Apply live to all active torrent coordinators without dropping peer connections
+        activeCoordinators.values.forEach { it.setBatterySaverLive(enabled) }
+        // Reschedule polling loops immediately so reduced/standard cadence applies right away
+        restartNetworkAndBondingLoops()
+    }
 
     suspend fun setSpeedBoostEnabled(enabled: Boolean) = withContext(LayerDispatchers.torrentControlDispatcher) {
         speedBoostEnabledFlag = enabled
@@ -157,7 +191,9 @@ class TorrentEngineManager(
     private var lastRemoteSignature: String = ""
     private var networkCallbackRegistered = false
     private var registeredNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private val lastNetworkCallbackRefreshMs = AtomicLong(0L)
     private var automationJob: Job? = null
+    private var bondingMonitorJob: Job? = null
     private var preferencesObserverJob: Job? = null
 
     fun startMonitoring() {
@@ -168,24 +204,10 @@ class TorrentEngineManager(
             resumePersistedActiveTorrents()
         }
         if (automationJob == null) {
-            automationJob = scope.launch(LayerDispatchers.torrentControlDispatcher) {
-                var rssTick = 0
-                while (isActive) {
-                    try {
-                        refreshEnvironmentAndThrottlers()
-                        enforceScheduleAndVpnRules()
-                        if (rssTick % 60 == 0) {
-                            pollEnabledRssFeeds()
-                        }
-                        rssTick++
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Throwable) {
-                        android.util.Log.w("TorrentEngine", "Automation loop tick warning: ${e.message}")
-                    }
-                    delay(5_000L)
-                }
-            }
+            startNetworkMonitorLoop()
+        }
+        if (bondingMonitorJob == null) {
+            startBackgroundBondingPollLoop()
         }
 
         if (preferencesObserverJob == null) {
@@ -204,19 +226,115 @@ class TorrentEngineManager(
         }
     }
 
+    private fun restartNetworkAndBondingLoops() {
+        automationJob?.cancel()
+        automationJob = null
+        bondingMonitorJob?.cancel()
+        bondingMonitorJob = null
+        startNetworkMonitorLoop()
+        startBackgroundBondingPollLoop()
+    }
+
+    private fun startNetworkMonitorLoop() {
+        automationJob = scope.launch(LayerDispatchers.torrentControlDispatcher) {
+            var lastRssPollMs = 0L
+            while (isActive) {
+                val intervals = BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag)
+                try {
+                    refreshEnvironmentAndThrottlers()
+                    enforceScheduleAndVpnRules()
+                    val nowMs = System.currentTimeMillis()
+                    val rssIntervalMs = if (intervals.batterySaverEnabled) 600_000L else 300_000L
+                    if (lastRssPollMs == 0L || nowMs - lastRssPollMs >= rssIntervalMs) {
+                        lastRssPollMs = nowMs
+                        pollEnabledRssFeeds()
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    android.util.Log.w("TorrentEngine", "Automation loop tick warning: ${e.message}")
+                }
+                delay(BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag).networkMonitorIntervalMs)
+            }
+        }
+    }
+
+    private fun startBackgroundBondingPollLoop() {
+        bondingMonitorJob = scope.launch(LayerDispatchers.torrentControlDispatcher) {
+            while (isActive) {
+                try {
+                    pollBackgroundBondingLinks()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    android.util.Log.w("TorrentEngine", "Bonding poll tick warning: ${e.message}")
+                }
+                delay(BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag).backgroundBondingPollIntervalMs)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pollBackgroundBondingLinks() {
+        val intervals = BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag)
+        var linkCount = 0
+        val transports = linkedSetOf<String>()
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null) {
+                val networks = cm.allNetworks
+                for (net in networks) {
+                    val caps = cm.getNetworkCapabilities(net) ?: continue
+                    val hasInternet = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    if (!hasInternet && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue
+                    when {
+                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> transports.add("Wi-Fi")
+                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> transports.add("Cellular")
+                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> transports.add("Ethernet")
+                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) -> transports.add("VPN")
+                    }
+                }
+                linkCount = transports.size
+            }
+        } catch (_: Throwable) {
+        }
+        val summary = when {
+            transports.isEmpty() -> "No active links"
+            transports.size > 1 -> "Bonded (${transports.joinToString(" + ")})"
+            else -> "Single Link (${transports.first()})"
+        }
+        _engineStatus.update {
+            it.copy(
+                batterySaverEnabled = batterySaverEnabledFlag,
+                networkMonitorIntervalMs = intervals.networkMonitorIntervalMs,
+                bondingPollIntervalMs = intervals.backgroundBondingPollIntervalMs,
+                bondedInterfaceCount = linkCount,
+                bondingStatusSummary = summary
+            )
+        }
+    }
+
     private fun registerVpnNetworkCallback() {
         if (networkCallbackRegistered) return
         try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    lastNetworkCallbackRefreshMs.set(System.currentTimeMillis())
                     try { refreshVpnStatusOnly() } catch (_: Throwable) {}
                 }
                 override fun onLost(network: Network) {
+                    lastNetworkCallbackRefreshMs.set(System.currentTimeMillis())
                     try { refreshVpnStatusOnly() } catch (_: Throwable) {}
                 }
                 override fun onCapabilitiesChanged(network: Network, nc: android.net.NetworkCapabilities) {
-                    try { refreshVpnStatusOnly() } catch (_: Throwable) {}
+                    val now = System.currentTimeMillis()
+                    val throttleMs = BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag).networkCallbackThrottleMs
+                    val prev = lastNetworkCallbackRefreshMs.get()
+                    if (now - prev < throttleMs) return
+                    if (lastNetworkCallbackRefreshMs.compareAndSet(prev, now)) {
+                        try { refreshVpnStatusOnly() } catch (_: Throwable) {}
+                    }
                 }
             }
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), callback)
@@ -230,7 +348,16 @@ class TorrentEngineManager(
         try {
             val vpn = VpnAndCyberGhostHelper.inspectStatus(context)
             val net = AutoBandwidthOptimizer.evaluate(context)
-            _engineStatus.update { it.copy(vpnStatus = vpn, networkCondition = net) }
+            val intervals = BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag)
+            _engineStatus.update {
+                it.copy(
+                    vpnStatus = vpn,
+                    networkCondition = net,
+                    batterySaverEnabled = batterySaverEnabledFlag,
+                    networkMonitorIntervalMs = intervals.networkMonitorIntervalMs,
+                    bondingPollIntervalMs = intervals.backgroundBondingPollIntervalMs
+                )
+            }
         } catch (_: Throwable) {
         }
     }
@@ -626,6 +753,7 @@ class TorrentEngineManager(
             trackerClient = trackerClient,
             natAndListenerManager = natAndListenerManager,
             speedBoostEnabled = speedBoostEnabledFlag,
+            batterySaverEnabled = batterySaverEnabledFlag,
             onFatalError = { errorMsg ->
                 if (deletedHashes.contains(task.infoHash)) return@TorrentDownloadCoordinator
                 liveTaskOverlay.update { it - task.infoHash }
@@ -689,15 +817,16 @@ class TorrentEngineManager(
                     liveTaskOverlay.update { it + (task.infoHash to updated) }
                 }
 
-                // Persist to Room immediately on status/metadata transitions or completion, and otherwise every 6 seconds
+                // Persist to Room immediately on status/metadata transitions or completion, and otherwise per BatterySaverPolicy
                 val nowMs = System.currentTimeMillis()
                 val lastSaved = lastDbPersistMs[task.infoHash] ?: 0L
+                val persistIntervalMs = BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag).dbPersistIntervalMs
                 val mustPersistNow = isCompleted ||
                     latest.status != newStatus ||
                     latest.filesJson != updatedFilesJson ||
                     latest.title != updated.title ||
                     latest.primaryMediaPath != updated.primaryMediaPath ||
-                    (nowMs - lastSaved >= 6_000L)
+                    (nowMs - lastSaved >= persistIntervalMs)
 
                 if (mustPersistNow) {
                     lastDbPersistMs[task.infoHash] = nowMs
@@ -1108,6 +1237,7 @@ class TorrentEngineManager(
 
     fun shutdown() {
         automationJob?.cancel()
+        bondingMonitorJob?.cancel()
         preferencesObserverJob?.cancel()
         registeredNetworkCallback?.let { cb ->
             try {

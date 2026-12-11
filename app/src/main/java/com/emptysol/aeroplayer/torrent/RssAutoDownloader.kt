@@ -34,7 +34,7 @@ class RssAutoDownloader(
         return try {
             val req = Request.Builder()
                 .url(feedUrl.trim())
-                .header("User-Agent", "AeroPlayer-RSS/1.4.8")
+                .header("User-Agent", "AeroPlayer-RSS/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
             val xml = okHttpClient.newCall(req).execute().use { resp ->

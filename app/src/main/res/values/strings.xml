@@ -18,4 +18,13 @@
     <string name="tmdb_attribution_notice">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
     <string name="anilist_attribution_notice">Anime metadata and airing schedules powered by the public AniList GraphQL API and Jikan/MyAnimeList open API.</string>
     <string name="tvmaze_attribution_notice">Television episode guides powered by TVMaze (CC BY-SA).</string>
+
+    <!-- Battery Saver & Power Management -->
+    <string name="battery_saver_section_title">Power &amp; Network Polling</string>
+    <string name="battery_saver_title">Battery Saver Mode</string>
+    <string name="battery_saver_subtitle_on">Active • Reduced network monitoring and background bonding polling</string>
+    <string name="battery_saver_subtitle_off">Off • Standard real-time network monitoring and bonding polling</string>
+    <string name="battery_saver_status_on">ACTIVE</string>
+    <string name="battery_saver_status_off">STANDARD</string>
+    <string name="battery_saver_icon_cd">Battery Saver Mode</string>
 </resources>

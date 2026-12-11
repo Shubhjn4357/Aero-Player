@@ -2,6 +2,7 @@ package com.emptysol.aeroplayer.torrent
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import com.emptysol.aeroplayer.core.BatterySaverPolicy
 import com.emptysol.aeroplayer.core.LayerDispatchers
 import kotlinx.coroutines.*
 import java.io.BufferedInputStream
@@ -310,7 +311,7 @@ class NatAndListenerManager(
             val group = InetAddress.getByName("239.192.152.143")
             socket = MulticastSocket(6771).apply {
                 reuseAddress = true
-                soTimeout = 3000
+                soTimeout = BatterySaverPolicy.currentIntervals().backgroundBondingPollIntervalMs.toInt()
                 @Suppress("DEPRECATION")
                 joinGroup(group)
             }
@@ -319,6 +320,10 @@ class NatAndListenerManager(
             val buf = ByteArray(1024)
             while (currentCoroutineContext().isActive && started.get()) {
                 try {
+                    val desiredTimeout = BatterySaverPolicy.currentIntervals().backgroundBondingPollIntervalMs.toInt()
+                    if (socket.soTimeout != desiredTimeout) {
+                        socket.soTimeout = desiredTimeout
+                    }
                     val pkt = DatagramPacket(buf, buf.size)
                     socket.receive(pkt)
                     val senderIp = pkt.address?.hostAddress ?: continue

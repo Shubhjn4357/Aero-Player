@@ -14,6 +14,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.emptysol.aeroplayer.MainActivity
 import com.emptysol.aeroplayer.R
+import com.emptysol.aeroplayer.core.BatterySaverPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -265,7 +266,8 @@ class AeroVpnService : VpnService() {
 
                     if (dnsResponse != null && dnsResponse.isNotEmpty()) {
                         val count = forwardedCounter.incrementAndGet()
-                        if (count <= 5L || count % 5L == 0L) {
+                        val stride = BatterySaverPolicy.currentIntervals().vpnCounterUpdateStride
+                        if (count <= 5L || count % stride == 0L) {
                             _state.update { it.copy(queriesForwarded = count) }
                         }
                         val replyPacket = buildIpv4UdpResponsePacket(

@@ -1689,6 +1689,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    val batterySaverEnabled: StateFlow<Boolean> =
+        com.emptysol.aeroplayer.core.BatterySaverPolicy.isEnabledFlow
+
+    fun setBatterySaverEnabled(enabled: Boolean) {
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
+            torrentEngineManager.setBatterySaverEnabled(enabled)
+        }
+    }
+
     fun refreshVpnAndNetworkStatus() {
         torrentEngineManager.refreshVpnStatusOnly()
     }

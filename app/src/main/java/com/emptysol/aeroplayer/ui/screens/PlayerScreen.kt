@@ -248,15 +248,25 @@ fun PlayerScreen(
         }
     }
 
-    // Night-Mode / Dialogue Loudness Boost via Android native LoudnessEnhancer
-    DisposableEffect(nightBoostEnabled, exoPlayer, effectiveEngine, hasRenderedFirstVideoFrame) {
+    // Unified Cinema Pro HUD State (A-B Loop, Skip OP, Loudness, Color Grading, Snapshot, Sub Studio)
+    var cinemaProHudState by remember(activeMediaItem.uriString) {
+        mutableStateOf(com.emptysol.aeroplayer.player.CinemaProHudState())
+    }
+    var showCinemaProHudSheet by remember { mutableStateOf(false) }
+
+    // Night-Mode / Cinema Pro Dialogue Loudness Boost via Android native LoudnessEnhancer
+    val effectiveLoudnessMb = com.emptysol.aeroplayer.player.CinemaProLogic.computeLoudnessGainMilliBel(
+        loudnessBoostDb = cinemaProHudState.loudnessBoostDb,
+        nightBoostEnabled = nightBoostEnabled
+    )
+    DisposableEffect(effectiveLoudnessMb, exoPlayer, effectiveEngine, hasRenderedFirstVideoFrame) {
         var enhancer: android.media.audiofx.LoudnessEnhancer? = null
-        if (nightBoostEnabled && effectiveEngine != "VLC") {
+        if (effectiveLoudnessMb > 0 && effectiveEngine != "VLC") {
             runCatching {
                 val sessionId = exoPlayer.audioSessionId
                 if (sessionId != androidx.media3.common.C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
                     enhancer = android.media.audiofx.LoudnessEnhancer(sessionId).apply {
-                        setTargetGain(450) // +4.5 dB dialogue & quiet-scene boost
+                        setTargetGain(effectiveLoudnessMb)
                         enabled = true
                     }
                 }
@@ -2211,8 +2221,31 @@ fun PlayerScreen(
         }
     }
 
+    // Cinema Pro Interactive A-B Loop Monitor
+    LaunchedEffect(
+        currentPosition,
+        cinemaProHudState.isAbLoopActive,
+        cinemaProHudState.loopPointAMs,
+        cinemaProHudState.loopPointBMs,
+        effectiveEngine
+    ) {
+        val jumpBackToA = com.emptysol.aeroplayer.player.CinemaProLogic.shouldLoopBackToA(
+            state = cinemaProHudState,
+            currentPositionMs = currentPosition
+        )
+        if (jumpBackToA != null) {
+            if (effectiveEngine == "VLC") {
+                vlcPlayer.seekTo(jumpBackToA)
+            } else {
+                exoPlayer.seekTo(jumpBackToA)
+            }
+            currentPosition = jumpBackToA
+        }
+    }
+
     BackHandler {
         when {
+            showCinemaProHudSheet -> showCinemaProHudSheet = false
             showVideoPointsBottomSheet -> showVideoPointsBottomSheet = false
             showFileBrowserForSubtitle -> showFileBrowserForSubtitle = false
             showAudioSubtitleSelectorSheet -> showAudioSubtitleSelectorSheet = false
@@ -2959,6 +2992,12 @@ fun PlayerScreen(
                         isPlaying = isPlaying
                     )
                 }
+
+                // Cinema Pro Real-Time Video Color-Grading & Night Eye-Care Overlay
+                com.emptysol.aeroplayer.ui.components.CinemaProVideoGradeOverlay(
+                    state = cinemaProHudState,
+                    modifier = Modifier.fillMaxSize()
+                )
 
                 // Synchronize custom subtitle styling to player wrappers
                 LaunchedEffect(
@@ -4270,6 +4309,33 @@ fun PlayerScreen(
                                                 }
                                             }
                                         }
+
+                                        // Cinema Pro HUD Quick Pills (Active A-B Loop, +85s OP Skip, Unified Pro HUD)
+                                        com.emptysol.aeroplayer.ui.components.CinemaProQuickPills(
+                                            hudState = cinemaProHudState,
+                                            onOpenCinemaProHud = {
+                                                viewModel.ensureDefaultBands()
+                                                showCinemaProHudSheet = true
+                                            },
+                                            onSkipIntroOp = {
+                                                hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                                val targetMs = com.emptysol.aeroplayer.player.CinemaProLogic.computeSkipIntroTarget(
+                                                    currentPositionMs = currentPosition,
+                                                    durationMs = duration,
+                                                    skipSeconds = cinemaProHudState.skipIntroSeconds
+                                                )
+                                                if (effectiveEngine == "VLC") vlcPlayer.seekTo(targetMs) else exoPlayer.seekTo(targetMs)
+                                                currentPosition = targetMs
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "Skipped +${cinemaProHudState.skipIntroSeconds}s (${com.emptysol.aeroplayer.player.CinemaProLogic.formatTimestamp(targetMs)})",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            },
+                                            onClearAbLoop = {
+                                                cinemaProHudState = com.emptysol.aeroplayer.player.CinemaProLogic.clearLoop(cinemaProHudState)
+                                            }
+                                        )
 
                                         // Aspect Ratio / Screen Fit Button on top of progressbar right side
                                         IconButton(
@@ -6018,6 +6084,68 @@ fun PlayerScreen(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    // Unified Cinema Pro Player HUD Bottom Sheet
+    if (showCinemaProHudSheet) {
+        val eqEnabled by viewModel.equalizerEnabled.collectAsState()
+        val eqBands by viewModel.equalizerBands.collectAsState()
+        val currentPreset by viewModel.currentEqualizerPreset.collectAsState()
+
+        com.emptysol.aeroplayer.ui.components.CinemaProHudBottomSheet(
+            hudState = cinemaProHudState,
+            currentPositionMs = currentPosition,
+            resizeMode = resizeMode,
+            eqEnabled = eqEnabled,
+            eqPreset = currentPreset,
+            eqBands = eqBands,
+            subDelayMs = subEngineState.subDelayMs,
+            prefs = prefs,
+            onUpdateHudState = { updated -> cinemaProHudState = updated },
+            onSkipIntroOp = {
+                val targetMs = com.emptysol.aeroplayer.player.CinemaProLogic.computeSkipIntroTarget(
+                    currentPositionMs = currentPosition,
+                    durationMs = duration,
+                    skipSeconds = cinemaProHudState.skipIntroSeconds
+                )
+                if (effectiveEngine == "VLC") vlcPlayer.seekTo(targetMs) else exoPlayer.seekTo(targetMs)
+                currentPosition = targetMs
+            },
+            onToggleEq = { viewModel.setEqualizerEnabled(it) },
+            onApplyEqPreset = { viewModel.applyPreset(it) },
+            onUpdateEqBand = { idx, level -> viewModel.setEqualizerBandLevel(idx, level) },
+            onSelectResizeMode = { mode -> resizeMode = mode },
+            onCaptureSnapshot = {
+                com.emptysol.aeroplayer.player.CinemaFrameSnapshotter.captureSnapshot(
+                    context = context,
+                    playerView = activePlayerViewRef,
+                    title = activeMediaItem.title
+                ) { res ->
+                    android.widget.Toast.makeText(
+                        context,
+                        res.fold(
+                            onSuccess = { it },
+                            onFailure = { it.message ?: "Snapshot unavailable" }
+                        ),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onSetSubtitleDelayMs = { delayMs ->
+                viewModel.subtitleEngine.setSubtitleDelay(delayMs)
+                viewModel.updatePerVideoSubtitle(activeMediaItem.uriString, null, delayMs, -1)
+            },
+            onUpdateSubtitleStyle = { size, textHex, outlineHex, bgHex, vOffset ->
+                viewModel.updateSubtitlePreferences(
+                    subtitleSize = size,
+                    subtitleTextColor = textHex,
+                    subtitleOutlineColor = outlineHex,
+                    subtitleBackground = bgHex,
+                    subtitleVerticalOffset = vOffset
+                )
+            },
+            onDismiss = { showCinemaProHudSheet = false }
+        )
     }
 
     // Equalizer Bottom Sheet

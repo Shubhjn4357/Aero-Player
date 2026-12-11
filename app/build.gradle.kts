@@ -13,11 +13,18 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val resolvedVersionName = (project.findProperty("releaseVersionName") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+      ?: System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+      ?: "1.5.0"
+    val resolvedVersionCode = (project.findProperty("releaseVersionCode") as String?)?.trim()?.toIntOrNull()
+      ?: System.getenv("APP_VERSION_CODE")?.trim()?.toIntOrNull()
+      ?: 10500
+
     applicationId = "com.emptysol.aeroplayer"
     minSdk = 24
     targetSdk = 36
-    versionCode = 10500
-    versionName = "1.5.0"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {

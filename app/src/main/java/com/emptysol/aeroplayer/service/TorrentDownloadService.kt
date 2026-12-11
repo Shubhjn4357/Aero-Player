@@ -15,6 +15,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.emptysol.aeroplayer.MainActivity
 import com.emptysol.aeroplayer.R
+import com.emptysol.aeroplayer.core.BatterySaverPolicy
 import com.emptysol.aeroplayer.core.LayerDispatchers
 import com.emptysol.aeroplayer.data.database.AppDatabase
 import com.emptysol.aeroplayer.torrent.TorrentEngineHolder
@@ -88,22 +89,29 @@ class TorrentDownloadService : Service() {
         } catch (_: Throwable) {
         }
 
-        try {
-            if (wifiLock == null) {
-                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                wifiLock = wm?.createWifiLock(mode, "AeroPlayer:TorrentWifiLock")?.apply {
-                    setReferenceCounted(false)
-                }
+        if (BatterySaverPolicy.isEnabled) {
+            try {
+                if (wifiLock?.isHeld == true) wifiLock?.release()
+            } catch (_: Throwable) {
             }
-            if (wifiLock?.isHeld == false) {
-                wifiLock?.acquire()
+        } else {
+            try {
+                if (wifiLock == null) {
+                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wm?.createWifiLock(mode, "AeroPlayer:TorrentWifiLock")?.apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (wifiLock?.isHeld == false) {
+                    wifiLock?.acquire()
+                }
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
         }
     }
 
@@ -268,7 +276,7 @@ class TorrentDownloadService : Service() {
                     throw ce
                 } catch (_: Throwable) {
                 }
-                delay(1500L)
+                delay(BatterySaverPolicy.currentIntervals().foregroundServicePollIntervalMs)
             }
         }
     }

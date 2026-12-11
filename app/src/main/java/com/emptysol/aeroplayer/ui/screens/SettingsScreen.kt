@@ -829,6 +829,18 @@ private fun MainSettingsContent(
             onClick = onOpenMeteredNetworkDialog
         )
 
+        Spacer(modifier = Modifier.height(8.dp))
+
+        val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsState()
+        val torrentStatus by viewModel.torrentEngineStatus.collectAsState()
+        com.emptysol.aeroplayer.ui.components.BatterySaverModeCard(
+            enabled = batterySaverEnabled,
+            onToggle = { enabled -> viewModel.setBatterySaverEnabled(enabled) },
+            bondingSummary = torrentStatus.bondingStatusSummary,
+            cardTestTag = "settings_battery_saver_card",
+            switchTestTag = "settings_battery_saver_switch"
+        )
+
         Spacer(modifier = Modifier.height(16.dp))
 
         // Section: Downloads & P2P Torrents
@@ -2225,6 +2237,7 @@ private fun SettingsSearchResults(
             SearchItem("Hardware Acceleration", "Configure decoding and performance acceleration", null),
             SearchItem("Video screen orientation", "Landscape, Portrait, Sensor auto", null),
             SearchItem("Action for streams when connection is metered", "Warn, block or allow streaming", null),
+            SearchItem("Battery Saver Mode", "Reduce network monitoring updates and background bonding polling to conserve battery", null),
             SearchItem("Permissions", "List of all storage and audio permissions", null),
             SearchItem("Playback history", "Save all media played in History section", null),
             SearchItem("Video play queue history", "Allow saving video play queue to resume later", null),

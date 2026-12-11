@@ -124,7 +124,7 @@ fun DiscoverScreen(
     var activeSearchQuery by remember { mutableStateOf("") }
     var isSearchExpanded by remember { mutableStateOf(false) }
 
-    val archiveCatalogRepo = remember(catalogueRepo, metadataPipeline, appDb) {
+    val archiveCatalogRepo = remember(catalogueRepo, metadataPipeline, appDb, customPlugins) {
         val providers = buildList {
             add(ArchiveCatalogRepository(catalogueRepository = catalogueRepo))
             add(DiscoverySourceCatalogAdapter(BlenderStudioDiscoverySource()))
@@ -132,6 +132,19 @@ fun DiscoverScreen(
             add(DiscoverySourceCatalogAdapter(AniListConnector()))
             val tmdb = TmdbDiscoverySource()
             if (tmdb.isConfigured()) add(DiscoverySourceCatalogAdapter(tmdb))
+            customPlugins.filter {
+                it.enabled && SourceUrlValidator.validateRemoteSourceUrl(it.endpointUrl.replace("{query}", "test")).isValid
+            }.forEach { plugin ->
+                add(
+                    DiscoverySourceCatalogAdapter(
+                        com.emptysol.aeroplayer.data.sources.TorznabRssDiscoverySource(
+                            sourceId = plugin.id,
+                            displayName = plugin.name,
+                            endpointUrl = plugin.endpointUrl
+                        )
+                    )
+                )
+            }
         }
         MultiSourceCatalogRepository(
             providers = providers,
@@ -160,6 +173,71 @@ fun DiscoverScreen(
 
     var selectedItemForSheet by remember { mutableStateOf<DiscoverItem?>(null) }
     var isFetchingDetail by remember { mutableStateOf(false) }
+
+    val airingTrackStore = remember(context) { AiringTrackStore(context) }
+    val airingScheduleRepo = remember(airingTrackStore) { AiringScheduleRepository(trackStore = airingTrackStore) }
+    val mediaGraphRepo = remember { MediaGraphRepository() }
+
+    val trackedAiringSubs by airingTrackStore.trackedSubscriptions.collectAsState()
+    val trackedAiringKeys = remember(trackedAiringSubs) { trackedAiringSubs.map { it.canonicalKey }.toSet() }
+    var airingSlots by remember { mutableStateOf(airingTrackStore.loadCachedSchedule()) }
+    var isLoadingSchedule by remember { mutableStateOf(false) }
+    var scheduleFromCache by remember { mutableStateOf(airingSlots.isNotEmpty()) }
+    var scheduleError by remember { mutableStateOf<String?>(null) }
+
+    var activeMediaGraph by remember { mutableStateOf<MediaGraphSnapshot?>(null) }
+    var isLoadingMediaGraph by remember { mutableStateOf(false) }
+
+    var offlineSyncProgress by remember { mutableStateOf(OfflineSyncQueueProgress()) }
+    var offlineCacheStats by remember { mutableStateOf(persistence.getOfflineCacheStats()) }
+
+    val watchAnalyticsSummary = remember(
+        watchlistItems,
+        watchProgressList,
+        roomLibraryItems,
+        userReviews,
+        trackedAiringSubs
+    ) {
+        WatchAnalyticsCalculator.compute(
+            watchlistItems = watchlistItems,
+            watchProgressList = watchProgressList,
+            roomLibraryItems = roomLibraryItems,
+            userReviews = userReviews,
+            trackedSubscriptions = trackedAiringSubs
+        )
+    }
+
+    fun refreshWeeklySchedule(force: Boolean = false) {
+        scope.launch {
+            isLoadingSchedule = true
+            val res = airingScheduleRepo.loadWeeklySchedule(forceRefresh = force)
+            airingSlots = res.slots
+            scheduleFromCache = res.fromCache
+            scheduleError = res.errorMessage
+            isLoadingSchedule = false
+        }
+    }
+
+    // Load live AniList + TVMaze weekly airing schedule on launch
+    LaunchedEffect(Unit) {
+        refreshWeeklySchedule(force = false)
+    }
+
+    // Load Media Graph (franchise relations, cast & studio credits) when detail sheet opens
+    LaunchedEffect(selectedItemForSheet?.id) {
+        val current = selectedItemForSheet
+        if (current == null) {
+            activeMediaGraph = null
+            isLoadingMediaGraph = false
+        } else {
+            activeMediaGraph = null
+            isLoadingMediaGraph = true
+            activeMediaGraph = runCatching {
+                mediaGraphRepo.loadGraphForItem(current, loadedItems)
+            }.getOrNull()
+            isLoadingMediaGraph = false
+        }
+    }
 
     var newsArticles by remember { mutableStateOf(repository.defaultOpenSourceNewsSeeds()) }
     var selectedNewsSubCategory by remember { mutableStateOf(DiscoverNewsCategory.ALL) }
@@ -417,6 +495,8 @@ fun DiscoverScreen(
                     DiscoverHomeTabContent(
                         allItems = loadedItems,
                         newsArticles = newsArticles,
+                        airingSlots = airingSlots,
+                        trackedAiringKeys = trackedAiringKeys,
                         selectedNewsSubCategory = selectedNewsSubCategory,
                         watchProgressList = watchProgressList,
                         watchlistKeys = watchlistKeys,
@@ -434,6 +514,20 @@ fun DiscoverScreen(
                         onSelectCategory = { selectedCategory = it },
                         onSelectNewsSubCategory = { selectedNewsSubCategory = it },
                         onSelectNewsArticle = { selectedNewsArticleForSheet = it },
+                        onToggleTrackAiringSlot = { slot ->
+                            val nowTracked = airingTrackStore.toggleTrack(slot)
+                            Toast.makeText(
+                                context,
+                                if (nowTracked) "Auto-tracking \"${slot.title}\"" else "Removed \"${slot.title}\" from tracking",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onSearchAiringTitle = { title ->
+                            searchQuery = title
+                            activeSearchQuery = title
+                            activeTab = DiscoverAppTab.EXPLORE
+                        },
+                        onOpenFullSchedule = { activeTab = DiscoverAppTab.SCHEDULE },
                         onSelectProvider = { selectedProvider = it },
                         onToggleSearch = {
                             isSearchExpanded = !isSearchExpanded
@@ -483,6 +577,38 @@ fun DiscoverScreen(
                             scope.launch { persistence.toggleWatchlist(item) }
                         },
                         onLoadMore = { loadNextPage() }
+                    )
+                }
+
+                DiscoverAppTab.SCHEDULE -> {
+                    DiscoverScheduleTabContent(
+                        slots = airingSlots,
+                        trackedSubscriptions = trackedAiringSubs,
+                        catalogItems = loadedItems,
+                        isLoading = isLoadingSchedule,
+                        isFromCache = scheduleFromCache,
+                        errorMessage = scheduleError,
+                        onRefresh = { refreshWeeklySchedule(force = true) },
+                        onToggleTrack = { slot ->
+                            val nowTracked = airingTrackStore.toggleTrack(slot)
+                            Toast.makeText(
+                                context,
+                                if (nowTracked) "Auto-tracking \"${slot.title}\"" else "Stopped tracking \"${slot.title}\"",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFindOrPlaySlot = { slot, matchedItem ->
+                            if (matchedItem != null) {
+                                openDetailSheet(matchedItem)
+                            } else {
+                                searchQuery = slot.title
+                                activeSearchQuery = slot.title
+                                activeTab = DiscoverAppTab.EXPLORE
+                            }
+                        },
+                        onMatchCatalog = { slot ->
+                            airingScheduleRepo.matchCatalogItemForSlot(slot, loadedItems)
+                        }
                     )
                 }
 
@@ -548,6 +674,42 @@ fun DiscoverScreen(
                         customCollections = customCollections,
                         roomLibraryItems = roomLibraryItems,
                         allLoadedItems = loadedItems,
+                        watchAnalyticsSummary = watchAnalyticsSummary,
+                        offlineSyncProgress = offlineSyncProgress,
+                        cachedItemCount = offlineCacheStats.first,
+                        cachedSizeKb = offlineCacheStats.second / 1024L,
+                        onRunOfflinePreCache = {
+                            if (!offlineSyncProgress.isRunning) {
+                                scope.launch {
+                                    val targets = (watchlistItems + trackedAiringSubs.mapNotNull { sub ->
+                                        loadedItems.firstOrNull {
+                                            TitleNormalizer.normalize(it.title) == TitleNormalizer.normalize(sub.title)
+                                        }
+                                    }).distinctBy { it.canonicalKey }
+                                    if (targets.isEmpty()) {
+                                        Toast.makeText(context, "Save titles to Watchlist or Auto-Track shows first", Toast.LENGTH_SHORT).show()
+                                        return@launch
+                                    }
+                                    offlineSyncProgress = OfflineSyncQueueProgress(
+                                        isRunning = true,
+                                        completedItems = 0,
+                                        totalItems = targets.size
+                                    )
+                                    targets.forEachIndexed { idx, item ->
+                                        runCatching { persistence.cacheItemMetadataOffline(item) }
+                                        offlineSyncProgress = offlineSyncProgress.copy(completedItems = idx + 1)
+                                    }
+                                    offlineCacheStats = persistence.getOfflineCacheStats()
+                                    offlineSyncProgress = OfflineSyncQueueProgress(
+                                        isRunning = false,
+                                        completedItems = targets.size,
+                                        totalItems = targets.size,
+                                        lastCompletedLabel = "Synced ${targets.size} packs"
+                                    )
+                                    Toast.makeText(context, "Pre-cached ${targets.size} offline metadata & subtitle packs", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
                         onOpenDetail = { openDetailSheet(it) },
                         onPlayRoomLibraryItem = { entry ->
                             scope.launch {
@@ -748,6 +910,14 @@ fun DiscoverScreen(
                 activeSearchQuery = relatedTitle
                 activeTab = DiscoverAppTab.EXPLORE
             },
+            mediaGraph = activeMediaGraph,
+            isLoadingMediaGraph = isLoadingMediaGraph,
+            onSelectStudioOrGenre = { tag ->
+                selectedItemForSheet = null
+                searchQuery = tag
+                activeSearchQuery = tag
+                activeTab = DiscoverAppTab.EXPLORE
+            },
             availableCollections = customCollections,
             onOpenReleaseComparison = {
                 releaseComparisonItem = detailItem
@@ -887,6 +1057,8 @@ fun DiscoverScreen(
 private fun DiscoverHomeTabContent(
     allItems: List<DiscoverItem>,
     newsArticles: List<DiscoverNewsArticle>,
+    airingSlots: List<AiringScheduleSlot>,
+    trackedAiringKeys: Set<String>,
     selectedNewsSubCategory: DiscoverNewsCategory,
     watchProgressList: List<DiscoverWatchProgress>,
     watchlistKeys: Set<String>,
@@ -904,6 +1076,9 @@ private fun DiscoverHomeTabContent(
     onSelectCategory: (DiscoverCategory) -> Unit,
     onSelectNewsSubCategory: (DiscoverNewsCategory) -> Unit,
     onSelectNewsArticle: (DiscoverNewsArticle) -> Unit,
+    onToggleTrackAiringSlot: (AiringScheduleSlot) -> Unit,
+    onSearchAiringTitle: (String) -> Unit,
+    onOpenFullSchedule: () -> Unit,
     onSelectProvider: (DiscoverProviderId) -> Unit,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -1182,6 +1357,19 @@ private fun DiscoverHomeTabContent(
                     DiscoverContinueWatchingSection(
                         progressList = watchProgressList,
                         onResume = onResumeWatchProgress
+                    )
+                }
+            }
+
+            // Live Airing Schedule & Episode Countdowns Spotlight Strip (Phase 1)
+            if (airingSlots.isNotEmpty() && activeSearchQuery.isBlank()) {
+                item {
+                    DiscoverAiringTodayStrip(
+                        slots = airingSlots,
+                        trackedKeys = trackedAiringKeys,
+                        onToggleTrack = onToggleTrackAiringSlot,
+                        onSearchSlotTitle = onSearchAiringTitle,
+                        onOpenFullSchedule = onOpenFullSchedule
                     )
                 }
             }
@@ -1576,6 +1764,11 @@ private fun DiscoverWatchlistTabContent(
     customCollections: List<CustomCollectionWithCount>,
     roomLibraryItems: List<LibraryItemWithMedia>,
     allLoadedItems: List<DiscoverItem>,
+    watchAnalyticsSummary: WatchAnalyticsSummary,
+    offlineSyncProgress: OfflineSyncQueueProgress,
+    cachedItemCount: Int,
+    cachedSizeKb: Long,
+    onRunOfflinePreCache: () -> Unit,
     onOpenDetail: (DiscoverItem) -> Unit,
     onPlayRoomLibraryItem: (LibraryItemWithMedia) -> Unit,
     onQuickPlay: (DiscoverItem) -> Unit,
@@ -1688,6 +1881,17 @@ private fun DiscoverWatchlistTabContent(
                     }
                 }
             }
+        }
+
+        // Phase 4: Personal Watch Analytics Dashboard, Genre Radar, Milestones & Smart Offline Queue
+        item {
+            WatchStatsAndOfflineQueuePanel(
+                summary = watchAnalyticsSummary,
+                offlineSyncProgress = offlineSyncProgress,
+                cachedItemCount = cachedItemCount,
+                cachedSizeKb = cachedSizeKb,
+                onRunOfflinePreCache = onRunOfflinePreCache
+            )
         }
 
         // Room-backed Custom Collections & SAF Import/Export Controls

@@ -107,15 +107,21 @@ fun DownloadManagerScreen(
             trimmedInput.lowercase(Locale.US).endsWith(".torrent")
     }
 
-    // Live poll Android DownloadManager on IO dispatcher
-    LaunchedEffect(refreshTrigger) {
+    val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsState()
+
+    // Live poll Android DownloadManager on IO dispatcher (slows down in Battery Saver mode)
+    LaunchedEffect(refreshTrigger, batterySaverEnabled) {
         while (isActive) {
             val loaded = withContext(Dispatchers.IO) {
                 querySystemDownloads(context)
             }
             downloads = loaded
             val hasActive = loaded.any { it.isActive }
-            delay(if (hasActive) 1200L else 4000L)
+            val intervals = com.emptysol.aeroplayer.core.BatterySaverPolicy.currentIntervals(batterySaverEnabled)
+            delay(
+                if (hasActive) intervals.directDownloadActivePollIntervalMs
+                else intervals.directDownloadIdlePollIntervalMs
+            )
         }
     }
 

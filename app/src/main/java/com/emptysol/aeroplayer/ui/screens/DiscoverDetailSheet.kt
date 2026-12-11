@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,6 +45,9 @@ fun DiscoverDetailBottomSheet(
     onDownloadDirect: (title: String, downloadUrl: String) -> Unit,
     onDownloadTorrent: (title: String, torrentOrMagnetUrl: String) -> Unit,
     onSelectRelatedTitle: (String) -> Unit = {},
+    mediaGraph: MediaGraphSnapshot? = null,
+    isLoadingMediaGraph: Boolean = false,
+    onSelectStudioOrGenre: (String) -> Unit = onSelectRelatedTitle,
     availableCollections: List<CustomCollectionWithCount> = emptyList(),
     onOpenReleaseComparison: () -> Unit = {},
     onOpenMetadataReview: () -> Unit = {},
@@ -492,7 +496,7 @@ fun DiscoverDetailBottomSheet(
                                 onClick = { showCollectionPicker = true },
                                 label = { Text("+ List", fontSize = 11.sp, maxLines = 1) },
                                 leadingIcon = {
-                                    Icon(Icons.Default.PlaylistAdd, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(15.dp))
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -819,6 +823,16 @@ fun DiscoverDetailBottomSheet(
                             }
                         }
                     }
+                }
+
+                // Phase 2: Interactive Media Graph, Studio/Genre Pivot, Cast Strip & Similar Recommendations
+                item {
+                    MediaGraphExplorerSection(
+                        graph = mediaGraph,
+                        isLoading = isLoadingMediaGraph,
+                        onSelectRelatedNode = onSelectRelatedTitle,
+                        onSelectStudioOrGenre = onSelectStudioOrGenre
+                    )
                 }
             }
         }

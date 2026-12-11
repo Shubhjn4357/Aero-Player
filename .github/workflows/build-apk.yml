@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to publish (e.g. v1.4.8)"
+        description: "Optional release tag (e.g. v1.5.1). Leave blank to auto-bump from latest release."
         required: false
-        default: "v1.4.8"
+        default: ""
 
 permissions:
   contents: write
@@ -14,4 +14,6 @@ permissions:
 jobs:
   build-and-release:
     uses: ./.github/workflows/build.yaml
+    with:
+      release_tag: ${{ inputs.release_tag }}
     secrets: inherit

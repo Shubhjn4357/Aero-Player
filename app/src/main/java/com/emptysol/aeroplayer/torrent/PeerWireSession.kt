@@ -3,6 +3,7 @@ package com.emptysol.aeroplayer.torrent
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.emptysol.aeroplayer.core.BatterySaverPolicy
 import com.emptysol.aeroplayer.core.LayerDispatchers
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -101,6 +102,7 @@ class TorrentDownloadCoordinator(
     private val trackerClient: TrackerAndDhtClient,
     private val natAndListenerManager: NatAndListenerManager? = null,
     speedBoostEnabled: Boolean = true,
+    batterySaverEnabled: Boolean = BatterySaverPolicy.isEnabled,
     private val onFatalError: suspend (String) -> Unit = {},
     private val onProgressUpdate: suspend (
         metainfo: TorrentMetainfo?,
@@ -134,6 +136,9 @@ class TorrentDownloadCoordinator(
 
     @Volatile
     private var turboEnabled: Boolean = speedBoostEnabled
+
+    @Volatile
+    private var batterySaverMode: Boolean = batterySaverEnabled
 
     @Volatile
     private var sequentialMode: Boolean = isSequential
@@ -204,6 +209,10 @@ class TorrentDownloadCoordinator(
 
     fun setSpeedBoostLive(enabled: Boolean) {
         turboEnabled = enabled
+    }
+
+    fun setBatterySaverLive(enabled: Boolean) {
+        batterySaverMode = enabled
     }
 
     fun stop() {
@@ -402,7 +411,12 @@ class TorrentDownloadCoordinator(
                 }
 
                 firstPass = false
-                val nextDelayMs = if (activePeerCount.get() < 12) 10_000L else 28_000L
+                val intervals = BatterySaverPolicy.currentIntervals(batterySaverMode)
+                val nextDelayMs = if (activePeerCount.get() < 12) {
+                    intervals.peerDiscoveryLowPeersIntervalMs
+                } else {
+                    intervals.peerDiscoveryHealthyPeersIntervalMs
+                }
                 delay(nextDelayMs)
             }
         }
@@ -414,7 +428,7 @@ class TorrentDownloadCoordinator(
                 val now = System.currentTimeMillis()
                 val availableSlots = (maxConcurrentPeers - activeWorkerJobs.size).coerceAtLeast(0)
                 if (availableSlots > 0 && peerPool.isNotEmpty()) {
-                    val waveLimit = minOf(availableSlots, if (turboEnabled) 24 else 10)
+                    val waveLimit = minOf(availableSlots, if (turboEnabled && !batterySaverMode) 24 else 10)
                     val candidates = peerPool.values
                         .asSequence()
                         .filter { ep ->
@@ -441,7 +455,14 @@ class TorrentDownloadCoordinator(
                         activeWorkerJobs[ep.key] = workerJob
                     }
                 }
-                delay(if (activePeerCount.get() < 12) 250L else 700L)
+                val dialIntervals = BatterySaverPolicy.currentIntervals(batterySaverMode)
+                delay(
+                    if (activePeerCount.get() < 12) {
+                        dialIntervals.peerDialerLowPeersIntervalMs
+                    } else {
+                        dialIntervals.peerDialerHealthyPeersIntervalMs
+                    }
+                )
             }
         }
 
@@ -469,16 +490,16 @@ class TorrentDownloadCoordinator(
                         activeWebSeedJobs[wsUrl] = wsJob
                     }
                 }
-                delay(2000L)
+                delay(BatterySaverPolicy.currentIntervals(batterySaverMode).webSeedPollIntervalMs)
             }
         }
 
         try {
             initialMetainfo?.let { promoteStagingDirToMetaTitle(it) }
-            // Throttled 1Hz progress reporter loop (keeps UI/Room completely off peer socket threads)
+            // Throttled progress reporter loop (scales down in Battery Saver mode)
             var lastTickTime = System.currentTimeMillis()
             while (running.get() && isActive) {
-                delay(1000L)
+                delay(BatterySaverPolicy.currentIntervals(batterySaverMode).progressReportIntervalMs)
                 val now = System.currentTimeMillis()
                 val dtSec = ((now - lastTickTime).coerceAtLeast(250L)) / 1000.0
                 lastTickTime = now
@@ -1534,7 +1555,7 @@ class TorrentDownloadCoordinator(
                     conn.connectTimeout = 5000
                     conn.readTimeout = 8000
                     conn.instanceFollowRedirects = true
-                    conn.setRequestProperty("User-Agent", "AeroPlayer/1.4.8 (BEP-19 WebSeed)")
+                    conn.setRequestProperty("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME} (BEP-19 WebSeed)")
                     conn.setRequestProperty("Range", "bytes=$relStart-$relEndInclusive")
                     val code = conn.responseCode
                     if (code != 206 && !(code == 200 && relStart == 0L && expectedLen.toLong() == fileEntry.length)) {
@@ -1622,7 +1643,7 @@ class TorrentDownloadCoordinator(
                 "ut_pex" to 1L,
                 "ut_metadata" to 2L
             ),
-            "v" to "AeroPlayer 1.4.8".toByteArray(StandardCharsets.UTF_8),
+            "v" to "AeroPlayer ${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME}".toByteArray(StandardCharsets.UTF_8),
             "reqq" to 250L
         )
         val encoded = BencodeCodec.encode(handshakeDict)

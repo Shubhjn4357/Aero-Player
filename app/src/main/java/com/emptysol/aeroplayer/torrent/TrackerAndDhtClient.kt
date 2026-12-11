@@ -144,7 +144,7 @@ class TrackerAndDhtClient(
 
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "AeroPlayer/1.4.8")
+            .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME}")
             .get()
             .build()
 

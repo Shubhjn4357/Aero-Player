@@ -35,6 +35,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.emptysol.aeroplayer.R
 import com.emptysol.aeroplayer.data.database.PreferenceEntity
 import com.emptysol.aeroplayer.data.database.RssFeedEntity
 import com.emptysol.aeroplayer.data.database.TorrentTaskEntity
@@ -42,7 +43,9 @@ import com.emptysol.aeroplayer.torrent.*
 import com.emptysol.aeroplayer.ui.components.AeroSectionHeader
 import com.emptysol.aeroplayer.ui.components.AeroStatusBadge
 import com.emptysol.aeroplayer.ui.components.AeroSwitchItem
+import com.emptysol.aeroplayer.ui.components.BatterySaverModeCard
 import com.emptysol.aeroplayer.ui.viewmodel.MainViewModel
+import androidx.compose.ui.res.stringResource
 import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -244,6 +247,7 @@ fun SchedulerAndBandwidthTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsState()
                 AeroSwitchItem(
                     title = "Auto-Bandwidth Optimizer",
                     subtitle = "Automatically scales download & upload throughput to your live network condition",
@@ -252,6 +256,14 @@ fun SchedulerAndBandwidthTab(
                         viewModel.updateTorrentPreferences { it.copy(torrentAutoBandwidth = enabled) }
                     },
                     testTag = "switch_auto_bandwidth"
+                )
+
+                BatterySaverModeCard(
+                    enabled = batterySaverEnabled,
+                    onToggle = { enabled -> viewModel.setBatterySaverEnabled(enabled) },
+                    bondingSummary = engineStatus.bondingStatusSummary,
+                    cardTestTag = "scheduler_battery_saver_card",
+                    switchTestTag = "scheduler_battery_saver_switch"
                 )
 
                 Row(
@@ -421,6 +433,7 @@ fun RemoteAndVpnTab(
     engineStatus: TorrentEngineStatus
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsState()
     var portText by remember(prefs.torrentRemotePort) { mutableStateOf(prefs.torrentRemotePort.toString()) }
     var pinText by remember(prefs.torrentRemotePin) { mutableStateOf(prefs.torrentRemotePin) }
     var showAddCustomVpnDialog by remember { mutableStateOf(false) }
@@ -432,6 +445,16 @@ fun RemoteAndVpnTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        AeroSectionHeader(stringResource(R.string.battery_saver_section_title))
+
+        BatterySaverModeCard(
+            enabled = batterySaverEnabled,
+            onToggle = { enabled -> viewModel.setBatterySaverEnabled(enabled) },
+            bondingSummary = engineStatus.bondingStatusSummary,
+            cardTestTag = "battery_saver_mode_card",
+            switchTestTag = "battery_saver_mode_switch"
+        )
+
         AeroSectionHeader("Remote Web UI (LAN Control)")
 
         Card(

@@ -964,7 +964,7 @@ class DiscoverRepository {
         return try {
             val reqBuilder = Request.Builder()
                 .url(url)
-                .header("User-Agent", "AeroPlayer/1.4.8 (OpenMediaDiscover)")
+                .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME} (OpenMediaDiscover)")
                 .header("Accept", "application/json")
             if (isBearerToken) {
                 reqBuilder.header("Authorization", "Bearer $apiKey")
@@ -986,7 +986,7 @@ class DiscoverRepository {
         return try {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "AeroPlayer/1.4.8 (OpenMediaDiscover)")
+                .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME} (OpenMediaDiscover)")
                 .header("Accept", "application/json")
                 .get()
                 .build()
@@ -1192,7 +1192,7 @@ class DiscoverRepository {
             val payload = JSONObject().put("query", query).toString()
             val req = Request.Builder()
                 .url("https://graphql.anilist.co")
-                .header("User-Agent", "AeroPlayer/1.4.8 (OpenMediaDiscover)")
+                .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME} (OpenMediaDiscover)")
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .post(okhttp3.RequestBody.create(null, payload.toByteArray(Charsets.UTF_8)))

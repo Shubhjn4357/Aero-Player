@@ -7,9 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to publish (e.g. v1.4.8)"
+        description: "Optional release tag (e.g. v1.5.1). Leave blank to auto-bump from latest tag/gradle."
         required: false
-        default: "v1.4.8"
+        default: ""
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Optional release tag (e.g. v1.5.1). Leave blank to auto-bump from latest tag/gradle."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -21,6 +28,63 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve & Upgrade App Version
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          # Extract fallback versionName from app/build.gradle.kts
+          GRADLE_VER=$(grep -A 4 'resolvedVersionName' app/build.gradle.kts | grep -Eo '"[0-9]+\.[0-9]+\.[0-9]+"' | head -n 1 | tr -d '"' || echo "1.5.0")
+          GRADLE_VER=${GRADLE_VER:-1.5.0}
+          LATEST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+          LATEST_VER="${LATEST_TAG#v}"
+
+          version_to_code() {
+            local v="$1"
+            local maj min pat
+            IFS='.' read -r maj min pat <<< "$v"
+            maj=${maj:-1}
+            min=${min:-0}
+            pat=${pat:-0}
+            echo $(( maj * 10000 + min * 100 + pat ))
+          }
+
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            APP_VER="${GITHUB_REF_NAME#v}"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            CLEAN_INPUT="${INPUT_TAG#v}"
+            if [[ ! "$CLEAN_INPUT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "ERROR: Invalid release_tag '$INPUT_TAG'. Expected semantic version like v1.5.1"
+              exit 1
+            fi
+            APP_VER="$CLEAN_INPUT"
+          else
+            GRADLE_CODE=$(version_to_code "$GRADLE_VER")
+            LATEST_CODE=0
+            if [ -n "$LATEST_VER" ]; then
+              LATEST_CODE=$(version_to_code "$LATEST_VER")
+            fi
+
+            if [ "$LATEST_CODE" -ge "$GRADLE_CODE" ] && [ -n "$LATEST_VER" ]; then
+              IFS='.' read -r MAJ MIN PAT <<< "$LATEST_VER"
+              APP_VER="${MAJ}.${MIN}.$((PAT + 1))"
+            else
+              APP_VER="$GRADLE_VER"
+            fi
+          fi
+
+          APP_CODE=$(version_to_code "$APP_VER")
+          TAG_NAME="v${APP_VER}"
+
+          echo "Resolved release version: versionName=${APP_VER}, versionCode=${APP_CODE}, tag=${TAG_NAME}"
+          echo "version_name=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${APP_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -56,27 +120,43 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'upload' }}
+          APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
+          GRADLE_ARGS="-PreleaseVersionName=${APP_VERSION_NAME} -PreleaseVersionCode=${APP_VERSION_CODE} --no-daemon --stacktrace"
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew :app:assembleRelease --no-daemon --stacktrace
+            ./gradlew :app:assembleRelease ${GRADLE_ARGS}
           else
-            gradle :app:assembleRelease --no-daemon --stacktrace
+            gradle :app:assembleRelease ${GRADLE_ARGS}
           fi
 
-      - name: Prepare Versioned Release APK & SHA-256 Checksum
+      - name: Prepare & Verify Versioned Release APK & SHA-256 Checksum
         id: artifact_meta
+        env:
+          EXPECTED_VER: ${{ steps.version.outputs.version_name }}
+          EXPECTED_CODE: ${{ steps.version.outputs.version_code }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
         run: |
+          set -euo pipefail
           mkdir -p dist-release
           APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           if [ -z "$APK_SRC" ]; then
             echo "ERROR: No release APK found under app/build/outputs/apk/release"
             exit 1
           fi
-          TAG_NAME="${GITHUB_REF_NAME}"
-          if [[ ! "$TAG_NAME" =~ ^v ]]; then
-            TAG_NAME="${{ github.event.inputs.release_tag || 'v1.4.8' }}"
+
+          # Verify compiled APK manifest version matches resolved release version
+          AAPT2_BIN=$(find "${ANDROID_HOME}/build-tools" -name "aapt2" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$AAPT2_BIN" ]; then
+            BADGING=$("$AAPT2_BIN" dump badging "$APK_SRC" | head -n 1)
+            echo "Compiled APK badging: ${BADGING}"
+            if [[ "$BADGING" != *"versionName='${EXPECTED_VER}'"* ]] || [[ "$BADGING" != *"versionCode='${EXPECTED_CODE}'"* ]]; then
+              echo "ERROR: Compiled APK version mismatch! Expected versionName=${EXPECTED_VER}, versionCode=${EXPECTED_CODE}"
+              exit 1
+            fi
           fi
+
           APK_NAME="AeroPlayer-${TAG_NAME}-arm64-v8a-release.apk"
           cp "$APK_SRC" "dist-release/${APK_NAME}"
           sha256sum "dist-release/${APK_NAME}" > "dist-release/${APK_NAME}.sha256"
@@ -102,6 +182,7 @@ jobs:
           name: "Aero Player ${{ steps.artifact_meta.outputs.tag_name }} (arm64-v8a Release)"
           body: |
             ### Aero Player ${{ steps.artifact_meta.outputs.tag_name }} — Production Release
+            - **App Version:** `${{ steps.version.outputs.version_name }}` (Build `${{ steps.version.outputs.version_code }}`)
             - **Architecture:** `arm64-v8a` only (native 64-bit stripped binary)
             - **Optimization:** R8 Full Mode code minification, dead-code elimination, PNG crunching, and resource shrinking enabled
             - **Engines:** Media3 ExoPlayer + FFmpeg Audio + LibVLC Universal Engine + Turbo BitTorrent Engine + Aero Shield VPN

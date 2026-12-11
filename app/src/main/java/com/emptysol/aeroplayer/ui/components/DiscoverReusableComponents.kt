@@ -73,7 +73,7 @@ object DiscoverImageLoader {
                 val req = chain.request().newBuilder()
                     .header(
                         "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 14; AeroPlayer/1.4.8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                        "Mozilla/5.0 (Linux; Android 14; AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
                     )
                     .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
                     .build()
@@ -103,6 +103,7 @@ object DiscoverImageLoader {
 enum class DiscoverAppTab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Default.Home),
     EXPLORE("Explore", Icons.Default.Explore),
+    SCHEDULE("Schedule", Icons.Default.CalendarMonth),
     WATCHLIST("Watchlist", Icons.Default.Favorite),
     SOURCES("Sources", Icons.Default.Dns)
 }
