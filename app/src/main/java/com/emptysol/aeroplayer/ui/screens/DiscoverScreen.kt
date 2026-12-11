@@ -67,6 +67,7 @@ import com.emptysol.aeroplayer.domain.identity.TitleNormalizer
 import com.emptysol.aeroplayer.domain.model.MediaItem
 import com.emptysol.aeroplayer.domain.model.MediaType
 import com.emptysol.aeroplayer.ui.components.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -106,16 +107,22 @@ fun DiscoverScreen(
         )
     }
 
-    val watchlistItems by persistence.watchlistItems.collectAsState()
-    val watchProgressList by persistence.watchProgressList.collectAsState()
-    val userReviews by persistence.userReviews.collectAsState()
-    val customPlugins by persistence.customPlugins.collectAsState()
+    val watchlistItems by persistence.watchlistItems.collectAsStateWithLifecycle()
+    val watchProgressList by persistence.watchProgressList.collectAsStateWithLifecycle()
+    val userReviews by persistence.userReviews.collectAsStateWithLifecycle()
+    val customPlugins by persistence.customPlugins.collectAsStateWithLifecycle()
 
-    val customCollections by personalLibraryRepo.observeCustomCollections().collectAsState(initial = emptyList())
-    val roomLibraryItems by personalLibraryRepo.observeLibrary().collectAsState(initial = emptyList())
-    val searchHistory by personalLibraryRepo.observeSearchHistory().collectAsState(initial = emptyList())
-    val pendingIdentityReviews by personalLibraryRepo.observePendingIdentityReviews().collectAsState(initial = emptyList())
-    val recentSyncRuns by personalLibraryRepo.observeRecentSyncRuns().collectAsState(initial = emptyList())
+    val customCollectionsFlow = remember(personalLibraryRepo) { personalLibraryRepo.observeCustomCollections() }
+    val roomLibraryFlow = remember(personalLibraryRepo) { personalLibraryRepo.observeLibrary() }
+    val searchHistoryFlow = remember(personalLibraryRepo) { personalLibraryRepo.observeSearchHistory() }
+    val pendingReviewsFlow = remember(personalLibraryRepo) { personalLibraryRepo.observePendingIdentityReviews() }
+    val recentSyncRunsFlow = remember(personalLibraryRepo) { personalLibraryRepo.observeRecentSyncRuns() }
+
+    val customCollections by customCollectionsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val roomLibraryItems by roomLibraryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val searchHistory by searchHistoryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val pendingIdentityReviews by pendingReviewsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val recentSyncRuns by recentSyncRunsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var activeTab by remember { mutableStateOf(DiscoverAppTab.HOME) }
     var selectedCategory by remember { mutableStateOf(DiscoverCategory.ALL) }
@@ -178,7 +185,7 @@ fun DiscoverScreen(
     val airingScheduleRepo = remember(airingTrackStore) { AiringScheduleRepository(trackStore = airingTrackStore) }
     val mediaGraphRepo = remember { MediaGraphRepository() }
 
-    val trackedAiringSubs by airingTrackStore.trackedSubscriptions.collectAsState()
+    val trackedAiringSubs by airingTrackStore.trackedSubscriptions.collectAsStateWithLifecycle()
     val trackedAiringKeys = remember(trackedAiringSubs) { trackedAiringSubs.map { it.canonicalKey }.toSet() }
     var airingSlots by remember { mutableStateOf(airingTrackStore.loadCachedSchedule()) }
     var isLoadingSchedule by remember { mutableStateOf(false) }

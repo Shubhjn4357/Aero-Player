@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.emptysol.aeroplayer.data.database.HistoryEntity
 import com.emptysol.aeroplayer.data.database.MediaEntity
 import com.emptysol.aeroplayer.data.database.displayArtist
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emptysol.aeroplayer.ui.components.FolderListComponent
 import com.emptysol.aeroplayer.ui.viewmodel.*
 import kotlinx.coroutines.launch
@@ -96,14 +97,14 @@ fun MainScreen(
     onOpenDownloadManager: () -> Unit = {},
     onOpenDiscover: () -> Unit = {}
 ) {
-    val selectedTab by viewModel.selectedTab.collectAsState()
-    val playSubTab by viewModel.playSubTab.collectAsState()
-    val mediaList by viewModel.filteredMediaList.collectAsState()
-    val historyList by viewModel.historyState.collectAsState()
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val playSubTab by viewModel.playSubTab.collectAsStateWithLifecycle()
+    val mediaList by viewModel.filteredMediaList.collectAsStateWithLifecycle()
+    val historyList by viewModel.historyState.collectAsStateWithLifecycle()
     val historyProgressMap = remember(historyList) {
         historyList.associate { it.uriString to (it.progressMs.toFloat() / it.duration.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f) }
     }
-    val prefs by viewModel.preferencesState.collectAsState()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
     val favoriteFolders = remember(prefs.favoriteFoldersJson) {
         try {
             val array = org.json.JSONArray(prefs.favoriteFoldersJson)
@@ -116,13 +117,13 @@ fun MainScreen(
             listOf("Movies", "Music", "WhatsApp")
         }
     }
-    val searchQuery by viewModel.searchQuery.collectAsState()
-    val isScanning by viewModel.isScanning.collectAsState()
-    val isRefreshing by viewModel.isRefreshing.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     
-    val selectionState by viewModel.selectionState.collectAsState()
-    val browseScreenState by viewModel.browseScreenState.collectAsState()
-    val activeItem by viewModel.currentPlayingItem.collectAsState()
+    val selectionState by viewModel.selectionState.collectAsStateWithLifecycle()
+    val browseScreenState by viewModel.browseScreenState.collectAsStateWithLifecycle()
+    val activeItem by viewModel.currentPlayingItem.collectAsStateWithLifecycle()
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current

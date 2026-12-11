@@ -53,6 +53,7 @@ import com.emptysol.aeroplayer.ui.components.AeroStatusBadge
 import com.emptysol.aeroplayer.ui.components.AeroTonalCard
 import com.emptysol.aeroplayer.ui.components.AppScreenScaffold
 import com.emptysol.aeroplayer.ui.theme.AeroTheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emptysol.aeroplayer.ui.viewmodel.MainViewModel
 import java.io.File
 import java.util.Locale
@@ -77,12 +78,12 @@ fun TorrentManagerScreen(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val prefs by viewModel.preferencesState.collectAsState()
-    val torrents by viewModel.torrentsFlow.collectAsState()
-    val rssFeeds by viewModel.rssFeedsFlow.collectAsState()
-    val engineStatus by viewModel.torrentEngineStatus.collectAsState()
-    val inbuiltVpnState by viewModel.inbuiltVpnState.collectAsState()
-    val rssPreviewMap by viewModel.rssPreviewItemsFlow.collectAsState()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val torrents by viewModel.torrentsFlow.collectAsStateWithLifecycle()
+    val rssFeeds by viewModel.rssFeedsFlow.collectAsStateWithLifecycle()
+    val engineStatus by viewModel.torrentEngineStatus.collectAsStateWithLifecycle()
+    val inbuiltVpnState by viewModel.inbuiltVpnState.collectAsStateWithLifecycle()
+    val rssPreviewMap by viewModel.rssPreviewItemsFlow.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable(initialTabKey) {
         mutableStateOf(

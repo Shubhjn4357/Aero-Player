@@ -483,23 +483,7 @@ fun MainViewModel.toggleFavoriteMedia(mediaUri: String) {
 }
 
 fun MainViewModel.isMediaFavorite(mediaUri: String): Boolean {
-    val current = preferencesState.value
-    val jsonObj = try {
-        org.json.JSONObject(current.playlistsJson)
-    } catch (e: Exception) {
-        return false
-    }
-    val array = if (jsonObj.has("Favorites")) {
-        jsonObj.getJSONArray("Favorites")
-    } else {
-        return false
-    }
-    for (i in 0 until array.length()) {
-        if (array.getString(i) == mediaUri) {
-            return true
-        }
-    }
-    return false
+    return getCachedFavoriteUris(preferencesState.value.playlistsJson).contains(mediaUri)
 }
 
 fun MainViewModel.updateMeteredNetworkAction(action: String) {

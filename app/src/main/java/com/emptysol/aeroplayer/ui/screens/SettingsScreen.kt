@@ -42,6 +42,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -806,6 +808,54 @@ private fun MainSettingsContent(
             onClick = onOpenHwAccelDialog
         )
 
+        val zeroCopySurfaceEnabled by viewModel.zeroCopySurfaceEnabled.collectAsStateWithLifecycle()
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .testTag("settings_zero_copy_surface_card"),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 1.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.setZeroCopySurfaceEnabled(!zeroCopySurfaceEnabled) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.HdrOn,
+                    contentDescription = "Zero-Copy HDR Surface",
+                    tint = if (zeroCopySurfaceEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Zero-Copy HDR Surface Mode",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (zeroCopySurfaceEnabled) {
+                            "SurfaceView active for lower GPU power & 4K HDR10 (auto-switches to TextureView on zoom/grading)"
+                        } else {
+                            "Off (TextureView default for smoothest overlays, zoom, rotation & PiP)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = zeroCopySurfaceEnabled,
+                    onCheckedChange = { viewModel.setZeroCopySurfaceEnabled(it) },
+                    modifier = Modifier.testTag("settings_zero_copy_surface_switch")
+                )
+            }
+        }
+
         SettingsClickableItem(
             title = "Video screen orientation",
             subtitle = prefs.defaultOrientation,
@@ -831,8 +881,8 @@ private fun MainSettingsContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsState()
-        val torrentStatus by viewModel.torrentEngineStatus.collectAsState()
+        val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsStateWithLifecycle()
+        val torrentStatus by viewModel.torrentEngineStatus.collectAsStateWithLifecycle()
         com.emptysol.aeroplayer.ui.components.BatterySaverModeCard(
             enabled = batterySaverEnabled,
             onToggle = { enabled -> viewModel.setBatterySaverEnabled(enabled) },
@@ -2235,6 +2285,7 @@ private fun SettingsSearchResults(
             SearchItem("Auto rescan", "Automatically scan device for new or deleted media", null),
             SearchItem("Background/PiP mode", "Choose what Aero Player does when switching apps", null),
             SearchItem("Hardware Acceleration", "Configure decoding and performance acceleration", null),
+            SearchItem("Zero-Copy HDR Surface Mode", "Use SurfaceView for lower GPU power and 4K HDR10 playback", null),
             SearchItem("Video screen orientation", "Landscape, Portrait, Sensor auto", null),
             SearchItem("Action for streams when connection is metered", "Warn, block or allow streaming", null),
             SearchItem("Battery Saver Mode", "Reduce network monitoring updates and background bonding polling to conserve battery", null),

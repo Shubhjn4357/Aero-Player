@@ -60,7 +60,7 @@ import com.emptysol.aeroplayer.data.database.catalogue.MediaHubDao
         CatalogueSourceSyncRunEntity::class,
         CatalogueSearchHistoryEntity::class
     ],
-    version = 28,
+    version = 29,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -99,7 +99,8 @@ abstract class AppDatabase : RoomDatabase() {
                     .setTransactionExecutor(LayerDispatchers.roomTransactionExecutor)
                     .addMigrations(
                         CatalogueDatabaseMigrations.MIGRATION_26_27,
-                        CatalogueDatabaseMigrations.MIGRATION_27_28
+                        CatalogueDatabaseMigrations.MIGRATION_27_28,
+                        CatalogueDatabaseMigrations.MIGRATION_28_29
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
@@ -123,7 +124,8 @@ abstract class AppDatabase : RoomDatabase() {
                     .setTransactionExecutor(LayerDispatchers.roomTransactionExecutor)
                     .addMigrations(
                         CatalogueDatabaseMigrations.MIGRATION_26_27,
-                        CatalogueDatabaseMigrations.MIGRATION_27_28
+                        CatalogueDatabaseMigrations.MIGRATION_27_28,
+                        CatalogueDatabaseMigrations.MIGRATION_28_29
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)

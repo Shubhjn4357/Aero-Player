@@ -491,4 +491,12 @@ object CatalogueDatabaseMigrations {
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_catalogue_search_history_searchedAtMs` ON `catalogue_search_history` (`searchedAtMs`)")
         }
     }
+
+    val MIGRATION_28_29 = object : Migration(28, 29) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_items_isVideo_dateAdded` ON `media_items` (`isVideo`, `dateAdded`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_items_path` ON `media_items` (`path`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_history_lastPlayedTime` ON `playback_history` (`lastPlayedTime`)")
+        }
+    }
 }

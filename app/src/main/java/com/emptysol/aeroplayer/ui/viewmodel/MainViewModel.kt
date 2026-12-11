@@ -193,19 +193,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .setUsage(C.USAGE_MEDIA)
                 .build()
-            val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                .setBufferDurationsMs(
-                    15000, // minBufferMs (15s robust buffer prevents stall on pause/unpause)
-                    50000, // maxBufferMs (50s)
-                    1000,  // bufferForPlaybackMs (1s responsive startup)
-                    2000   // bufferForPlaybackAfterRebufferMs (2s)
-                )
-                .setBackBuffer(5000, true)
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .build()
+            val appContext: android.content.Context = getApplication()
+            val bufferProfile = com.emptysol.aeroplayer.player.AdaptiveBufferPolicy.resolveProfileForContext(appContext)
+            val loadControl = com.emptysol.aeroplayer.player.AdaptiveBufferPolicy.buildExoLoadControl(bufferProfile)
             val effectivePreferSoftware = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy
                 .shouldPreferSoftwareVideoDecoder(preferencesState.value.hwAcceleration, preferSoftwareVideoDecoder)
-            val appContext: android.content.Context = getApplication()
             val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(appContext) {
                 override fun buildAudioRenderers(
                     context: android.content.Context,
@@ -268,17 +260,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Throwable) {
                 android.util.Log.w("MainViewModel", "FFmpegLibrary check: ${e.message}")
             }
-            val httpDataSourceFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(12_000)
-                .setReadTimeoutMs(20_000)
-                .setUserAgent(
-                    "Mozilla/5.0 (Linux; Android 14; AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-                )
-            val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(
-                appContext,
-                httpDataSourceFactory
-            )
+            val dataSourceFactory = com.emptysol.aeroplayer.player.ExoStreamCacheHolder
+                .buildDataSourceFactory(appContext)
             val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
             val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
@@ -425,14 +408,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val selectedCastDevice = MutableStateFlow("")
     val isCasting = MutableStateFlow(false)
 
+    @Volatile
+    private var cachedPlaylistsRaw: String? = null
+    @Volatile
+    private var cachedFavoriteSet: Set<String> = emptySet()
+
+    fun getCachedFavoriteUris(playlistsJson: String): Set<String> {
+        if (playlistsJson == cachedPlaylistsRaw) return cachedFavoriteSet
+        val parsed = try {
+            if (playlistsJson.isBlank()) {
+                emptySet()
+            } else {
+                val jsonObj = JSONObject(playlistsJson)
+                if (!jsonObj.has("Favorites")) {
+                    emptySet()
+                } else {
+                    val arr = jsonObj.getJSONArray("Favorites")
+                    buildSet(arr.length()) {
+                        for (i in 0 until arr.length()) {
+                            add(arr.getString(i))
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptySet()
+        }
+        cachedPlaylistsRaw = playlistsJson
+        cachedFavoriteSet = parsed
+        return parsed
+    }
+
+    @Volatile
+    private var cachedPerVideoRaw: String? = null
+    @Volatile
+    private var cachedPerVideoRoot: JSONObject = JSONObject()
+
+    fun getCachedPerVideoSettingsObject(uriString: String, rawJson: String = preferencesState.value.perVideoSettingsJson): JSONObject? {
+        if (rawJson != cachedPerVideoRaw) {
+            cachedPerVideoRoot = try {
+                if (rawJson.isBlank()) JSONObject() else JSONObject(rawJson)
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            cachedPerVideoRaw = rawJson
+        }
+        return cachedPerVideoRoot.optJSONObject(uriString)
+    }
+
     init {
+        com.emptysol.aeroplayer.player.ZeroCopySurfacePolicy.init(application)
         viewModelScope.launch(Dispatchers.IO) {
             val cached = MediaCacheManager.loadCachedMedia(getApplication())
             if (cached.isNotEmpty() && _mediaList.value.isEmpty()) {
                 _mediaList.value = cached
             }
         }
-        torrentEngineManager.startMonitoring()
+        // Defer background torrent/network monitoring until after the first UI frame renders for fast cold start
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
+            kotlinx.coroutines.delay(1200L)
+            torrentEngineManager.startMonitoring()
+        }
         PlayerControlBridge.viewModelRef = WeakReference(this)
         PlayerControlBridge.isPlayingListener = { playing ->
             _isPlaying.value = playing
@@ -1709,6 +1745,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
             torrentEngineManager.setBatterySaverEnabled(enabled)
         }
+    }
+
+    val zeroCopySurfaceEnabled: StateFlow<Boolean> =
+        com.emptysol.aeroplayer.player.ZeroCopySurfacePolicy.isEnabledFlow
+
+    fun setZeroCopySurfaceEnabled(enabled: Boolean) {
+        com.emptysol.aeroplayer.player.ZeroCopySurfacePolicy.setEnabled(getApplication(), enabled)
     }
 
     fun refreshVpnAndNetworkStatus() {

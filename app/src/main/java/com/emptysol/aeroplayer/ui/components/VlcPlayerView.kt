@@ -16,20 +16,21 @@ import org.videolan.libvlc.util.VLCVideoLayout
 
 /**
  * Jetpack Compose host for LibVLC video rendering.
- * Uses VLCVideoLayout backed by TextureView (via attachLayout) so Compose graphicsLayer
- * transforms, overlays, PiP cards, and rotation composite cleanly without SurfaceView
- * black-screen hole-punching glitches.
+ * Defaults to TextureView (useTextureView = true) for reliable Compose layering, scaling,
+ * rotation, and PiP, with optional Zero-Copy SurfaceView support when enabled for HDR10/power savings.
  */
 @Composable
 fun VlcPlayerView(
     vlcPlayer: VlcPlayerWrapper,
     modifier: Modifier = Modifier,
     aspectRatio: String? = null,
-    scale: Float = 0f
+    scale: Float = 0f,
+    useTextureView: Boolean = true
 ) {
     var boundLayout by remember { mutableStateOf<VLCVideoLayout?>(null) }
     val latestAspectRatio by rememberUpdatedState(aspectRatio)
     val latestScale by rememberUpdatedState(scale)
+    val latestUseTextureView by rememberUpdatedState(useTextureView)
 
     LaunchedEffect(vlcPlayer, aspectRatio, scale) {
         vlcPlayer.setAspectRatio(aspectRatio)
@@ -45,7 +46,7 @@ fun VlcPlayerView(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 boundLayout = this
-                vlcPlayer.attachLayout(this)
+                vlcPlayer.attachLayout(this, useTextureView = latestUseTextureView)
                 vlcPlayer.setAspectRatio(latestAspectRatio)
                 vlcPlayer.setScale(latestScale)
                 addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
@@ -63,8 +64,8 @@ fun VlcPlayerView(
             if (boundLayout !== layout) {
                 boundLayout = layout
             }
-            if (!vlcPlayer.isLayoutAttached(layout)) {
-                vlcPlayer.attachLayout(layout)
+            if (!vlcPlayer.isLayoutAttached(layout, useTextureView = latestUseTextureView)) {
+                vlcPlayer.attachLayout(layout, useTextureView = latestUseTextureView)
                 vlcPlayer.setAspectRatio(latestAspectRatio)
                 vlcPlayer.setScale(latestScale)
             }

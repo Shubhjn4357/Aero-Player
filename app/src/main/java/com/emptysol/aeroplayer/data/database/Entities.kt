@@ -1,9 +1,18 @@
 package com.emptysol.aeroplayer.data.database
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "media_items")
+@Immutable
+@Entity(
+    tableName = "media_items",
+    indices = [
+        Index(value = ["isVideo", "dateAdded"]),
+        Index(value = ["path"])
+    ]
+)
 data class MediaEntity(
     @PrimaryKey val uriString: String,
     val title: String,
@@ -31,7 +40,13 @@ val MediaEntity.displayArtist: String
         artist
     }
 
-@Entity(tableName = "playback_history")
+@Immutable
+@Entity(
+    tableName = "playback_history",
+    indices = [
+        Index(value = ["lastPlayedTime"])
+    ]
+)
 data class HistoryEntity(
     @PrimaryKey val uriString: String,
     val title: String,

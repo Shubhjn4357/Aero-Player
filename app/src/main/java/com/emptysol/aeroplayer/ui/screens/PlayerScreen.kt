@@ -72,6 +72,7 @@ import com.emptysol.aeroplayer.data.database.MediaEntity
 import com.emptysol.aeroplayer.data.database.displayArtist
 import com.emptysol.aeroplayer.player.VlcPlayerWrapper
 import com.emptysol.aeroplayer.player.subtitle.UnifiedSubtitleEngine
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emptysol.aeroplayer.ui.components.UnifiedSubtitleOverlay
 import com.emptysol.aeroplayer.ui.components.VlcPlayerView
 import com.emptysol.aeroplayer.ui.viewmodel.*
@@ -89,10 +90,11 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val prefs by viewModel.preferencesState.collectAsState()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val zeroCopySurfacePref by viewModel.zeroCopySurfaceEnabled.collectAsStateWithLifecycle()
 
-    val currentPlayingItemFromVm by viewModel.currentPlayingItem.collectAsState()
-    val playbackTrigger by viewModel.playbackTrigger.collectAsState()
+    val currentPlayingItemFromVm by viewModel.currentPlayingItem.collectAsStateWithLifecycle()
+    val playbackTrigger by viewModel.playbackTrigger.collectAsStateWithLifecycle()
     var activeMediaItem by remember(mediaItem) { mutableStateOf(mediaItem) }
     
     LaunchedEffect(currentPlayingItemFromVm) {
@@ -103,10 +105,10 @@ fun PlayerScreen(
         }
     }
     var isPipActive by remember { mutableStateOf(false) }
-    val isInPipMode by viewModel.isInPipMode.collectAsState()
+    val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
 
-    val hwVolPercent by viewModel.volumeOverlayPercent.collectAsState()
-    val hwVolTime by viewModel.volumeOverlayTime.collectAsState()
+    val hwVolPercent by viewModel.volumeOverlayPercent.collectAsStateWithLifecycle()
+    val hwVolTime by viewModel.volumeOverlayTime.collectAsStateWithLifecycle()
     var showHwVolumeHud by remember { mutableStateOf(false) }
 
     LaunchedEffect(hwVolPercent, hwVolTime) {
@@ -118,19 +120,14 @@ fun PlayerScreen(
     }
 
     // Playback Engines: ExoPlayer & LibVLC Universal Engine (Managed at ViewModel scope to prevent reinitiation)
-    val exoPlayerGen by viewModel.exoPlayerGeneration.collectAsState()
+    val exoPlayerGen by viewModel.exoPlayerGeneration.collectAsStateWithLifecycle()
     val exoPlayer = remember(exoPlayerGen) { viewModel.exoPlayer }
     val vlcPlayer = viewModel.vlcPlayer
 
     val perVideoEngine = remember(prefs.perVideoSettingsJson, activeMediaItem.uriString) {
-        try {
-            if (prefs.perVideoSettingsJson.isNotBlank()) {
-                val json = org.json.JSONObject(prefs.perVideoSettingsJson)
-                if (json.has(activeMediaItem.uriString)) {
-                    json.getJSONObject(activeMediaItem.uriString).optString("playerEngine", "")
-                } else ""
-            } else ""
-        } catch (e: Exception) { "" }
+        viewModel.getCachedPerVideoSettingsObject(activeMediaItem.uriString, prefs.perVideoSettingsJson)
+            ?.optString("playerEngine", "")
+            .orEmpty()
     }
 
     var activeEngine by remember(prefs.defaultPlayerEngine, perVideoEngine) {
@@ -153,7 +150,7 @@ fun PlayerScreen(
             targetPath.contains("10bit") || targetPath.contains("hi10p") || targetPath.contains("truehd") ||
             targetMime.contains("avi") || targetMime.contains("rmvb") || targetMime.contains("wmv") ||
             targetMime.contains("divx") || targetMime.contains("mpeg2")
-    val preferSwDecoder by viewModel.preferSoftwareVideoDecoder.collectAsState()
+    val preferSwDecoder by viewModel.preferSoftwareVideoDecoder.collectAsStateWithLifecycle()
     val effectiveEngine = when (activeEngine) {
         "VLC" -> "VLC"
         "ExoPlayer" -> "ExoPlayer"
@@ -178,8 +175,8 @@ fun PlayerScreen(
     var playbackErrorMsg by remember { mutableStateOf<String?>(null) }
     var isBuffering by remember { mutableStateOf(false) }
     var isFileRunning by remember { mutableStateOf(false) }
-    val currentEqualizerPreset by viewModel.currentEqualizerPreset.collectAsState()
-    val subEngineState by viewModel.subtitleEngine.state.collectAsState()
+    val currentEqualizerPreset by viewModel.currentEqualizerPreset.collectAsStateWithLifecycle()
+    val subEngineState by viewModel.subtitleEngine.state.collectAsStateWithLifecycle()
     var resizeMode by remember { mutableStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var currentBrightness by remember { mutableStateOf(-1f) }
     var showOnlineSubtitleDownloader by remember { mutableStateOf(false) }
@@ -535,9 +532,8 @@ fun PlayerScreen(
         }
 
         try {
-            val json = if (prefs.perVideoSettingsJson.isBlank()) org.json.JSONObject() else org.json.JSONObject(prefs.perVideoSettingsJson)
-            if (json.has(activeMediaItem.uriString)) {
-                val videoObj = json.getJSONObject(activeMediaItem.uriString)
+            val videoObj = viewModel.getCachedPerVideoSettingsObject(activeMediaItem.uriString, prefs.perVideoSettingsJson)
+            if (videoObj != null) {
                 speedToApply = videoObj.optDouble("speed", speedToApply.toDouble()).toFloat()
                 resizeToApply = videoObj.optInt("resizeMode", resizeToApply)
                 eqPresetToApply = videoObj.optString("eqPreset", eqPresetToApply)
@@ -642,11 +638,15 @@ fun PlayerScreen(
             if (prefs.defaultSubtitleLanguage.isNotBlank() && prefs.defaultSubtitleLanguage != "Default") {
                 trackBuilder.setPreferredTextLanguage(prefs.defaultSubtitleLanguage.lowercase())
             }
+            val adaptiveProfile = com.emptysol.aeroplayer.player.AdaptiveBufferPolicy.resolveProfileForContext(context)
             when (prefs.preferredVideoResolution) {
                 "4K (2160p)", "4K" -> trackBuilder.setMaxVideoSize(3840, 2160)
                 "1080p" -> trackBuilder.setMaxVideoSize(1920, 1080)
                 "720p" -> trackBuilder.setMaxVideoSize(1280, 720)
                 "480p" -> trackBuilder.setMaxVideoSize(854, 480)
+                else -> if (adaptiveProfile.capResolutionTo720p) {
+                    trackBuilder.setMaxVideoSize(1280, 720)
+                }
             }
             exoPlayer.trackSelectionParameters = trackBuilder.build()
             exoPlayer.setSeekParameters(if (prefs.alwaysFastSeek) androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC else androidx.media3.exoplayer.SeekParameters.EXACT)
@@ -2208,9 +2208,27 @@ fun PlayerScreen(
         }
     }
 
-    // Playback loop tracking position with post-seek buffer filter suppressing stale engine timestamps for 1200ms
+    // Snap position instantaneously whenever the user opens the HUD controls
+    LaunchedEffect(isControlsVisible, effectiveEngine) {
+        if (isControlsVisible && !isScrubbing) {
+            val snapPos = if (effectiveEngine == "VLC") vlcPlayer.currentPositionMs else exoPlayer.currentPosition
+            val snapDur = if (effectiveEngine == "VLC") vlcPlayer.durationMs.coerceAtLeast(0L) else exoPlayer.duration.coerceAtLeast(0L)
+            if (snapPos >= 0L) currentPosition = snapPos
+            if (snapDur > 0L) duration = snapDur
+        }
+    }
+
+    // Reset next-episode prewarmer whenever active track changes
+    LaunchedEffect(activeMediaItem.uriString) {
+        com.emptysol.aeroplayer.player.NextMediaPrewarmer.reset()
+    }
+
+    // Adaptive HUD-aware playback polling: high-precision when HUD/subtitles/A-B loop are active,
+    // low-overhead 1s cadence when watching fullscreen with hidden controls (cuts recomposition CPU significantly)
     LaunchedEffect(abRepeatEnabled, pointA, pointB, effectiveEngine) {
         while (true) {
+            val hasParsedSubs = viewModel.subtitleEngine.hasParsedCues()
+            val needsFrequentUiUpdates = isControlsVisible || isScrubbing || abRepeatEnabled || hasParsedSubs
             if (!isScrubbing && gestureSessionType != "seek") {
                 val rawPos = if (effectiveEngine == "VLC") vlcPlayer.currentPositionMs else exoPlayer.currentPosition
                 val rawDur = if (effectiveEngine == "VLC") vlcPlayer.durationMs.coerceAtLeast(0L) else exoPlayer.duration.coerceAtLeast(0L)
@@ -2218,38 +2236,54 @@ fun PlayerScreen(
                 val now = System.currentTimeMillis()
                 val isPostSeekBufferWindow = (now - lastSeekTimeMs) < 1200L && lastSeekTargetPosition >= 0L
 
-                if (isPostSeekBufferWindow) {
-                    // Suppress stale pre-seek timestamps reported by LibVLC / ExoPlayer after seeking
+                val resolvedPos = if (isPostSeekBufferWindow) {
                     val diff = kotlin.math.abs(rawPos - lastSeekTargetPosition)
                     if (diff < 1800L) {
-                        currentPosition = rawPos
                         lastSeekTargetPosition = -1L
                         if (rawPos > 0L) lastKnownValidPositionMs = rawPos
+                        rawPos
                     } else {
-                        currentPosition = lastSeekTargetPosition
+                        lastSeekTargetPosition
                     }
                 } else {
-                    if (rawPos >= 0) {
-                        currentPosition = rawPos
+                    if (rawPos >= 0L) {
                         if (rawPos > 0L) lastKnownValidPositionMs = rawPos
                         if (isPlaying || rawPos > 0L) {
                             if (!isFileRunning) isFileRunning = true
                         }
                     }
+                    rawPos
                 }
 
-                if (rawDur > 0) duration = rawDur
-            }
-            val currentPos = currentPosition
-            if (viewModel.subtitleEngine.hasParsedCues()) {
-                viewModel.subtitleEngine.updatePosition(currentPos)
-            }
-            if (abRepeatEnabled && pointA != null && pointB != null) {
-                if (currentPos >= pointB!!) {
+                if (resolvedPos >= 0L && (needsFrequentUiUpdates || kotlin.math.abs(resolvedPos - currentPosition) >= 950L)) {
+                    currentPosition = resolvedPos
+                }
+                if (rawDur > 0L && duration != rawDur) {
+                    duration = rawDur
+                }
+
+                if (hasParsedSubs && resolvedPos >= 0L) {
+                    viewModel.subtitleEngine.updatePosition(resolvedPos)
+                }
+                if (abRepeatEnabled && pointA != null && pointB != null && resolvedPos >= pointB!!) {
                     performSeek(pointA!!)
                 }
+                // Pre-warm next episode in queue during the final 20 seconds for seamless transition
+                if (rawDur > 30_000L && resolvedPos >= rawDur - 20_000L) {
+                    val queue = viewModel.playQueue.value
+                    val nextIdx = viewModel.currentQueueIndex.value + 1
+                    if (nextIdx in queue.indices) {
+                        val nextItem = queue[nextIdx]
+                        com.emptysol.aeroplayer.player.NextMediaPrewarmer.prewarmNext(nextItem.uriString, nextItem.path)
+                    }
+                }
             }
-            val pollInterval = if (!isControlsVisible) 450L else if (isPlaying) 180L else 400L
+            val pollInterval = when {
+                hasParsedSubs || abRepeatEnabled -> 180L
+                isControlsVisible && isPlaying -> 240L
+                isControlsVisible -> 500L
+                else -> 1000L
+            }
             delay(pollInterval)
         }
     }
@@ -2937,6 +2971,13 @@ fun PlayerScreen(
                     }
             ) {
                 if (activeMediaItem.isVideo && !playAsAudioOnly) {
+                    val useZeroCopySurface = com.emptysol.aeroplayer.player.ZeroCopySurfacePolicy.shouldUseZeroCopySurface(
+                        preferenceEnabled = zeroCopySurfacePref,
+                        videoScale = videoScale,
+                        rotateAngle = rotateAngle,
+                        hasActiveColorGrading = cinemaProHudState.hasActiveVideoGrade,
+                        isPipOrPopup = isPipActive || isInPipMode
+                    )
                     if (effectiveEngine == "VLC") {
                         val vlcAspectRatio = when (resizeMode) {
                             AspectRatioFrameLayout.RESIZE_MODE_FIT -> null
@@ -2958,7 +2999,8 @@ fun PlayerScreen(
                             vlcPlayer = vlcPlayer,
                             modifier = Modifier.fillMaxSize(),
                             aspectRatio = vlcAspectRatio,
-                            scale = vlcScale
+                            scale = vlcScale,
+                            useTextureView = !useZeroCopySurface
                         )
                     } else {
                         val exoResizeMode = when (resizeMode) {
@@ -2971,11 +3013,16 @@ fun PlayerScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
-                            key(exoPlayerGen) {
+                            key(exoPlayerGen, useZeroCopySurface) {
                             AndroidView(
                                 factory = { ctx ->
+                                    val layoutRes = if (useZeroCopySurface) {
+                                        com.emptysol.aeroplayer.R.layout.view_exo_player_surface
+                                    } else {
+                                        com.emptysol.aeroplayer.R.layout.view_exo_player
+                                    }
                                     val view = android.view.LayoutInflater.from(ctx).inflate(
-                                        com.emptysol.aeroplayer.R.layout.view_exo_player,
+                                        layoutRes,
                                         null,
                                         false
                                     ) as PlayerView

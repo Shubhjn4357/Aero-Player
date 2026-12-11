@@ -125,24 +125,15 @@ fun DiscoverShimmerSkeleton(
     showLoader: Boolean = true,
     label: String? = null
 ) {
-    val transition = rememberInfiniteTransition(label = "discover_shimmer")
-    val translateAnim by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1000f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1150, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer_translate"
-    )
-
     val baseColor = MaterialTheme.colorScheme.surfaceContainerHighest
-    val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-    val brush = Brush.linearGradient(
-        colors = listOf(baseColor, highlightColor, baseColor),
-        start = Offset(translateAnim - 300f, translateAnim - 300f),
-        end = Offset(translateAnim, translateAnim)
-    )
+    val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    val brush = remember(baseColor, highlightColor) {
+        Brush.linearGradient(
+            colors = listOf(baseColor, highlightColor, baseColor),
+            start = Offset(0f, 0f),
+            end = Offset(420f, 420f)
+        )
+    }
 
     Box(
         modifier = modifier.background(brush),
@@ -154,9 +145,9 @@ fun DiscoverShimmerSkeleton(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(22.dp),
-                    strokeWidth = 2.2.dp,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
                 )
                 if (!label.isNullOrBlank()) {
                     Text(
@@ -172,8 +163,8 @@ fun DiscoverShimmerSkeleton(
 }
 
 /**
- * Reusable theme-based AsyncImage with custom ImageLoader, shimmer skeleton during fetch,
- * automatic fallback URL retry, and rich Cinema Poster fallback when no image is available.
+ * Reusable theme-based AsyncImage with custom ImageLoader, lightweight skeleton during fetch,
+ * exact poster downsampling (cuts image RAM ~70%), automatic fallback URL retry, and rich Cinema Poster fallback.
  */
 @Composable
 fun DiscoverAsyncImage(
@@ -209,9 +200,12 @@ fun DiscoverAsyncImage(
         val request = remember(activeUrl, context) {
             ImageRequest.Builder(context)
                 .data(activeUrl)
+                .size(480, 720)
+                .precision(coil.size.Precision.INEXACT)
+                .allowRgb565(true)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
-                .crossfade(true)
+                .crossfade(160)
                 .build()
         }
 

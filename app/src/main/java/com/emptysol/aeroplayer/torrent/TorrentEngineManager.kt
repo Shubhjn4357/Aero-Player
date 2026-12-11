@@ -196,9 +196,18 @@ class TorrentEngineManager(
     private var bondingMonitorJob: Job? = null
     private var preferencesObserverJob: Job? = null
 
+    @Volatile
+    private var natStarted = false
+
+    private fun ensureNatStarted() {
+        if (!natStarted) {
+            natStarted = true
+            natAndListenerManager.start()
+        }
+    }
+
     fun startMonitoring() {
         scope.launch(LayerDispatchers.torrentControlDispatcher) {
-            natAndListenerManager.start()
             refreshVpnStatusOnly()
             registerVpnNetworkCallback()
             resumePersistedActiveTorrents()
@@ -706,6 +715,7 @@ class TorrentEngineManager(
     }
 
     private suspend fun startWorker(task: TorrentTaskEntity, metainfo: TorrentMetainfo?) {
+        ensureNatStarted()
         val prefs = preferenceRepository.getPreferencesDirect()
         val vpn = VpnAndCyberGhostHelper.inspectStatus(context)
         if (prefs.torrentRequireVpn && !vpn.isVpnActive) {

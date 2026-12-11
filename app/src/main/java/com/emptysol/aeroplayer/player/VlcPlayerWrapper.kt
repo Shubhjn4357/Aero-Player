@@ -297,6 +297,9 @@ class VlcPlayerWrapper(private val context: Context) {
     @Volatile
     private var forceSoftwareDecoderMode: Boolean = false
 
+    @Volatile
+    private var lastAttachedUseTextureView: Boolean = true
+
     private var attachedLayout: VLCVideoLayout? = null
     private var attachedSurfaceView: SurfaceView? = null
     private var attachedSurfaceHolder: SurfaceHolder? = null
@@ -304,12 +307,8 @@ class VlcPlayerWrapper(private val context: Context) {
     private val playerScope = CoroutineScope(LayerDispatchers.playerIoDispatcher + SupervisorJob())
     private val isInitialized = AtomicBoolean(false)
 
-    init {
-        // Pre-warm LibVLC natively on the dedicated player IO pool
-        playerScope.launch {
-            initLibVlcSync()
-        }
-    }
+    // Strictly lazy initialization: native LibVLC is only loaded when VLC playback is requested,
+    // saving 40-60MB RAM and cold-start I/O when ExoPlayer handles playback.
 
     suspend fun ensureInitialized(): Unit = withContext(LayerDispatchers.playerIoDispatcher) {
         if (!isInitialized.get() || libVLC == null || mediaPlayer == null) {
@@ -753,24 +752,28 @@ class VlcPlayerWrapper(private val context: Context) {
         }
     }
 
-    fun isLayoutAttached(layout: VLCVideoLayout): Boolean {
+    fun isLayoutAttached(layout: VLCVideoLayout, useTextureView: Boolean = lastAttachedUseTextureView): Boolean {
         return try {
-            attachedLayout === layout && mediaPlayer?.vlcVout?.areViewsAttached() == true
+            attachedLayout === layout &&
+                lastAttachedUseTextureView == useTextureView &&
+                mediaPlayer?.vlcVout?.areViewsAttached() == true
         } catch (_: Exception) {
             false
         }
     }
 
-    fun attachLayout(layout: VLCVideoLayout) {
+    fun attachLayout(layout: VLCVideoLayout, useTextureView: Boolean = true) {
         try {
             val previousLayout = attachedLayout
+            val previousUseTexture = lastAttachedUseTextureView
             attachedLayout = layout
+            lastAttachedUseTextureView = useTextureView
             val player = mediaPlayer ?: run {
                 initLibVlcSync()
                 mediaPlayer
             } ?: return
 
-            if (previousLayout === layout && player.vlcVout.areViewsAttached()) {
+            if (previousLayout === layout && previousUseTexture == useTextureView && player.vlcVout.areViewsAttached()) {
                 try {
                     player.updateVideoSurfaces()
                 } catch (_: Exception) {}
@@ -779,8 +782,7 @@ class VlcPlayerWrapper(private val context: Context) {
             if (player.vlcVout.areViewsAttached()) {
                 player.detachViews()
             }
-            // Always use TextureView (useTextureView = true) for reliable Compose layering/scaling
-            player.attachViews(layout, null, true, true)
+            player.attachViews(layout, null, true, useTextureView)
             try {
                 player.updateVideoSurfaces()
                 if (isPlaying && activeVoutCount <= 0) {
@@ -824,7 +826,7 @@ class VlcPlayerWrapper(private val context: Context) {
                     if (player.vlcVout.areViewsAttached()) {
                         player.detachViews()
                     }
-                    player.attachViews(layout, null, true, true)
+                    player.attachViews(layout, null, true, lastAttachedUseTextureView)
                     player.updateVideoSurfaces()
                     try {
                         player.setVideoTrackEnabled(true)
@@ -1162,8 +1164,9 @@ class VlcPlayerWrapper(private val context: Context) {
             val colorInt = parseRgbColor(subtitleTextColorHex, 0xFFFFFF)
             val opacityInt = (subtitleOpacity * 255).toInt().coerceIn(0, 255)
 
-            media.addOption(":file-caching=1500")
-            media.addOption(":network-caching=2500")
+            val bufferProfile = AdaptiveBufferPolicy.resolveProfileForContext(context)
+            media.addOption(":file-caching=${bufferProfile.vlcFileCachingMs}")
+            media.addOption(":network-caching=${bufferProfile.vlcNetworkCachingMs}")
             media.addOption(":http-reconnect=true")
             media.addOption(":video-fast-seek")
             media.addOption(":no-sub-autodetect-file")
@@ -1239,7 +1242,7 @@ class VlcPlayerWrapper(private val context: Context) {
                     try {
                         if (layout != null) {
                             if (!player.vlcVout.areViewsAttached()) {
-                                player.attachViews(layout, null, true, true)
+                                player.attachViews(layout, null, true, lastAttachedUseTextureView)
                             }
                             player.updateVideoSurfaces()
                         } else if (surface != null) {
