@@ -72,8 +72,9 @@ class DiscoverPersistenceManager(context: Context) {
     private val subtitleCacheDir = File(offlineCacheDir, "subtitles").apply { mkdirs() }
 
     private val okHttp = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 

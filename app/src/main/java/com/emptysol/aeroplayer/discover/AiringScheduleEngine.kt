@@ -309,8 +309,9 @@ class AiringTrackStore(context: Context) {
 class AiringScheduleRepository(
     private val trackStore: AiringTrackStore? = null,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
         .build(),
     private val aniListPostOverride: (suspend (String) -> String)? = null,

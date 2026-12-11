@@ -314,27 +314,38 @@ class TorrentEngineManager(
         }
     }
 
+    private fun scheduleThrottledVpnRefresh(forceImmediate: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val throttleMs = if (forceImmediate) {
+            750L
+        } else {
+            BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag).networkCallbackThrottleMs
+        }
+        val prev = lastNetworkCallbackRefreshMs.get()
+        if (now - prev < throttleMs) return
+        if (lastNetworkCallbackRefreshMs.compareAndSet(prev, now)) {
+            scope.launch(LayerDispatchers.torrentControlDispatcher) {
+                try {
+                    refreshVpnStatusOnly()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     private fun registerVpnNetworkCallback() {
         if (networkCallbackRegistered) return
         try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    lastNetworkCallbackRefreshMs.set(System.currentTimeMillis())
-                    try { refreshVpnStatusOnly() } catch (_: Throwable) {}
+                    scheduleThrottledVpnRefresh(forceImmediate = true)
                 }
                 override fun onLost(network: Network) {
-                    lastNetworkCallbackRefreshMs.set(System.currentTimeMillis())
-                    try { refreshVpnStatusOnly() } catch (_: Throwable) {}
+                    scheduleThrottledVpnRefresh(forceImmediate = true)
                 }
                 override fun onCapabilitiesChanged(network: Network, nc: android.net.NetworkCapabilities) {
-                    val now = System.currentTimeMillis()
-                    val throttleMs = BatterySaverPolicy.currentIntervals(batterySaverEnabledFlag).networkCallbackThrottleMs
-                    val prev = lastNetworkCallbackRefreshMs.get()
-                    if (now - prev < throttleMs) return
-                    if (lastNetworkCallbackRefreshMs.compareAndSet(prev, now)) {
-                        try { refreshVpnStatusOnly() } catch (_: Throwable) {}
-                    }
+                    scheduleThrottledVpnRefresh(forceImmediate = false)
                 }
             }
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), callback)

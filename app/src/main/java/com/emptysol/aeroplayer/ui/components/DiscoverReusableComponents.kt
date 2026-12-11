@@ -64,9 +64,15 @@ object DiscoverImageLoader {
     }
 
     private fun buildLoader(appContext: Context): ImageLoader {
+        val boundedDispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 12
+            maxRequestsPerHost = 4
+        }
         val okHttp = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .dispatcher(boundedDispatcher)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor { chain ->
@@ -83,9 +89,11 @@ object DiscoverImageLoader {
 
         return ImageLoader.Builder(appContext)
             .okHttpClient(okHttp)
+            .fetcherDispatcher(com.emptysol.aeroplayer.core.LayerDispatchers.discoverNetworkDispatcher)
+            .decoderDispatcher(com.emptysol.aeroplayer.core.LayerDispatchers.discoverNetworkDispatcher)
             .memoryCache {
                 MemoryCache.Builder(appContext)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(0.20)
                     .build()
             }
             .diskCache {
@@ -95,7 +103,7 @@ object DiscoverImageLoader {
                     .build()
             }
             .respectCacheHeaders(false)
-            .crossfade(200)
+            .crossfade(180)
             .build()
     }
 }

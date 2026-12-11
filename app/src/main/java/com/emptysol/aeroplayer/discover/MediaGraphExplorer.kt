@@ -60,8 +60,9 @@ data class MediaGraphSnapshot(
  */
 class MediaGraphRepository(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(9, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
         .build(),
     private val aniListPostOverride: (suspend (String) -> String)? = null,

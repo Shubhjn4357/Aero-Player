@@ -174,6 +174,7 @@ object VpnAndCyberGhostHelper {
             customAddonPackages = (current.customAddonPackages + clean).distinct()
         )
         saveConfig(context, updated)
+        invalidateAddOnCache()
         return updated
     }
 
@@ -188,10 +189,33 @@ object VpnAndCyberGhostHelper {
             customAddonPackages = nextList
         )
         saveConfig(context, updated)
+        invalidateAddOnCache()
         return updated
     }
 
-    fun getAvailableAddOnVpns(context: Context): List<InstalledVpnApp> {
+    private const val ADDON_CACHE_TTL_MS = 60_000L
+
+    @Volatile
+    private var cachedAddOnVpns: List<InstalledVpnApp>? = null
+
+    @Volatile
+    private var cachedCyberGhostPkg: String? = null
+
+    @Volatile
+    private var lastAddOnScanMs: Long = 0L
+
+    fun invalidateAddOnCache() {
+        lastAddOnScanMs = 0L
+        cachedAddOnVpns = null
+        cachedCyberGhostPkg = null
+    }
+
+    fun getAvailableAddOnVpns(context: Context, forceRefresh: Boolean = false): List<InstalledVpnApp> {
+        val now = System.currentTimeMillis()
+        val cached = cachedAddOnVpns
+        if (!forceRefresh && cached != null && (now - lastAddOnScanMs) < ADDON_CACHE_TTL_MS) {
+            return cached
+        }
         val pm = context.packageManager
         val config = loadConfig(context)
         val discovered = queryInstalledVpnServicesCompat(context).toMap()
@@ -249,7 +273,13 @@ object VpnAndCyberGhostHelper {
             )
         }
 
-        return result.values.sortedByDescending { it.isInstalled }
+        val sorted = result.values.sortedByDescending { it.isInstalled }
+        cachedAddOnVpns = sorted
+        cachedCyberGhostPkg = cyberGhostPackages.firstOrNull { pkg ->
+            sorted.any { it.packageName == pkg && it.isInstalled }
+        }
+        lastAddOnScanMs = System.currentTimeMillis()
+        return sorted
     }
 
     fun prepareInbuiltVpnIntent(context: Context): Intent? {
@@ -338,14 +368,8 @@ object VpnAndCyberGhostHelper {
         } catch (_: Throwable) {
         }
 
-        val installedPkg = try {
-            val pm = context.packageManager
-            cyberGhostPackages.firstOrNull { pkg -> isPackageInstalledCompat(pm, pkg) }
-        } catch (_: Throwable) {
-            null
-        }
-
         val addOnList = getAvailableAddOnVpns(context)
+        val installedPkg = cachedCyberGhostPkg
 
         return VpnStatusInfo(
             isVpnActive = vpnActive,

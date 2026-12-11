@@ -94,11 +94,19 @@ class VlcPlayerWrapper(private val context: Context) {
         private set
 
     var volume: Float
-        get() = (mediaPlayer?.volume ?: 100) / 100f
+        get() {
+            val raw = try {
+                mediaPlayer?.volume ?: -1
+            } catch (_: Exception) {
+                -1
+            }
+            return if (raw < 0) targetVolume else (raw / 100f).coerceIn(0f, 2f)
+        }
         set(value) {
-            targetVolume = value
+            val sanitized = if (value.isFinite()) value.coerceIn(0f, 2f) else 1.0f
+            targetVolume = sanitized
             try {
-                val volInt = (value * 100).toInt().coerceIn(0, 200)
+                val volInt = (sanitized * 100).toInt().coerceIn(0, 200)
                 mediaPlayer?.volume = volInt
             } catch (e: Exception) {
                 Log.e(TAG, "Error setting volume in LibVLC", e)
@@ -341,26 +349,10 @@ class VlcPlayerWrapper(private val context: Context) {
     private var hasRetriedWithSoftwareDecoder: Boolean = false
 
     private fun buildLibVlcOptions(): ArrayList<String> {
-        val options = ArrayList<String>()
-        options.add("--no-drop-late-frames")
-        options.add("--no-skip-frames")
-        options.add("--audio-time-stretch")
-        options.add("--http-reconnect")
-        options.add("--network-caching=2000")
-        options.add("--file-caching=2000")
-        options.add("--clock-jitter=0")
-        options.add("--avcodec-threads=0")
-        if (forceSoftwareDecoderMode) {
-            // Bypass wedged vendor MediaCodec HAL by forcing LibVLC FFmpeg software decoder
-            options.add("--codec=avcodec,all")
-        }
-        // Prevent LibVLC from silently auto-loading sidecar subtitle files alongside UnifiedSubtitleOverlay
-        options.add("--no-sub-autodetect-file")
-
-        val encoding = if (currentSubtitleEncoding.isBlank()) "UTF-8" else currentSubtitleEncoding
-        options.add("--subsdec-encoding=$encoding")
-
-        return options
+        return PlaybackReliabilityPolicy.buildResilientLibVlcOptions(
+            forceSoftwareDecoder = forceSoftwareDecoderMode,
+            subtitleEncoding = currentSubtitleEncoding
+        )
     }
 
     private fun initLibVlc() {
@@ -383,8 +375,8 @@ class VlcPlayerWrapper(private val context: Context) {
             Log.w(TAG, "LibVLC failed with configured options, falling back to standard safe options", e)
             try {
                 val fallbackOptions = arrayListOf(
-                    "--no-drop-late-frames",
-                    "--no-skip-frames",
+                    "--drop-late-frames",
+                    "--skip-frames",
                     "--audio-time-stretch",
                     "--http-reconnect"
                 )
@@ -437,11 +429,22 @@ class VlcPlayerWrapper(private val context: Context) {
                             onPositionUpdated?.invoke(currentPositionMs, dur)
                         }
                         try {
+                            val desiredVol = (PlaybackReliabilityPolicy.sanitizeRestoredVolume(targetVolume) * 100)
+                                .toInt()
+                                .coerceIn(5, 200)
+                            if (targetVolume > 0.01f && (player.volume <= 0 || kotlin.math.abs(player.volume - desiredVol) > 2)) {
+                                player.volume = desiredVol
+                            }
                             if (targetPlaybackSpeed != 1.0f && kotlin.math.abs(player.rate - targetPlaybackSpeed) > 0.01f) {
                                 player.rate = targetPlaybackSpeed
                             }
                             if (targetAudioTrackId >= 0 && player.audioTrack != targetAudioTrackId) {
                                 player.audioTrack = targetAudioTrackId
+                            } else if (targetAudioTrackId == -1 && player.audioTrack == -1) {
+                                val firstValidAudio = player.audioTracks?.firstOrNull { it.id >= 0 }
+                                if (firstValidAudio != null) {
+                                    player.audioTrack = firstValidAudio.id
+                                }
                             }
                             if (targetSubtitleTrackId >= -1 && player.spuTrack != targetSubtitleTrackId) {
                                 player.spuTrack = targetSubtitleTrackId
@@ -606,6 +609,11 @@ class VlcPlayerWrapper(private val context: Context) {
                         try {
                             if (targetAudioTrackId >= 0 && player.audioTrack != targetAudioTrackId) {
                                 player.audioTrack = targetAudioTrackId
+                            } else if (targetAudioTrackId == -1 && player.audioTrack == -1) {
+                                val firstValidAudio = player.audioTracks?.firstOrNull { it.id >= 0 }
+                                if (firstValidAudio != null) {
+                                    player.audioTrack = firstValidAudio.id
+                                }
                             }
                             if (targetSubtitleTrackId >= -1 && player.spuTrack != targetSubtitleTrackId) {
                                 player.spuTrack = targetSubtitleTrackId
@@ -745,6 +753,14 @@ class VlcPlayerWrapper(private val context: Context) {
         }
     }
 
+    fun isLayoutAttached(layout: VLCVideoLayout): Boolean {
+        return try {
+            attachedLayout === layout && mediaPlayer?.vlcVout?.areViewsAttached() == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun attachLayout(layout: VLCVideoLayout) {
         try {
             val previousLayout = attachedLayout
@@ -755,16 +771,22 @@ class VlcPlayerWrapper(private val context: Context) {
             } ?: return
 
             if (previousLayout === layout && player.vlcVout.areViewsAttached()) {
+                try {
+                    player.updateVideoSurfaces()
+                } catch (_: Exception) {}
                 return
             }
             if (player.vlcVout.areViewsAttached()) {
-                if (previousLayout !== layout) {
-                    player.detachViews()
-                    player.attachViews(layout, null, true, true)
-                }
-            } else {
-                player.attachViews(layout, null, true, true)
+                player.detachViews()
             }
+            // Always use TextureView (useTextureView = true) for reliable Compose layering/scaling
+            player.attachViews(layout, null, true, true)
+            try {
+                player.updateVideoSurfaces()
+                if (isPlaying && activeVoutCount <= 0) {
+                    player.setVideoTrackEnabled(true)
+                }
+            } catch (_: Exception) {}
             layout.post {
                 layout.requestLayout()
                 layout.invalidate()
@@ -798,7 +820,18 @@ class VlcPlayerWrapper(private val context: Context) {
         val player = mediaPlayer ?: return
         playerScope.launch(Dispatchers.Main) {
             try {
-                if (surface != null && (holder?.surface?.isValid == true || surface.holder.surface.isValid)) {
+                if (layout != null) {
+                    if (player.vlcVout.areViewsAttached()) {
+                        player.detachViews()
+                    }
+                    player.attachViews(layout, null, true, true)
+                    player.updateVideoSurfaces()
+                    try {
+                        player.setVideoTrackEnabled(true)
+                    } catch (_: Exception) {}
+                    layout.requestLayout()
+                    layout.invalidate()
+                } else if (surface != null && (holder?.surface?.isValid == true || surface.holder.surface.isValid)) {
                     val vlcVout = player.vlcVout
                     if (vlcVout.areViewsAttached()) {
                         vlcVout.detachViews()
@@ -811,13 +844,6 @@ class VlcPlayerWrapper(private val context: Context) {
                         vlcVout.setWindowSize(surface.width, surface.height)
                     }
                     player.updateVideoSurfaces()
-                } else if (layout != null) {
-                    if (!player.vlcVout.areViewsAttached()) {
-                        player.attachViews(layout, null, true, false)
-                    }
-                    player.updateVideoSurfaces()
-                    layout.requestLayout()
-                    layout.invalidate()
                 } else {
                     player.updateVideoSurfaces()
                 }
@@ -1136,9 +1162,8 @@ class VlcPlayerWrapper(private val context: Context) {
             val colorInt = parseRgbColor(subtitleTextColorHex, 0xFFFFFF)
             val opacityInt = (subtitleOpacity * 255).toInt().coerceIn(0, 255)
 
-            media.addOption(":file-caching=3000")
-            media.addOption(":network-caching=3000")
-            media.addOption(":clock-jitter=0")
+            media.addOption(":file-caching=1500")
+            media.addOption(":network-caching=2500")
             media.addOption(":http-reconnect=true")
             media.addOption(":video-fast-seek")
             media.addOption(":no-sub-autodetect-file")
@@ -1198,13 +1223,26 @@ class VlcPlayerWrapper(private val context: Context) {
             } catch (_: Exception) {}
             media.release()
 
-            // Ensure views attached on Main thread if SurfaceView or layout already available
-            val surface = attachedSurfaceView
+            // Wait briefly for Compose AndroidView to create/attach VLCVideoLayout before starting playback
+            // so LibVLC initializes its video output on the very first frame (prevents black-screen race).
+            var waitElapsed = 0L
+            while (attachedLayout == null && attachedSurfaceView == null && waitElapsed < 450L) {
+                kotlinx.coroutines.delay(30L)
+                waitElapsed += 30L
+            }
+
+            // Ensure views attached on Main thread before player.play()
             val layout = attachedLayout
-            if (surface != null || layout != null) {
+            val surface = attachedSurfaceView
+            if (layout != null || surface != null) {
                 withContext(Dispatchers.Main) {
                     try {
-                        if (surface != null) {
+                        if (layout != null) {
+                            if (!player.vlcVout.areViewsAttached()) {
+                                player.attachViews(layout, null, true, true)
+                            }
+                            player.updateVideoSurfaces()
+                        } else if (surface != null) {
                             val vlcVout = player.vlcVout
                             if (!vlcVout.areViewsAttached() && surface.holder.surface.isValid) {
                                 vlcVout.setVideoView(surface)
@@ -1212,11 +1250,6 @@ class VlcPlayerWrapper(private val context: Context) {
                                 if (surface.width > 0 && surface.height > 0) {
                                     vlcVout.setWindowSize(surface.width, surface.height)
                                 }
-                            }
-                            player.updateVideoSurfaces()
-                        } else if (layout != null) {
-                            if (!player.vlcVout.areViewsAttached()) {
-                                player.attachViews(layout, null, true, true)
                             }
                             player.updateVideoSurfaces()
                         }
@@ -1229,6 +1262,14 @@ class VlcPlayerWrapper(private val context: Context) {
             requestAudioFocus()
             registerNoisyReceiver()
             isSwitchingMedia = false
+            try {
+                val safeVol = (PlaybackReliabilityPolicy.sanitizeRestoredVolume(targetVolume) * 100)
+                    .toInt()
+                    .coerceIn(5, 200)
+                if (targetVolume > 0.01f) {
+                    player.volume = safeVol
+                }
+            } catch (_: Exception) {}
             player.play()
             if (initialSubtitleTrackId == -1) {
                 try { player.spuTrack = -1 } catch (_: Exception) {}
@@ -1390,10 +1431,10 @@ class VlcPlayerWrapper(private val context: Context) {
 
     fun setAudioOutput(aout: String): Boolean {
         return try {
-            val mappedAout = when {
-                aout.contains("OpenSL", ignoreCase = true) -> "opensles_android"
-                aout.contains("AAudio", ignoreCase = true) -> "aaudio"
-                else -> "audiotrack"
+            val mappedAout = PlaybackReliabilityPolicy.mapVlcAudioOutputModule(aout)
+            // When Automatic (null), let LibVLC use its native auto-probed Android output
+            if (mappedAout == null) {
+                return true
             }
             mediaPlayer?.setAudioOutput(mappedAout) ?: false
         } catch (e: Exception) {

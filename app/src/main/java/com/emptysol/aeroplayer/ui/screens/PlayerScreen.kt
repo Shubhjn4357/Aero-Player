@@ -515,7 +515,9 @@ fun PlayerScreen(
         // 2. Load per-video preferences or individual settings
         var speedToApply = if (effectiveEngine == "VLC") vlcPlayer.playbackSpeed else (if (exoPlayer.playbackParameters.speed != 1.0f) exoPlayer.playbackParameters.speed else prefs.playbackSpeed)
         var resizeToApply = resizeMode
-        var volumeToApply = if (effectiveEngine == "VLC") vlcPlayer.volume else exoPlayer.volume
+        var volumeToApply = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.sanitizeRestoredVolume(
+            if (effectiveEngine == "VLC") vlcPlayer.volume else exoPlayer.volume
+        )
         var eqPresetToApply = currentEqualizerPreset
         var brightnessToApply = currentBrightness
 
@@ -526,7 +528,9 @@ fun PlayerScreen(
         var savedVlcSubTrackId = -2
 
         if (prefs.saveVolumeBrightnessBehavior == "Global") {
-            if (prefs.globalVolume in 0f..1f) volumeToApply = prefs.globalVolume
+            if (com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.isPersistableVolume(prefs.globalVolume)) {
+                volumeToApply = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.sanitizeRestoredVolume(prefs.globalVolume)
+            }
             if (prefs.globalBrightness in 0f..1f) brightnessToApply = prefs.globalBrightness
         }
 
@@ -538,7 +542,10 @@ fun PlayerScreen(
                 resizeToApply = videoObj.optInt("resizeMode", resizeToApply)
                 eqPresetToApply = videoObj.optString("eqPreset", eqPresetToApply)
                 if (videoObj.has("volume")) {
-                    volumeToApply = videoObj.getDouble("volume").toFloat()
+                    val savedVol = videoObj.getDouble("volume").toFloat()
+                    if (com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.isPersistableVolume(savedVol)) {
+                        volumeToApply = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.sanitizeRestoredVolume(savedVol)
+                    }
                 }
                 if (videoObj.has("brightness")) {
                     brightnessToApply = videoObj.getDouble("brightness").toFloat()
@@ -551,12 +558,15 @@ fun PlayerScreen(
                 savedVlcAudioTrackId = videoObj.optInt("vlcAudioTrackId", -1)
                 savedVlcSubTrackId = videoObj.optInt("vlcSubTrackId", -2)
             } else if (prefs.saveVolumeBrightnessBehavior != "Global") {
-                if (prefs.globalVolume in 0f..1f) volumeToApply = prefs.globalVolume
+                if (com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.isPersistableVolume(prefs.globalVolume)) {
+                    volumeToApply = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.sanitizeRestoredVolume(prefs.globalVolume)
+                }
                 if (prefs.globalBrightness in 0f..1f) brightnessToApply = prefs.globalBrightness
             }
         } catch (e: Exception) {
             e.printStackTrace()
         }
+        volumeToApply = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.sanitizeRestoredVolume(volumeToApply)
 
         // Initialize Subtitle Engine for active media item
         viewModel.subtitleEngine.clear()
@@ -615,6 +625,9 @@ fun PlayerScreen(
             exoPlayer.setPlaybackSpeed(speedToApply)
             exoPlayer.volume = volumeToApply
             val trackBuilder = exoPlayer.trackSelectionParameters.buildUpon()
+            // Always keep audio enabled & clear stale overrides so a prior track can never silence the next video
+            trackBuilder.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            trackBuilder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             // Disable ExoPlayer's embedded text track when UnifiedSubtitleEngine renders an external subtitle
             // or when subtitles are explicitly disabled, preventing double subtitle rendering
             val usingExternalTextOverlay = externalSubToLoad != null && !isIdxBitmapExternal
@@ -622,7 +635,6 @@ fun PlayerScreen(
                 trackBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             } else {
                 trackBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                trackBuilder.setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             }
             if (prefs.preferredAudioLanguage.isNotBlank() && prefs.preferredAudioLanguage != "Default") {
                 trackBuilder.setPreferredAudioLanguage(prefs.preferredAudioLanguage.lowercase())
@@ -696,7 +708,9 @@ fun PlayerScreen(
                         subtitleVerticalOffset = prefs.subtitleVerticalOffset,
                         subtitleOpacity = prefs.subtitleOpacity,
                         subtitleBgOpacity = if (prefs.subtitleBackgroundEnabled) 0.8f else 0.0f,
-                        subtitleFontStyle = if (prefs.subtitleBold) "Bold" else prefs.subtitleFontStyle
+                        subtitleFontStyle = if (prefs.subtitleBold) "Bold" else prefs.subtitleFontStyle,
+                        hardwareAccelerated = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy
+                            .shouldUseVlcHardwareDecoding(prefs.hwAcceleration)
                     )
                     // Strict mutual exclusion between LibVLC native SPU and UnifiedSubtitleOverlay to eliminate double subtitles
                     if (isIdxBitmapExternal) {
@@ -764,7 +778,11 @@ fun PlayerScreen(
                 }
                 try {
                     if (activeMediaItem.isVideo && !playAsAudioOnly) {
-                        forceRebindExoSurface()
+                        val pv = activePlayerViewRef
+                        if (pv != null && pv.player !== exoPlayer) {
+                            pv.player = exoPlayer
+                            pv.onResume()
+                        }
                     }
                     if (startSeekMs > 0L) {
                         exoPlayer.setMediaItem(newItem, startSeekMs)
@@ -774,6 +792,14 @@ fun PlayerScreen(
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
                     exoPlayer.play()
+                    if (activeMediaItem.isVideo && !playAsAudioOnly) {
+                        activePlayerViewRef?.let { pv ->
+                            if (pv.player !== exoPlayer) {
+                                pv.player = exoPlayer
+                            }
+                            pv.onResume()
+                        }
+                    }
                     isPlaying = true
                 } catch (e: Throwable) {
                     if (engineSwitchAttemptedUri != activeMediaItem.uriString) {
@@ -841,8 +867,8 @@ fun PlayerScreen(
         }
     }
 
-    // Black-Screen Watchdog: automatically recovers if Android's vendor hardware MediaCodec HAL
-    // is wedged (black screen with no first frame) by falling back to software decoding without needing a phone reboot.
+    // Black-Screen & Stuck-Loading Watchdog: automatically recovers if a hardware MediaCodec HAL
+    // is wedged (black screen with no first frame) or if playback stalls indefinitely before rendering.
     LaunchedEffect(
         activeMediaItem.uriString,
         effectiveEngine,
@@ -850,17 +876,23 @@ fun PlayerScreen(
         exoPlayerGen,
         hasRenderedFirstVideoFrame,
         isPlaying,
+        isBuffering,
         playAsAudioOnly,
         blackScreenRecoveryStage
     ) {
-        if (!activeMediaItem.isVideo || playAsAudioOnly || hasRenderedFirstVideoFrame || !isPlaying || playbackErrorMsg != null) {
+        val attemptingPlayback = isPlaying || isBuffering
+        if (!activeMediaItem.isVideo || playAsAudioOnly || hasRenderedFirstVideoFrame || !attemptingPlayback || playbackErrorMsg != null) {
             return@LaunchedEffect
         }
         val isRemote = activeMediaItem.uriString.startsWith("http://", ignoreCase = true) ||
             activeMediaItem.uriString.startsWith("https://", ignoreCase = true) ||
             activeMediaItem.uriString.startsWith("rtsp://", ignoreCase = true)
-        kotlinx.coroutines.delay(if (isRemote) 8000L else 4500L)
-        if (hasRenderedFirstVideoFrame || !isPlaying || playbackErrorMsg != null) return@LaunchedEffect
+        kotlinx.coroutines.delay(if (isRemote) 7500L else 4000L)
+        if (hasRenderedFirstVideoFrame || playbackErrorMsg != null) return@LaunchedEffect
+        val stillAttempting = isPlaying || isBuffering ||
+            (effectiveEngine == "ExoPlayer" && exoPlayer.playWhenReady) ||
+            (effectiveEngine == "VLC" && (vlcPlayer.isPlaying || vlcPlayer.isBuffering))
+        if (!stillAttempting) return@LaunchedEffect
 
         if (effectiveEngine == "ExoPlayer") {
             val isStuckBeforeFirstFrame = exoPlayer.playbackState != Player.STATE_ENDED
@@ -885,7 +917,9 @@ fun PlayerScreen(
                 }
             }
         } else {
-            if (vlcPlayer.activeVoutCount <= 0) {
+            val vlcNeedsRecovery = vlcPlayer.activeVoutCount <= 0 ||
+                (!hasRenderedFirstVideoFrame && vlcPlayer.currentPositionMs <= 0L)
+            if (vlcNeedsRecovery) {
                 when (blackScreenRecoveryStage) {
                     0 -> {
                         blackScreenRecoveryStage = 1
@@ -904,6 +938,15 @@ fun PlayerScreen(
                             hardwareAccelerated = false,
                             initialSeekMs = resumePos
                         )
+                    }
+                    2 -> {
+                        blackScreenRecoveryStage = 3
+                        val resumePos = maxOf(vlcPlayer.currentPositionMs, lastKnownValidPositionMs)
+                        lastKnownValidPositionMs = resumePos
+                        android.util.Log.w("PlayerScreen", "VLC black-screen watchdog Stage 3: falling back to ExoPlayer SW decoder at ${resumePos}ms")
+                        viewModel.releaseInactiveVideoDecoder("ExoPlayer")
+                        viewModel.resetExoPlayer(preferSoftwareVideoDecoder = true)
+                        activeEngine = "ExoPlayer"
                     }
                 }
             }
@@ -929,12 +972,13 @@ fun PlayerScreen(
     LaunchedEffect(currentBrightness, resizeMode, currentEqualizerPreset, effectiveEngine) {
         delay(500)
         val currentSpeed = if (effectiveEngine == "VLC") vlcPlayer.playbackSpeed else exoPlayer.playbackParameters.speed
-        val currentVol = if (effectiveEngine == "VLC") vlcPlayer.volume else exoPlayer.volume
+        val rawVol = if (effectiveEngine == "VLC") vlcPlayer.volume else exoPlayer.volume
+        val safeVol = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.sanitizeRestoredVolume(rawVol)
         viewModel.updatePerVideoSettings(
             uriString = activeMediaItem.uriString,
             speed = currentSpeed,
             resizeMode = resizeMode,
-            volume = currentVol,
+            volume = safeVol,
             eqPreset = currentEqualizerPreset,
             brightness = currentBrightness
         )
@@ -943,19 +987,28 @@ fun PlayerScreen(
     // Auto-save volume and brightness levels based on behavior settings (debounced)
     LaunchedEffect(currentBrightness, effectiveEngine) {
         delay(500)
-        val currentVol = if (effectiveEngine == "VLC") vlcPlayer.volume else exoPlayer.volume
+        val rawVol = if (effectiveEngine == "VLC") vlcPlayer.volume else exoPlayer.volume
+        val safeVol = if (com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.isPersistableVolume(rawVol)) {
+            rawVol.coerceIn(0.05f, 1.0f)
+        } else {
+            null
+        }
         val currentBri = currentBrightness
 
-        viewModel.updateGlobalVolume(currentVol)
+        if (safeVol != null) {
+            viewModel.updateGlobalVolume(safeVol)
+        }
         if (currentBri >= 0f) {
             viewModel.updateGlobalBrightness(currentBri)
         }
 
-        viewModel.updatePerVideoVolumeBrightness(
-            uriString = activeMediaItem.uriString,
-            volume = currentVol,
-            brightness = currentBri
-        )
+        if (safeVol != null || currentBri >= 0f) {
+            viewModel.updatePerVideoVolumeBrightness(
+                uriString = activeMediaItem.uriString,
+                volume = safeVol ?: 1.0f,
+                brightness = currentBri
+            )
+        }
     }
 
     // Core States
@@ -1734,6 +1787,30 @@ fun PlayerScreen(
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
                 if (latestEffectiveEngine != "ExoPlayer") return
                 tracksUpdateTrigger++
+                // If media contains audio tracks but ExoPlayer cannot decode ANY of them (silent playback),
+                // automatically fall back to LibVLC so the user hears audio instead of silent video.
+                val audioGroups = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO }
+                val audioDisabledByParams = exoPlayer.trackSelectionParameters.disabledTrackTypes
+                    .contains(androidx.media3.common.C.TRACK_TYPE_AUDIO)
+                if (audioGroups.isNotEmpty() && !audioDisabledByParams && !audioFallbackAttempted) {
+                    val anyAudioSelected = audioGroups.any { it.isSelected }
+                    val anyAudioSupported = audioGroups.any { group ->
+                        (0 until group.length).any { idx -> group.isTrackSupported(idx) }
+                    }
+                    if (!anyAudioSelected && !anyAudioSupported && engineSwitchAttemptedUri != latestActiveMediaItem.uriString) {
+                        audioFallbackAttempted = true
+                        engineSwitchAttemptedUri = latestActiveMediaItem.uriString
+                        val resumePos = maxOf(exoPlayer.currentPosition, lastKnownValidPositionMs)
+                        lastKnownValidPositionMs = resumePos
+                        android.util.Log.w("PlayerScreen", "ExoPlayer has unsupported audio tracks (silent video); auto-switching to VLC at ${resumePos}ms")
+                        try {
+                            exoPlayer.stop()
+                            exoPlayer.clearMediaItems()
+                        } catch (_: Exception) {}
+                        activeEngine = "VLC"
+                        viewModel.updatePerVideoEngine(latestActiveMediaItem.uriString, "VLC")
+                    }
+                }
             }
             override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
                 if (latestEffectiveEngine != "ExoPlayer") return
@@ -2295,9 +2372,15 @@ fun PlayerScreen(
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
+                                key(exoPlayerGen) {
                                 AndroidView(
                                     factory = { ctx ->
-                                        PlayerView(ctx).apply {
+                                        val view = android.view.LayoutInflater.from(ctx).inflate(
+                                            com.emptysol.aeroplayer.R.layout.view_exo_player,
+                                            null,
+                                            false
+                                        ) as PlayerView
+                                        view.apply {
                                             useController = false
                                             keepScreenOn = true
                                             setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -2335,6 +2418,7 @@ fun PlayerScreen(
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                }
                             }
                         } else {
                             Box(
@@ -2887,6 +2971,7 @@ fun PlayerScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
+                            key(exoPlayerGen) {
                             AndroidView(
                                 factory = { ctx ->
                                     val view = android.view.LayoutInflater.from(ctx).inflate(
@@ -2984,6 +3069,7 @@ fun PlayerScreen(
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
+                            }
                         }
                     }
                 } else {
@@ -9476,11 +9562,13 @@ fun buildMediaItemWithSubtitles(
         .setUri(mediaUri)
         .setMediaMetadata(metadataBuilder.build())
 
-    // Set MIME type for container formats (MKV, MP4, AVI, WebM, HLS, DASH, etc.)
+    // Only force explicit MIME type for adaptive manifests (HLS/DASH/SS); let Media3 sniff progressive containers
     try {
-        val mimeType = com.emptysol.aeroplayer.util.ContentResolverUtils.inferMimeType(uriString, path, context)
-        if (!mimeType.isNullOrBlank()) {
-            builder.setMimeType(mimeType)
+        val inferredMime = com.emptysol.aeroplayer.util.ContentResolverUtils.inferMimeType(uriString, path, context)
+        val explicitMime = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy
+            .resolveExplicitExoMimeType(inferredMime, uriString, path)
+        if (!explicitMime.isNullOrBlank()) {
+            builder.setMimeType(explicitMime)
         }
     } catch (e: Exception) {
         e.printStackTrace()

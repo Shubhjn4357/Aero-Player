@@ -218,8 +218,9 @@ fun DiscoverScreen(
         }
     }
 
-    // Load live AniList + TVMaze weekly airing schedule on launch
+    // Stagger AniList + TVMaze weekly airing schedule slightly after initial frame & primary feed
     LaunchedEffect(Unit) {
+        delay(350L)
         refreshWeeklySchedule(force = false)
     }
 
@@ -321,8 +322,9 @@ fun DiscoverScreen(
         }
     }
 
-    // Fetch live open-source anime, web-series & movie news/events (AniList GraphQL, Jikan, TVMaze, Blender Studio RSS)
+    // Fetch live open-source anime, web-series & movie news/events slightly staggered to avoid startup network bursts
     LaunchedEffect(selectedNewsSubCategory) {
+        delay(500L)
         val fetchedNews = repository.loadNewsAndEvents(category = selectedNewsSubCategory)
         if (fetchedNews.isNotEmpty()) {
             newsArticles = fetchedNews
@@ -349,9 +351,13 @@ fun DiscoverScreen(
         hasMorePages = res.items.isNotEmpty()
         isLoading = false
 
-        // Proactively prefetch adjacent categories & top hero spotlight details in background
-        if (activeSearchQuery.isBlank() && res.items.isNotEmpty()) {
-            val nextCats = DiscoverCategory.entries.filter { it != selectedCategory }.take(3)
+        // Proactively prefetch adjacent categories only after UI settles and Battery Saver is off
+        if (activeSearchQuery.isBlank() &&
+            res.items.isNotEmpty() &&
+            !com.emptysol.aeroplayer.core.BatterySaverPolicy.isEnabledFlow.value
+        ) {
+            delay(2000L)
+            val nextCats = DiscoverCategory.entries.filter { it != selectedCategory }.take(2)
             repository.prefetchCategories(nextCats, selectedProvider)
             res.items.firstOrNull()?.let { repository.prefetchItemDetails(it) }
         }

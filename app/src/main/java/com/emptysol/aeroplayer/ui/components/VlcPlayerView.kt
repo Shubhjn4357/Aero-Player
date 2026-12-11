@@ -1,9 +1,6 @@
 package com.emptysol.aeroplayer.ui.components
 
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -15,11 +12,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.emptysol.aeroplayer.player.VlcPlayerWrapper
+import org.videolan.libvlc.util.VLCVideoLayout
 
 /**
- * Jetpack Compose host for LibVLC video rendering surface.
- * Directly connects a SurfaceView's SurfaceHolder to LibVLC's IVLCVout
- * without triggering redundant re-attachments during HUD/scrubbing recompositions.
+ * Jetpack Compose host for LibVLC video rendering.
+ * Uses VLCVideoLayout backed by TextureView (via attachLayout) so Compose graphicsLayer
+ * transforms, overlays, PiP cards, and rotation composite cleanly without SurfaceView
+ * black-screen hole-punching glitches.
  */
 @Composable
 fun VlcPlayerView(
@@ -28,7 +27,7 @@ fun VlcPlayerView(
     aspectRatio: String? = null,
     scale: Float = 0f
 ) {
-    var boundSurfaceView by remember { mutableStateOf<SurfaceView?>(null) }
+    var boundLayout by remember { mutableStateOf<VLCVideoLayout?>(null) }
     val latestAspectRatio by rememberUpdatedState(aspectRatio)
     val latestScale by rememberUpdatedState(scale)
 
@@ -39,62 +38,49 @@ fun VlcPlayerView(
 
     AndroidView(
         factory = { context ->
-            FrameLayout(context).apply {
+            VLCVideoLayout(context).apply {
+                keepScreenOn = true
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                val surfaceView = SurfaceView(context)
-                surfaceView.keepScreenOn = true
-                surfaceView.layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
-                    override fun surfaceCreated(holder: SurfaceHolder) {
-                        vlcPlayer.attachSurface(surfaceView, holder)
-                        vlcPlayer.setAspectRatio(latestAspectRatio)
-                        vlcPlayer.setScale(latestScale)
+                boundLayout = this
+                vlcPlayer.attachLayout(this)
+                vlcPlayer.setAspectRatio(latestAspectRatio)
+                vlcPlayer.setScale(latestScale)
+                addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                    val w = right - left
+                    val h = bottom - top
+                    val oldW = oldRight - oldLeft
+                    val oldH = oldBottom - oldTop
+                    if (w > 0 && h > 0 && (w != oldW || h != oldH)) {
+                        vlcPlayer.onSurfaceSizeChanged(w, h)
                     }
-
-                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                        if (!vlcPlayer.isSurfaceAttached(surfaceView) && holder.surface.isValid) {
-                            vlcPlayer.attachSurface(surfaceView, holder)
-                            vlcPlayer.setAspectRatio(latestAspectRatio)
-                            vlcPlayer.setScale(latestScale)
-                        }
-                        vlcPlayer.onSurfaceSizeChanged(width, height)
-                    }
-
-                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                        vlcPlayer.detachSurface(surfaceView)
-                    }
-                })
-                addView(surfaceView)
-                boundSurfaceView = surfaceView
-            }
-        },
-        update = { frameLayout ->
-            val surfaceView = boundSurfaceView ?: (frameLayout.getChildAt(0) as? SurfaceView)
-            if (surfaceView != null) {
-                boundSurfaceView = surfaceView
-                if (surfaceView.holder.surface.isValid && !vlcPlayer.isSurfaceAttached(surfaceView)) {
-                    vlcPlayer.attachSurface(surfaceView, surfaceView.holder)
-                    vlcPlayer.setAspectRatio(latestAspectRatio)
-                    vlcPlayer.setScale(latestScale)
                 }
             }
         },
-        onRelease = {
-            boundSurfaceView?.let { vlcPlayer.detachSurface(it) }
-            boundSurfaceView = null
+        update = { layout ->
+            if (boundLayout !== layout) {
+                boundLayout = layout
+            }
+            if (!vlcPlayer.isLayoutAttached(layout)) {
+                vlcPlayer.attachLayout(layout)
+                vlcPlayer.setAspectRatio(latestAspectRatio)
+                vlcPlayer.setScale(latestScale)
+            }
+        },
+        onRelease = { layout ->
+            vlcPlayer.detachLayout(layout)
+            if (boundLayout === layout) {
+                boundLayout = null
+            }
         },
         modifier = modifier
     )
 
     DisposableEffect(vlcPlayer) {
         onDispose {
-            boundSurfaceView?.let { vlcPlayer.detachSurface(it) }
+            boundLayout?.let { vlcPlayer.detachLayout(it) }
         }
     }
 }

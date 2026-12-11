@@ -203,6 +203,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .setBackBuffer(5000, true)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
+            val effectivePreferSoftware = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy
+                .shouldPreferSoftwareVideoDecoder(preferencesState.value.hwAcceleration, preferSoftwareVideoDecoder)
             val appContext: android.content.Context = getApplication()
             val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(appContext) {
                 override fun buildAudioRenderers(
@@ -228,7 +230,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val hasFfmpeg = out.any { it is androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer }
                     if (!hasFfmpeg && androidx.media3.decoder.ffmpeg.FfmpegLibrary.isAvailable()) {
                         try {
-                            out.add(androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+                            out.add(0, androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
                             android.util.Log.i("MainViewModel", "Attached FfmpegAudioRenderer extension to ExoPlayer renderers")
                         } catch (e: Throwable) {
                             android.util.Log.w("MainViewModel", "Failed to explicitly instantiate FfmpegAudioRenderer: ${e.message}", e)
@@ -236,12 +238,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-                .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                 .setEnableDecoderFallback(true)
-                .setEnableAudioFloatOutput(true)
-                .setEnableAudioTrackPlaybackParams(true)
+                .setEnableAudioFloatOutput(false)
 
-            if (preferSoftwareVideoDecoder) {
+            if (effectivePreferSoftware) {
                 renderersFactory.setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
                     val allCodecs = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT
                         .getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
@@ -267,10 +268,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Throwable) {
                 android.util.Log.w("MainViewModel", "FFmpegLibrary check: ${e.message}")
             }
+            val httpDataSourceFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(12_000)
+                .setReadTimeoutMs(20_000)
+                .setUserAgent(
+                    "Mozilla/5.0 (Linux; Android 14; AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                )
+            val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(
+                appContext,
+                httpDataSourceFactory
+            )
             val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
             val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
-                appContext,
+                dataSourceFactory,
                 extractorsFactory
             )
             ExoPlayer.Builder(appContext, renderersFactory, mediaSourceFactory)
@@ -279,6 +291,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .setLoadControl(loadControl)
                 .setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
                 .build().apply {
+                    volume = 1.0f
                     playWhenReady = true
                     addListener(object : androidx.media3.common.Player.Listener {
                         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -1699,7 +1712,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshVpnAndNetworkStatus() {
-        torrentEngineManager.refreshVpnStatusOnly()
+        viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
+            torrentEngineManager.refreshVpnStatusOnly()
+        }
     }
 
     val inbuiltVpnState: StateFlow<com.emptysol.aeroplayer.service.BuiltInVpnState> =
