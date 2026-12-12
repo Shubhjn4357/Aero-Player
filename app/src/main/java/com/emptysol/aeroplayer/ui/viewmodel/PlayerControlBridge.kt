@@ -1,7 +1,11 @@
 package com.emptysol.aeroplayer.ui.viewmodel
 
+import android.content.Context
+import android.os.PowerManager
 import androidx.media3.exoplayer.ExoPlayer
+import com.emptysol.aeroplayer.player.SleepPlaybackPolicy
 import com.emptysol.aeroplayer.player.VlcPlayerWrapper
+import com.emptysol.aeroplayer.service.MediaPlaybackService
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.*
 
@@ -9,9 +13,27 @@ object PlayerControlBridge {
     var vlcPlayerRef: WeakReference<VlcPlayerWrapper>? = null
     var exoPlayerRef: WeakReference<ExoPlayer>? = null
     var viewModelRef: WeakReference<MainViewModel>? = null
+    var appContextRef: WeakReference<Context>? = null
+
     var activeEngineName: String = "Auto (Smart Format Detection)"
     var activeEngineType: String = "ExoPlayer" // "ExoPlayer" or "VLC"
-    
+
+    @Volatile
+    var isScreenAsleep: Boolean = false
+        private set
+
+    @Volatile
+    var hasActiveMedia: Boolean = false
+        private set
+
+    @Volatile
+    var activeMediaIsVideo: Boolean = false
+        private set
+
+    @Volatile
+    var activeMediaUri: String? = null
+        private set
+
     var isPlayingListener: ((Boolean) -> Unit)? = null
     var onPlayPauseListener: (() -> Unit)? = null
     var onPlayListener: (() -> Unit)? = null
@@ -27,14 +49,79 @@ object PlayerControlBridge {
     private var hookJob: Job? = null
     private var lastHookTimestamp: Long = 0L
     private var lastPlayPauseTimestamp: Long = 0L
-    private var lastSkipTimestamp: Long = 0L
+    private var lastSkipTimestamp: Long = -1_000_000L
     private val bridgeScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+
+    fun attachAppContext(context: Context?) {
+        val appCtx = context?.applicationContext ?: return
+        appContextRef = WeakReference(appCtx)
+    }
+
+    fun updateActiveMedia(hasMedia: Boolean, isVideo: Boolean, uri: String? = null) {
+        hasActiveMedia = hasMedia
+        activeMediaIsVideo = isVideo
+        activeMediaUri = uri
+        MediaPlaybackService.refreshMediaSessionActions(appContextRef?.get())
+    }
+
+    fun updateSleepState(asleep: Boolean, context: Context? = null) {
+        if (context != null) attachAppContext(context)
+        isScreenAsleep = asleep
+        MediaPlaybackService.refreshMediaSessionActions(context ?: appContextRef?.get())
+    }
+
+    fun isEffectiveScreenAsleep(context: Context? = null): Boolean {
+        return SleepPlaybackPolicy.isDeviceScreenAsleep(
+            context = context ?: appContextRef?.get(),
+            trackedScreenOff = isScreenAsleep
+        )
+    }
+
+    private fun resolveMediaFlags(): Pair<Boolean, Boolean> {
+        val vmItem = viewModelRef?.get()?.currentPlayingItem?.value
+        if (vmItem != null) {
+            return true to vmItem.isVideo
+        }
+        val serviceItem = MediaPlaybackService.currentMediaItem
+        if (serviceItem != null) {
+            return true to serviceItem.isVideo
+        }
+        return hasActiveMedia to activeMediaIsVideo
+    }
+
+    fun canAllowHeadphoneCommand(
+        command: SleepPlaybackPolicy.HeadphoneCommand,
+        context: Context? = null
+    ): Boolean {
+        val (hasMedia, isVideo) = resolveMediaFlags()
+        return SleepPlaybackPolicy.canAllowHeadphoneCommand(
+            command = command,
+            isScreenAsleep = isEffectiveScreenAsleep(context),
+            hasActiveMedia = hasMedia,
+            isVideo = isVideo
+        )
+    }
+
+    fun isCurrentlyPlaying(): Boolean {
+        return try {
+            if (activeEngineType == "VLC") {
+                vlcPlayerRef?.get()?.isPlaying == true
+            } else {
+                val exo = exoPlayerRef?.get()
+                exo != null && (exo.isPlaying || exo.playWhenReady)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     fun onPlayerStateChanged(playing: Boolean) {
         isPlayingListener?.invoke(playing)
+        MediaPlaybackService.syncPlaybackState(appContextRef?.get(), playing)
     }
 
-    fun play() {
+    fun play(context: Context? = null) {
+        if (context != null) attachAppContext(context)
         val now = System.currentTimeMillis()
         if (now - lastPlayPauseTimestamp < 250L) return
         lastPlayPauseTimestamp = now
@@ -42,6 +129,10 @@ object PlayerControlBridge {
         // Cancel any pending headset hook job to avoid double toggle
         hookJob?.cancel()
         hookClickCount = 0
+
+        if (!canAllowHeadphoneCommand(SleepPlaybackPolicy.HeadphoneCommand.PLAY, context)) {
+            return
+        }
 
         if (onPlayListener != null) {
             onPlayListener?.invoke()
@@ -53,6 +144,7 @@ object PlayerControlBridge {
                     player.seekTo(0)
                 }
                 if (!player.isPlaying) player.play()
+                onPlayerStateChanged(true)
             }
         } else {
             exoPlayerRef?.get()?.let { player ->
@@ -68,11 +160,13 @@ object PlayerControlBridge {
                     }
                 }
                 if (!player.isPlaying) player.play()
+                onPlayerStateChanged(true)
             }
         }
     }
 
-    fun pause() {
+    fun pause(context: Context? = null) {
+        if (context != null) attachAppContext(context)
         val now = System.currentTimeMillis()
         if (now - lastPlayPauseTimestamp < 250L) return
         lastPlayPauseTimestamp = now
@@ -88,11 +182,13 @@ object PlayerControlBridge {
         if (activeEngineType == "VLC") {
             vlcPlayerRef?.get()?.let { if (it.isPlaying) it.pause() }
         } else {
-            exoPlayerRef?.get()?.let { if (it.isPlaying) it.pause() }
+            exoPlayerRef?.get()?.let { if (it.isPlaying || it.playWhenReady) it.pause() }
         }
+        onPlayerStateChanged(false)
     }
 
-    fun playPause() {
+    fun playPause(context: Context? = null) {
+        if (context != null) attachAppContext(context)
         val now = System.currentTimeMillis()
         if (now - lastPlayPauseTimestamp < 250L) return
         lastPlayPauseTimestamp = now
@@ -100,6 +196,11 @@ object PlayerControlBridge {
         // Cancel any pending headset hook job to avoid double toggle
         hookJob?.cancel()
         hookClickCount = 0
+
+        val currentlyPlaying = isCurrentlyPlaying()
+        if (!currentlyPlaying && !canAllowHeadphoneCommand(SleepPlaybackPolicy.HeadphoneCommand.PLAY_PAUSE, context)) {
+            return
+        }
 
         if (onPlayPauseListener != null) {
             onPlayPauseListener?.invoke()
@@ -109,17 +210,20 @@ object PlayerControlBridge {
             vlcPlayerRef?.get()?.let { player ->
                 if (player.isPlaying) {
                     player.pause()
+                    onPlayerStateChanged(false)
                 } else {
                     if (player.isEndedState()) {
                         player.seekTo(0)
                     }
                     player.play()
+                    onPlayerStateChanged(true)
                 }
             }
         } else {
             exoPlayerRef?.get()?.let { player ->
-                if (player.isPlaying) {
+                if (player.isPlaying || player.playWhenReady) {
                     player.pause()
+                    onPlayerStateChanged(false)
                 } else {
                     if (player.playerError != null || player.playbackState == androidx.media3.common.Player.STATE_IDLE) {
                         player.prepare()
@@ -133,15 +237,20 @@ object PlayerControlBridge {
                         }
                     }
                     player.play()
+                    onPlayerStateChanged(true)
                 }
             }
         }
     }
 
-    fun next() {
+    fun next(context: Context? = null) {
+        if (context != null) attachAppContext(context)
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastSkipTimestamp < 450L) return
         lastSkipTimestamp = now
+        if (!canAllowHeadphoneCommand(SleepPlaybackPolicy.HeadphoneCommand.NEXT, context)) {
+            return
+        }
         if (onNextListener != null) {
             onNextListener?.invoke()
             return
@@ -149,10 +258,14 @@ object PlayerControlBridge {
         viewModelRef?.get()?.requestNextTrack()
     }
 
-    fun prev() {
+    fun prev(context: Context? = null) {
+        if (context != null) attachAppContext(context)
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastSkipTimestamp < 450L) return
         lastSkipTimestamp = now
+        if (!canAllowHeadphoneCommand(SleepPlaybackPolicy.HeadphoneCommand.PREVIOUS, context)) {
+            return
+        }
         if (onPrevListener != null) {
             onPrevListener?.invoke()
             return
@@ -160,7 +273,11 @@ object PlayerControlBridge {
         viewModelRef?.get()?.requestPreviousTrack()
     }
 
-    fun seekBy(offsetMs: Long) {
+    fun seekBy(offsetMs: Long, context: Context? = null) {
+        if (context != null) attachAppContext(context)
+        if (!canAllowHeadphoneCommand(SleepPlaybackPolicy.HeadphoneCommand.SEEK, context)) {
+            return
+        }
         if (onSeekByListener != null) {
             onSeekByListener?.invoke(offsetMs)
             return
@@ -178,7 +295,11 @@ object PlayerControlBridge {
         }
     }
 
-    fun seekTo(targetMs: Long) {
+    fun seekTo(targetMs: Long, context: Context? = null) {
+        if (context != null) attachAppContext(context)
+        if (!canAllowHeadphoneCommand(SleepPlaybackPolicy.HeadphoneCommand.SEEK, context)) {
+            return
+        }
         if (onSeekToListener != null) {
             onSeekToListener?.invoke(targetMs)
             return
@@ -196,6 +317,7 @@ object PlayerControlBridge {
         } else {
             exoPlayerRef?.get()?.stop()
         }
+        onPlayerStateChanged(false)
     }
 
     fun toggleSubtitles() {
@@ -268,7 +390,8 @@ object PlayerControlBridge {
         }
     }
 
-    fun onHeadsetHookClick() {
+    fun onHeadsetHookClick(context: Context? = null) {
+        if (context != null) attachAppContext(context)
         val now = System.currentTimeMillis()
         if (now - lastHookTimestamp < 75L) {
             // Deduplicate rapid dual dispatches of the same physical button press
@@ -280,25 +403,49 @@ object PlayerControlBridge {
         if (prefs != null && prefs.ignoreHeadsetButtons) {
             return
         }
+        // In sleep mode, allow headset hook ONLY for audio files (or to pause if somehow currently playing)
+        if (!isCurrentlyPlaying() && !canAllowHeadphoneCommand(SleepPlaybackPolicy.HeadphoneCommand.HEADSET_HOOK, context)) {
+            return
+        }
+
+        val wakeLock = try {
+            val pm = (context ?: appContextRef?.get())?.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AeroPlayer:HeadsetHook")?.apply {
+                setReferenceCounted(false)
+                acquire(1000L)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+
         hookClickCount++
         hookJob?.cancel()
         hookJob = bridgeScope.launch {
-            delay(300L) // Wait to differentiate single, double, or triple click on earbuds
-            val clicks = hookClickCount
-            hookClickCount = 0
-            when (clicks) {
-                1 -> playPause()
-                2 -> next()
-                3 -> prev()
-                else -> playPause()
+            try {
+                delay(300L) // Wait to differentiate single, double, or triple click on earbuds
+                val clicks = hookClickCount
+                hookClickCount = 0
+                when (clicks) {
+                    1 -> playPause(context)
+                    2 -> next(context)
+                    3 -> prev(context)
+                    else -> playPause(context)
+                }
+            } finally {
+                try {
+                    if (wakeLock?.isHeld == true) wakeLock.release()
+                } catch (_: Throwable) {}
             }
         }
     }
 
-    fun onHeadsetPluggedIn() {
+    fun onHeadsetPluggedIn(context: Context? = null) {
+        if (context != null) attachAppContext(context)
         val prefs = viewModelRef?.get()?.preferencesState?.value
-        if (prefs == null || prefs.resumeOnHeadsetInsertion) {
-            play()
+        if ((prefs == null || prefs.resumeOnHeadsetInsertion) &&
+            canAllowHeadphoneCommand(SleepPlaybackPolicy.HeadphoneCommand.HEADSET_PLUG_IN, context)
+        ) {
+            play(context)
         }
     }
 
@@ -306,4 +453,5 @@ object PlayerControlBridge {
         onVolumeKeyPressedListener?.invoke(isUp)
     }
 }
+
 

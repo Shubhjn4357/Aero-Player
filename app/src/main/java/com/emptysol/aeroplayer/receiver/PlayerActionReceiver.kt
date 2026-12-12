@@ -10,10 +10,10 @@ import com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge
 class PlayerActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         val action = intent?.action
-        
+
         if (action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
             // Earbuds or headphones unplugged / Bluetooth disconnected
-            PlayerControlBridge.pause()
+            PlayerControlBridge.pause(context)
             return
         }
 
@@ -21,23 +21,23 @@ class PlayerActionReceiver : BroadcastReceiver() {
             val state = intent.getIntExtra("state", -1)
             if (state == 0) {
                 // Headset unplugged
-                PlayerControlBridge.pause()
+                PlayerControlBridge.pause(context)
             } else if (state == 1) {
                 // Headset plugged in
-                PlayerControlBridge.onHeadsetPluggedIn()
+                PlayerControlBridge.onHeadsetPluggedIn(context)
             }
             return
         }
 
         when (action) {
-            ACTION_PLAY_PAUSE -> PlayerControlBridge.playPause()
-            ACTION_PLAY -> PlayerControlBridge.play()
-            ACTION_PAUSE -> PlayerControlBridge.pause()
-            ACTION_PREV -> PlayerControlBridge.prev()
-            ACTION_NEXT -> PlayerControlBridge.next()
-            ACTION_SEEK_FORWARD -> PlayerControlBridge.seekBy(10000L)
-            ACTION_SEEK_BACKWARD -> PlayerControlBridge.seekBy(-10000L)
-            ACTION_STOP -> PlayerControlBridge.pause()
+            ACTION_PLAY_PAUSE -> PlayerControlBridge.playPause(context)
+            ACTION_PLAY -> PlayerControlBridge.play(context)
+            ACTION_PAUSE -> PlayerControlBridge.pause(context)
+            ACTION_PREV -> PlayerControlBridge.prev(context)
+            ACTION_NEXT -> PlayerControlBridge.next(context)
+            ACTION_SEEK_FORWARD -> PlayerControlBridge.seekBy(10000L, context)
+            ACTION_SEEK_BACKWARD -> PlayerControlBridge.seekBy(-10000L, context)
+            ACTION_STOP -> PlayerControlBridge.pause(context)
         }
     }
 

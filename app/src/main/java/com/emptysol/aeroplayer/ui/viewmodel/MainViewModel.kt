@@ -469,6 +469,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             kotlinx.coroutines.delay(1200L)
             torrentEngineManager.startMonitoring()
         }
+        PlayerControlBridge.attachAppContext(application)
         PlayerControlBridge.viewModelRef = WeakReference(this)
         PlayerControlBridge.isPlayingListener = { playing ->
             _isPlaying.value = playing
@@ -722,6 +723,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setPlayingItem(item: MediaEntity?) {
         _currentPlayingItem.value = item
         _playbackTrigger.value = System.currentTimeMillis()
+        PlayerControlBridge.updateActiveMedia(
+            hasMedia = item != null,
+            isVideo = item?.isVideo ?: false,
+            uri = item?.uriString
+        )
         if (item != null) {
             val currentQueue = _playQueue.value
             val existingIndex = currentQueue.indexOfFirst { it.uriString == item.uriString }
@@ -769,6 +775,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentQueueIndex.value = safeIndex
         _currentPlayingItem.value = item
         _playbackTrigger.value = System.currentTimeMillis()
+        PlayerControlBridge.updateActiveMedia(hasMedia = true, isVideo = item.isVideo, uri = item.uriString)
     }
 
     fun autoLoadFolderToQueue(item: MediaEntity) {
@@ -787,6 +794,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentQueueIndex.value = newIndex
         _currentPlayingItem.value = item
         _playbackTrigger.value = System.currentTimeMillis()
+        PlayerControlBridge.updateActiveMedia(hasMedia = true, isVideo = item.isVideo, uri = item.uriString)
     }
 
     fun autoLoadAllMediaToQueue(isVideo: Boolean) {
@@ -843,6 +851,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearPlayingItem() {
         _currentPlayingItem.value = null
         _isPlaying.value = false
+        PlayerControlBridge.updateActiveMedia(hasMedia = false, isVideo = false, uri = null)
         PlayerControlBridge.onPlayerStateChanged(false)
     }
 
@@ -941,6 +950,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val nextItem = queue[nextIndex]
         _currentPlayingItem.value = nextItem
         _playbackTrigger.value = System.currentTimeMillis()
+        PlayerControlBridge.updateActiveMedia(hasMedia = true, isVideo = nextItem.isVideo, uri = nextItem.uriString)
+        if (!nextItem.isVideo && PlayerControlBridge.isEffectiveScreenAsleep(getApplication())) {
+            loadAudioTrackDirectWhileAsleep(nextItem)
+        }
         return nextItem
     }
 
@@ -960,7 +973,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val prevItem = queue[prevIndex]
         _currentPlayingItem.value = prevItem
         _playbackTrigger.value = System.currentTimeMillis()
+        PlayerControlBridge.updateActiveMedia(hasMedia = true, isVideo = prevItem.isVideo, uri = prevItem.uriString)
+        if (!prevItem.isVideo && PlayerControlBridge.isEffectiveScreenAsleep(getApplication())) {
+            loadAudioTrackDirectWhileAsleep(prevItem)
+        }
         return prevItem
+    }
+
+    private fun loadAudioTrackDirectWhileAsleep(item: MediaEntity) {
+        if (item.isVideo) return
+        val appCtx = getApplication<Application>()
+        val useVlc = PlayerControlBridge.activeEngineType == "VLC"
+        viewModelScope.launch(Dispatchers.Main) {
+            try {
+                if (useVlc) {
+                    vlcPlayer.markSwitchingMedia()
+                    vlcPlayer.loadMedia(
+                        uriString = item.uriString,
+                        path = item.path,
+                        initialSeekMs = 0L,
+                        hardwareAccelerated = false
+                    )
+                    lastLoadedEngineType = "VLC"
+                } else {
+                    val uri = com.emptysol.aeroplayer.util.ContentResolverUtils.resolvePlayableUri(
+                        appCtx,
+                        item.uriString,
+                        item.path
+                    )
+                    val mediaItem = androidx.media3.common.MediaItem.Builder()
+                        .setUri(uri)
+                        .setMediaId(item.uriString)
+                        .build()
+                    exoPlayer.setMediaItem(mediaItem)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
+                    lastLoadedEngineType = "ExoPlayer"
+                }
+                lastLoadedPlayerUri = item.uriString
+                _isPlaying.value = true
+                PlayerControlBridge.onPlayerStateChanged(true)
+                com.emptysol.aeroplayer.service.MediaPlaybackService.updateNotification(
+                    context = appCtx,
+                    item = item,
+                    isPlaying = true,
+                    seekButtonsEnabled = preferencesState.value.seekButtonsInNotification
+                )
+            } catch (t: Throwable) {
+                android.util.Log.e("MainViewModel", "Failed direct audio track switch while asleep: ${t.message}")
+            }
+        }
     }
 
     var sleepTimerJob: Job? = null

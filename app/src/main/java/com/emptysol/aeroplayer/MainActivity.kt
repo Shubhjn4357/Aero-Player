@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         CrashTracker.init(applicationContext)
+        PlayerControlBridge.attachAppContext(applicationContext)
 
         try {
             mainViewModel = androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java]
@@ -285,38 +286,38 @@ class MainActivity : ComponentActivity() {
         if (event.action == android.view.KeyEvent.ACTION_DOWN) {
             when (keyCode) {
                 android.view.KeyEvent.KEYCODE_HEADSETHOOK -> {
-                    PlayerControlBridge.onHeadsetHookClick()
+                    PlayerControlBridge.onHeadsetHookClick(applicationContext)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    PlayerControlBridge.playPause()
+                    PlayerControlBridge.playPause(applicationContext)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                    PlayerControlBridge.play()
+                    PlayerControlBridge.play(applicationContext)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_MEDIA_PAUSE,
                 android.view.KeyEvent.KEYCODE_MEDIA_STOP -> {
-                    PlayerControlBridge.pause()
+                    PlayerControlBridge.pause(applicationContext)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_MEDIA_NEXT,
                 android.view.KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> {
-                    PlayerControlBridge.next()
+                    PlayerControlBridge.next(applicationContext)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS,
                 android.view.KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> {
-                    PlayerControlBridge.prev()
+                    PlayerControlBridge.prev(applicationContext)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    PlayerControlBridge.seekBy(10000L)
+                    PlayerControlBridge.seekBy(10000L, applicationContext)
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    PlayerControlBridge.seekBy(-10000L)
+                    PlayerControlBridge.seekBy(-10000L, applicationContext)
                     return true
                 }
             }

@@ -5,11 +5,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -18,10 +21,12 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.media.session.MediaButtonReceiver
 import com.emptysol.aeroplayer.MainActivity
 import com.emptysol.aeroplayer.R
 import com.emptysol.aeroplayer.data.database.MediaEntity
+import com.emptysol.aeroplayer.player.SleepPlaybackPolicy
 import com.emptysol.aeroplayer.receiver.PlayerActionReceiver
 import com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge
 import kotlinx.coroutines.*
@@ -30,13 +35,84 @@ class MediaPlaybackService : Service() {
 
     private var mediaSession: MediaSessionCompat? = null
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var sleepAndHeadsetReceiverRegistered = false
+
+    private val sleepAndHeadsetReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val ctx = context ?: this@MediaPlaybackService
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    PlayerControlBridge.updateSleepState(true, ctx)
+                    val item = currentMediaItem
+                    val vm = PlayerControlBridge.viewModelRef?.get()
+                    val effectiveIsVideo = item?.isVideo ?: PlayerControlBridge.activeMediaIsVideo
+                    val isCasting = try {
+                        com.emptysol.aeroplayer.cast.CastManager.getInstance(ctx).sessionState.value.let {
+                            it.isConnected || it.isStreaming
+                        }
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    val keepCasting = vm?.preferencesState?.value?.keepCastingOnScreenSleep ?: false
+                    if (SleepPlaybackPolicy.shouldPauseOnScreenSleep(
+                            isVideo = effectiveIsVideo,
+                            isCastingActive = isCasting,
+                            keepCastingOnScreenSleep = keepCasting
+                        ) && PlayerControlBridge.isCurrentlyPlaying()
+                    ) {
+                        PlayerControlBridge.pause(ctx)
+                    }
+                    refreshMediaSessionActions(ctx)
+                }
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT -> {
+                    PlayerControlBridge.updateSleepState(false, ctx)
+                    refreshMediaSessionActions(ctx)
+                }
+                Intent.ACTION_HEADSET_PLUG -> {
+                    val state = intent.getIntExtra("state", -1)
+                    if (state == 0) {
+                        PlayerControlBridge.pause(ctx)
+                    } else if (state == 1) {
+                        PlayerControlBridge.onHeadsetPluggedIn(ctx)
+                    }
+                }
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
+                    PlayerControlBridge.pause(ctx)
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        PlayerControlBridge.attachAppContext(applicationContext)
         ensureNotificationChannel(this)
         initMediaSession()
+        registerSleepAndHeadsetReceiver()
+    }
+
+    private fun registerSleepAndHeadsetReceiver() {
+        if (sleepAndHeadsetReceiverRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_HEADSET_PLUG)
+                addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            }
+            ContextCompat.registerReceiver(
+                this,
+                sleepAndHeadsetReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            sleepAndHeadsetReceiverRegistered = true
+        } catch (_: Throwable) {
+        }
     }
 
     private fun initMediaSession() {
@@ -61,35 +137,35 @@ class MediaPlaybackService : Service() {
             setMediaButtonReceiver(mbrPendingIntent)
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
-                    PlayerControlBridge.play()
+                    PlayerControlBridge.play(this@MediaPlaybackService)
                 }
 
                 override fun onPause() {
-                    PlayerControlBridge.pause()
+                    PlayerControlBridge.pause(this@MediaPlaybackService)
                 }
 
                 override fun onSkipToNext() {
-                    PlayerControlBridge.next()
+                    PlayerControlBridge.next(this@MediaPlaybackService)
                 }
 
                 override fun onSkipToPrevious() {
-                    PlayerControlBridge.prev()
+                    PlayerControlBridge.prev(this@MediaPlaybackService)
                 }
 
                 override fun onSeekTo(pos: Long) {
-                    PlayerControlBridge.seekTo(pos)
+                    PlayerControlBridge.seekTo(pos, this@MediaPlaybackService)
                 }
 
                 override fun onFastForward() {
-                    PlayerControlBridge.seekBy(10000L)
+                    PlayerControlBridge.seekBy(10000L, this@MediaPlaybackService)
                 }
 
                 override fun onRewind() {
-                    PlayerControlBridge.seekBy(-10000L)
+                    PlayerControlBridge.seekBy(-10000L, this@MediaPlaybackService)
                 }
 
                 override fun onStop() {
-                    PlayerControlBridge.pause()
+                    PlayerControlBridge.pause(this@MediaPlaybackService)
                     stopSelf()
                 }
 
@@ -105,41 +181,41 @@ class MediaPlaybackService : Service() {
                         if (keyEvent.action == KeyEvent.ACTION_DOWN) {
                             when (keyEvent.keyCode) {
                                 KeyEvent.KEYCODE_HEADSETHOOK -> {
-                                    PlayerControlBridge.onHeadsetHookClick()
+                                    PlayerControlBridge.onHeadsetHookClick(this@MediaPlaybackService)
                                     return true
                                 }
                                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                                    PlayerControlBridge.playPause()
+                                    PlayerControlBridge.playPause(this@MediaPlaybackService)
                                     return true
                                 }
                                 KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                                    PlayerControlBridge.play()
+                                    PlayerControlBridge.play(this@MediaPlaybackService)
                                     return true
                                 }
                                 KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                                    PlayerControlBridge.pause()
+                                    PlayerControlBridge.pause(this@MediaPlaybackService)
                                     return true
                                 }
                                 KeyEvent.KEYCODE_MEDIA_NEXT,
                                 KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> {
-                                    PlayerControlBridge.next()
+                                    PlayerControlBridge.next(this@MediaPlaybackService)
                                     return true
                                 }
                                 KeyEvent.KEYCODE_MEDIA_PREVIOUS,
                                 KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> {
-                                    PlayerControlBridge.prev()
+                                    PlayerControlBridge.prev(this@MediaPlaybackService)
                                     return true
                                 }
                                 KeyEvent.KEYCODE_MEDIA_STOP -> {
-                                    PlayerControlBridge.pause()
+                                    PlayerControlBridge.pause(this@MediaPlaybackService)
                                     return true
                                 }
                                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                                    PlayerControlBridge.seekBy(10000L)
+                                    PlayerControlBridge.seekBy(10000L, this@MediaPlaybackService)
                                     return true
                                 }
                                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                                    PlayerControlBridge.seekBy(-10000L)
+                                    PlayerControlBridge.seekBy(-10000L, this@MediaPlaybackService)
                                     return true
                                 }
                             }
@@ -172,6 +248,7 @@ class MediaPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         isServiceRunning = true
+        PlayerControlBridge.attachAppContext(applicationContext)
         // Delegate media button intents from Bluetooth/earbuds to MediaSessionCompat
         MediaButtonReceiver.handleIntent(mediaSession, intent)
 
@@ -183,7 +260,11 @@ class MediaPlaybackService : Service() {
         }
 
         val item = currentMediaItem
-        val isPlaying = isPlaybackActive
+        val isPlaying = if (action == Intent.ACTION_MEDIA_BUTTON) {
+            PlayerControlBridge.isCurrentlyPlaying().also { isPlaybackActive = it }
+        } else {
+            isPlaybackActive
+        }
 
         if (item != null) {
             updateMediaSessionState(isPlaying)
@@ -225,15 +306,12 @@ class MediaPlaybackService : Service() {
 
     private fun updateMediaSessionState(isPlaying: Boolean) {
         val state = if (isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
-        val actions = PlaybackStateCompat.ACTION_PLAY or
-                PlaybackStateCompat.ACTION_PAUSE or
-                PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-                PlaybackStateCompat.ACTION_SEEK_TO or
-                PlaybackStateCompat.ACTION_FAST_FORWARD or
-                PlaybackStateCompat.ACTION_REWIND or
-                PlaybackStateCompat.ACTION_STOP
+        val item = currentMediaItem
+        val actions = SleepPlaybackPolicy.computeAllowedMediaSessionActions(
+            isScreenAsleep = PlayerControlBridge.isEffectiveScreenAsleep(this),
+            hasActiveMedia = item != null || PlayerControlBridge.hasActiveMedia,
+            isVideo = item?.isVideo ?: PlayerControlBridge.activeMediaIsVideo
+        )
 
         mediaSession?.setPlaybackState(
             PlaybackStateCompat.Builder()
@@ -242,12 +320,12 @@ class MediaPlaybackService : Service() {
                 .build()
         )
 
-        currentMediaItem?.let { item ->
+        currentMediaItem?.let { current ->
             val metaBuilder = android.support.v4.media.MediaMetadataCompat.Builder()
-                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_TITLE, item.title)
-                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_ARTIST, item.artist ?: "Aero Player")
-                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_ALBUM, item.album ?: "")
-                .putLong(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_DURATION, item.duration)
+                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_TITLE, current.title)
+                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_ARTIST, current.artist ?: "Aero Player")
+                .putString(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_ALBUM, current.album ?: "")
+                .putLong(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_DURATION, current.duration)
 
             cachedArtwork?.let { art ->
                 metaBuilder.putBitmap(android.support.v4.media.MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art)
@@ -259,6 +337,13 @@ class MediaPlaybackService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (sleepAndHeadsetReceiverRegistered) {
+            try {
+                unregisterReceiver(sleepAndHeadsetReceiver)
+            } catch (_: Throwable) {
+            }
+            sleepAndHeadsetReceiverRegistered = false
+        }
         serviceScope.cancel()
         mediaSession?.isActive = false
         mediaSession?.release()
@@ -298,12 +383,45 @@ class MediaPlaybackService : Service() {
             }
         }
 
+        fun refreshMediaSessionActions(context: Context?) {
+            val session = activeSession ?: return
+            val item = currentMediaItem
+            val state = if (isPlaybackActive) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
+            val actions = SleepPlaybackPolicy.computeAllowedMediaSessionActions(
+                isScreenAsleep = PlayerControlBridge.isEffectiveScreenAsleep(context),
+                hasActiveMedia = item != null || PlayerControlBridge.hasActiveMedia,
+                isVideo = item?.isVideo ?: PlayerControlBridge.activeMediaIsVideo
+            )
+            session.setPlaybackState(
+                PlaybackStateCompat.Builder()
+                    .setActions(actions)
+                    .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                    .build()
+            )
+        }
+
+        fun syncPlaybackState(context: Context?, isPlaying: Boolean) {
+            val ctx = context ?: return
+            val item = currentMediaItem ?: return
+            if (isPlaybackActive == isPlaying && activeSession != null) {
+                refreshMediaSessionActions(ctx)
+                return
+            }
+            updateNotification(
+                context = ctx,
+                item = item,
+                isPlaying = isPlaying,
+                seekButtonsEnabled = showSeekButtons
+            )
+        }
+
         fun updateNotification(
             context: Context,
             item: MediaEntity?,
             isPlaying: Boolean,
             seekButtonsEnabled: Boolean = true
         ) {
+            PlayerControlBridge.attachAppContext(context)
             currentMediaItem = item
             isPlaybackActive = isPlaying
             showSeekButtons = seekButtonsEnabled
@@ -311,15 +429,11 @@ class MediaPlaybackService : Service() {
             // Synchronize active MediaSession playback state with current playing/paused status
             activeSession?.let { session ->
                 val state = if (isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
-                val actions = PlaybackStateCompat.ACTION_PLAY or
-                        PlaybackStateCompat.ACTION_PAUSE or
-                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-                        PlaybackStateCompat.ACTION_SEEK_TO or
-                        PlaybackStateCompat.ACTION_FAST_FORWARD or
-                        PlaybackStateCompat.ACTION_REWIND or
-                        PlaybackStateCompat.ACTION_STOP
+                val actions = SleepPlaybackPolicy.computeAllowedMediaSessionActions(
+                    isScreenAsleep = PlayerControlBridge.isEffectiveScreenAsleep(context),
+                    hasActiveMedia = item != null || PlayerControlBridge.hasActiveMedia,
+                    isVideo = item?.isVideo ?: PlayerControlBridge.activeMediaIsVideo
+                )
 
                 session.setPlaybackState(
                     PlaybackStateCompat.Builder()

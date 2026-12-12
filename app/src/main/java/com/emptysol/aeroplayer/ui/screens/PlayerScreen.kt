@@ -185,12 +185,26 @@ fun PlayerScreen(
     var activePlayerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     var hasRenderedFirstVideoFrame by remember { mutableStateOf(false) }
     var blackScreenRecoveryStage by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var needsPostWakeFrameFlush by remember { mutableStateOf(false) }
+    var wakeRecoveryGeneration by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val latestEffectiveEngine by rememberUpdatedState(effectiveEngine)
     val latestActiveMediaItem by rememberUpdatedState(activeMediaItem)
     val latestPrefs by rememberUpdatedState(prefs)
     val latestIsInPipMode by rememberUpdatedState(isInPipMode)
     val latestPlayAsAudioOnly by rememberUpdatedState(playAsAudioOnly)
+    var isCastingActive by remember { mutableStateOf(false) }
+    var connectedCastDevice by remember { mutableStateOf<String?>(null) }
     val latestIsPipActive by rememberUpdatedState(isPipActive)
+    val latestIsCastingActive by rememberUpdatedState(isCastingActive)
+
+    LaunchedEffect(activeMediaItem.uriString, activeMediaItem.isVideo) {
+        com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.attachAppContext(context)
+        com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.updateActiveMedia(
+            hasMedia = true,
+            isVideo = activeMediaItem.isVideo,
+            uri = activeMediaItem.uriString
+        )
+    }
 
     // Forces PlayerView to detach and re-attach its SurfaceView/TextureView to ExoPlayer.
     // Needed after clearVideoSurface(), screen off/on, or MediaCodec recovery where pv.player === exoPlayer.
@@ -201,6 +215,120 @@ fun PlayerScreen(
                 pv.player = exoPlayer
                 pv.onResume()
             } catch (_: Throwable) {}
+        }
+    }
+
+    var exoWakeRecoveryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val launchExoWakeRecovery: (Boolean) -> Unit = { shouldAutoPlay ->
+        exoWakeRecoveryJob?.cancel()
+        exoWakeRecoveryJob = coroutineScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            try {
+                // Wait briefly for SurfaceView/TextureView surface recreation after screen-on / keyguard dismiss
+                var waited = 0L
+                while (waited < 550L) {
+                    val sv = activePlayerViewRef?.videoSurfaceView
+                    val ready = when (sv) {
+                        is android.view.SurfaceView -> sv.holder?.surface?.isValid == true
+                        is android.view.TextureView -> sv.isAvailable
+                        else -> activePlayerViewRef != null
+                    }
+                    if (ready) break
+                    kotlinx.coroutines.delay(35L)
+                    waited += 35L
+                }
+
+                if (latestActiveMediaItem.isVideo && !latestPlayAsAudioOnly) {
+                    hasRenderedFirstVideoFrame = false
+                    forceRebindExoSurface()
+                } else {
+                    activePlayerViewRef?.let { pv ->
+                        if (pv.player != exoPlayer) pv.player = exoPlayer
+                        pv.onResume()
+                    }
+                }
+
+                if (exoPlayer.playerError != null || exoPlayer.playbackState == Player.STATE_IDLE) {
+                    exoPlayer.prepare()
+                }
+
+                val shouldFlush = com.emptysol.aeroplayer.player.SleepPlaybackPolicy.shouldPerformWakeFrameFlush(
+                    isVideo = latestActiveMediaItem.isVideo,
+                    playAsAudioOnly = latestPlayAsAudioOnly,
+                    wasPlayingBeforeSleep = shouldAutoPlay,
+                    needsPostWakeFrameFlush = needsPostWakeFrameFlush
+                )
+
+                if (shouldAutoPlay) {
+                    if (shouldFlush) {
+                        needsPostWakeFrameFlush = false
+                        val resumePos = com.emptysol.aeroplayer.player.SleepPlaybackPolicy.computeWakeResumeSeekPositionMs(
+                            currentPositionMs = exoPlayer.currentPosition,
+                            lastKnownValidPositionMs = lastKnownValidPositionMs,
+                            durationMs = exoPlayer.duration
+                        )
+                        try {
+                            exoPlayer.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                            exoPlayer.seekTo(resumePos)
+                        } catch (_: Throwable) {
+                        } finally {
+                            try {
+                                exoPlayer.setSeekParameters(
+                                    if (latestPrefs.alwaysFastSeek) androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC
+                                    else androidx.media3.exoplayer.SeekParameters.EXACT
+                                )
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
+                    isPlaying = true
+                    viewModel.setPlayingState(true)
+                    com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(true)
+                    if (latestActiveMediaItem.isVideo && !latestPlayAsAudioOnly) {
+                        wakeRecoveryGeneration++
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    // Post-wake frame watchdog: if screen woke & playback started but first video frame did not paint,
+    // automatically perform a surface rebind + sync keyframe kick instead of staying stuck on old/black frame.
+    LaunchedEffect(wakeRecoveryGeneration) {
+        if (wakeRecoveryGeneration <= 0) return@LaunchedEffect
+        val curMedia = latestActiveMediaItem
+        if (!curMedia.isVideo || latestPlayAsAudioOnly) return@LaunchedEffect
+        kotlinx.coroutines.delay(950L)
+        if (!hasRenderedFirstVideoFrame && isPlaying && playbackErrorMsg == null) {
+            if (latestEffectiveEngine == "VLC") {
+                val resumePos = com.emptysol.aeroplayer.player.SleepPlaybackPolicy.computeWakeResumeSeekPositionMs(
+                    currentPositionMs = vlcPlayer.currentPositionMs,
+                    lastKnownValidPositionMs = lastKnownValidPositionMs,
+                    durationMs = vlcPlayer.durationMs
+                )
+                vlcPlayer.resumeAfterWake(shouldAutoPlay = true, fallbackPosMs = resumePos)
+            } else {
+                forceRebindExoSurface()
+                val resumePos = com.emptysol.aeroplayer.player.SleepPlaybackPolicy.computeWakeResumeSeekPositionMs(
+                    currentPositionMs = exoPlayer.currentPosition,
+                    lastKnownValidPositionMs = lastKnownValidPositionMs,
+                    durationMs = exoPlayer.duration
+                )
+                try {
+                    exoPlayer.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                    exoPlayer.seekTo(resumePos)
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
+                } catch (_: Throwable) {
+                } finally {
+                    try {
+                        exoPlayer.setSeekParameters(
+                            if (latestPrefs.alwaysFastSeek) androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC
+                            else androidx.media3.exoplayer.SeekParameters.EXACT
+                        )
+                    } catch (_: Throwable) {}
+                }
+            }
         }
     }
 
@@ -383,14 +511,30 @@ fun PlayerScreen(
             val curPrefs = latestPrefs
 
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-                val isAudio = !curMedia.isVideo || latestPlayAsAudioOnly
+                val isAudio = !curMedia.isVideo
+                val isAsleep = com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.isEffectiveScreenAsleep(context)
                 val bgModeNormalized = when (curPrefs.backgroundMode) {
                     "PLAY_BACKGROUND_AUDIO", "Play in Background" -> "PLAY_BACKGROUND_AUDIO"
                     "LAUNCH_PIP_MODE", "PiP" -> "LAUNCH_PIP_MODE"
                     else -> "STOP_PLAYBACK"
                 }
-                val shouldPlayBackground = isAudio || bgModeNormalized == "PLAY_BACKGROUND_AUDIO" ||
-                        (bgModeNormalized == "LAUNCH_PIP_MODE" && curMedia.isVideo && inPip)
+                val pauseForSleep = isAsleep && com.emptysol.aeroplayer.player.SleepPlaybackPolicy.shouldPauseOnScreenSleep(
+                    isVideo = curMedia.isVideo,
+                    isCastingActive = latestIsCastingActive,
+                    keepCastingOnScreenSleep = curPrefs.keepCastingOnScreenSleep
+                )
+                val shouldPlayBackground = !pauseForSleep && (
+                    isAudio ||
+                        (!isAsleep && (latestPlayAsAudioOnly || bgModeNormalized == "PLAY_BACKGROUND_AUDIO")) ||
+                        (!isAsleep && bgModeNormalized == "LAUNCH_PIP_MODE" && curMedia.isVideo && inPip)
+                    )
+
+                if (curMedia.isVideo && !latestPlayAsAudioOnly) {
+                    needsPostWakeFrameFlush = true
+                    if (curEngine == "VLC") {
+                        vlcPlayer.markWakeFrameFlushNeeded()
+                    }
+                }
 
                 if (!shouldPlayBackground) {
                     activePlayerViewRef?.onPause()
@@ -398,7 +542,7 @@ fun PlayerScreen(
                         if (vlcPlayer.isPlaying) wasPlayingBeforePause = true
                         vlcPlayer.pause()
                     } else {
-                        if (exoPlayer.isPlaying) wasPlayingBeforePause = true
+                        if (exoPlayer.isPlaying || exoPlayer.playWhenReady) wasPlayingBeforePause = true
                         exoPlayer.pause()
                     }
                     isPlaying = false
@@ -407,35 +551,55 @@ fun PlayerScreen(
                 }
             } else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 playbackErrorMsg = null
+                com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.updateSleepState(false, context)
+                val shouldAutoResume = !inPip && wasPlayingBeforePause &&
+                    !(curMedia.isVideo && com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.isEffectiveScreenAsleep(context))
+                if (shouldAutoResume) {
+                    wasPlayingBeforePause = false
+                }
                 if (curEngine == "VLC") {
-                    vlcPlayer.ensureInitializedAsync {
-                        vlcPlayer.refreshVideoSurface()
-                    }
-                    if (!inPip && wasPlayingBeforePause) {
-                        wasPlayingBeforePause = false
-                        vlcPlayer.play()
-                        isPlaying = true
-                        viewModel.setPlayingState(true)
-                        com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(true)
+                    val resumePos = com.emptysol.aeroplayer.player.SleepPlaybackPolicy.computeWakeResumeSeekPositionMs(
+                        currentPositionMs = vlcPlayer.currentPositionMs,
+                        lastKnownValidPositionMs = lastKnownValidPositionMs,
+                        durationMs = vlcPlayer.durationMs
+                    )
+                    if (curMedia.isVideo && !latestPlayAsAudioOnly) {
+                        hasRenderedFirstVideoFrame = false
+                        vlcPlayer.resumeAfterWake(shouldAutoPlay = shouldAutoResume, fallbackPosMs = resumePos)
+                        if (shouldAutoResume) {
+                            isPlaying = true
+                            viewModel.setPlayingState(true)
+                            com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(true)
+                            wakeRecoveryGeneration++
+                        }
+                    } else {
+                        vlcPlayer.ensureInitializedAsync {
+                            vlcPlayer.refreshVideoSurface()
+                        }
+                        if (shouldAutoResume) {
+                            vlcPlayer.play()
+                            isPlaying = true
+                            viewModel.setPlayingState(true)
+                            com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(true)
+                        }
                     }
                 } else {
                     if (curMedia.isVideo && !latestPlayAsAudioOnly) {
-                        forceRebindExoSurface()
+                        launchExoWakeRecovery(shouldAutoResume)
                     } else {
                         activePlayerViewRef?.let { pv ->
                             if (pv.player != exoPlayer) pv.player = exoPlayer
                             pv.onResume()
                         }
-                    }
-                    if (exoPlayer.playerError != null || exoPlayer.playbackState == Player.STATE_IDLE) {
-                        exoPlayer.prepare()
-                    }
-                    if (!inPip && wasPlayingBeforePause) {
-                        wasPlayingBeforePause = false
-                        exoPlayer.play()
-                        isPlaying = true
-                        viewModel.setPlayingState(true)
-                        com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(true)
+                        if (exoPlayer.playerError != null || exoPlayer.playbackState == Player.STATE_IDLE) {
+                            exoPlayer.prepare()
+                        }
+                        if (shouldAutoResume) {
+                            exoPlayer.play()
+                            isPlaying = true
+                            viewModel.setPlayingState(true)
+                            com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(true)
+                        }
                     }
                 }
             }
@@ -1067,28 +1231,50 @@ fun PlayerScreen(
 
     val resumeOrJumpStartPlayback: () -> Unit = {
         playbackErrorMsg = null
-        if (effectiveEngine == "VLC") {
-            if (vlcPlayer.isEndedState()) {
-                vlcPlayer.seekTo(0L, fast = true)
-            }
-            vlcPlayer.play()
-        } else {
-            activePlayerViewRef?.let { pv ->
-                if (pv.player != exoPlayer) {
-                    pv.player = exoPlayer
+        val sleepingBlockedVideo = activeMediaItem.isVideo &&
+            com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.isEffectiveScreenAsleep(context) &&
+            !(isCastingActive && prefs.keepCastingOnScreenSleep)
+        if (!sleepingBlockedVideo) {
+            if (effectiveEngine == "VLC") {
+                if (vlcPlayer.isEndedState()) {
+                    vlcPlayer.seekTo(0L, fast = true)
+                }
+                if (activeMediaItem.isVideo && !playAsAudioOnly && needsPostWakeFrameFlush) {
+                    needsPostWakeFrameFlush = false
+                    hasRenderedFirstVideoFrame = false
+                    val resumePos = com.emptysol.aeroplayer.player.SleepPlaybackPolicy.computeWakeResumeSeekPositionMs(
+                        currentPositionMs = vlcPlayer.currentPositionMs,
+                        lastKnownValidPositionMs = lastKnownValidPositionMs,
+                        durationMs = vlcPlayer.durationMs
+                    )
+                    vlcPlayer.resumeAfterWake(shouldAutoPlay = true, fallbackPosMs = resumePos)
+                    wakeRecoveryGeneration++
+                } else {
+                    vlcPlayer.play()
+                }
+            } else {
+                if (activeMediaItem.isVideo && !playAsAudioOnly && needsPostWakeFrameFlush) {
+                    launchExoWakeRecovery(true)
+                } else {
+                    activePlayerViewRef?.let { pv ->
+                        if (pv.player != exoPlayer) {
+                            pv.player = exoPlayer
+                        }
+                    }
+                    if (exoPlayer.playerError != null || exoPlayer.playbackState == Player.STATE_IDLE) {
+                        exoPlayer.prepare()
+                    }
+                    if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                        exoPlayer.seekTo(0)
+                    }
+                    exoPlayer.playWhenReady = true
+                    exoPlayer.play()
                 }
             }
-            if (exoPlayer.playerError != null || exoPlayer.playbackState == Player.STATE_IDLE) {
-                exoPlayer.prepare()
-            }
-            if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                exoPlayer.seekTo(0)
-            }
-            exoPlayer.play()
+            isPlaying = true
+            viewModel.setPlayingState(true)
+            com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(true)
         }
-        isPlaying = true
-        viewModel.setPlayingState(true)
-        com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(true)
     }
 
     val pausePlayback: () -> Unit = {
@@ -1351,8 +1537,6 @@ fun PlayerScreen(
     var showAudioSubtitleSelectorSheet by remember { mutableStateOf(false) }
     var showCastControlSheet by remember { mutableStateOf(false) }
     var showVideoPointsBottomSheet by remember { mutableStateOf(false) }
-    var isCastingActive by remember { mutableStateOf(false) }
-    var connectedCastDevice by remember { mutableStateOf<String?>(null) }
 
     var customPrologueSec by remember { mutableStateOf<Int?>(null) }
     var customPostCreditSec by remember { mutableStateOf<Int?>(null) }
@@ -1458,9 +1642,18 @@ fun PlayerScreen(
             override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
                 when (intent?.action) {
                     android.content.Intent.ACTION_SCREEN_OFF -> {
-                        val isBackgroundAudioAllowed = prefs.backgroundMode == "PLAY_BACKGROUND_AUDIO" ||
-                                prefs.backgroundMode == "Play in Background" ||
-                                !activeMediaItem.isVideo || playAsAudioOnly
+                        com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.updateSleepState(true, context)
+                        val shouldPauseForSleep = com.emptysol.aeroplayer.player.SleepPlaybackPolicy.shouldPauseOnScreenSleep(
+                            isVideo = activeMediaItem.isVideo,
+                            isCastingActive = isCastingActive,
+                            keepCastingOnScreenSleep = prefs.keepCastingOnScreenSleep
+                        )
+                        if (activeMediaItem.isVideo && !playAsAudioOnly) {
+                            needsPostWakeFrameFlush = true
+                            if (effectiveEngine == "VLC") {
+                                vlcPlayer.markWakeFrameFlushNeeded()
+                            }
+                        }
                         if (isCastingActive && prefs.keepCastingOnScreenSleep) {
                             if (effectiveEngine == "VLC") {
                                 if (!vlcPlayer.isPlaying) vlcPlayer.play()
@@ -1468,36 +1661,55 @@ fun PlayerScreen(
                                 if (!exoPlayer.isPlaying) exoPlayer.play()
                             }
                             isPlaying = true
-                        } else if (!isBackgroundAudioAllowed) {
-                            // Video playback should pause on screen sleep/off
+                        } else if (shouldPauseForSleep) {
+                            // Video playback MUST pause on screen sleep/off so headphones cannot play video while asleep
                             if (effectiveEngine == "VLC") {
                                 if (vlcPlayer.isPlaying) wasPlayingBeforePause = true
                                 vlcPlayer.pause()
                             } else {
-                                if (exoPlayer.isPlaying) wasPlayingBeforePause = true
+                                if (exoPlayer.isPlaying || exoPlayer.playWhenReady) wasPlayingBeforePause = true
                                 exoPlayer.pause()
                             }
                             isPlaying = false
                             viewModel.setPlayingState(false)
                             com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(false)
-                        } else {
-                            // Background audio allowed for video:
-                            // Clear video surface so MediaCodec does not attempt decoding to destroyed surface
-                            if (activeMediaItem.isVideo && effectiveEngine == "ExoPlayer") {
-                                exoPlayer.clearVideoSurface()
-                            }
                         }
                     }
                     android.content.Intent.ACTION_SCREEN_ON,
                     android.content.Intent.ACTION_USER_PRESENT -> {
+                        com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.updateSleepState(false, context)
                         playbackErrorMsg = null
+                        val isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                        val shouldRecoverOnUnlock = intent.action == android.content.Intent.ACTION_USER_PRESENT && isResumed
+                        val shouldAutoResume = shouldRecoverOnUnlock && wasPlayingBeforePause
+                        if (shouldAutoResume) {
+                            wasPlayingBeforePause = false
+                        }
                         if (effectiveEngine == "VLC") {
-                            vlcPlayer.ensureInitializedAsync {
-                                vlcPlayer.refreshVideoSurface()
+                            if (activeMediaItem.isVideo && !playAsAudioOnly && (shouldAutoResume || (shouldRecoverOnUnlock && isPlaying && !hasRenderedFirstVideoFrame))) {
+                                val resumePos = com.emptysol.aeroplayer.player.SleepPlaybackPolicy.computeWakeResumeSeekPositionMs(
+                                    currentPositionMs = vlcPlayer.currentPositionMs,
+                                    lastKnownValidPositionMs = lastKnownValidPositionMs,
+                                    durationMs = vlcPlayer.durationMs
+                                )
+                                hasRenderedFirstVideoFrame = false
+                                vlcPlayer.resumeAfterWake(shouldAutoPlay = true, fallbackPosMs = resumePos)
+                                isPlaying = true
+                                viewModel.setPlayingState(true)
+                                com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.onPlayerStateChanged(true)
+                                wakeRecoveryGeneration++
+                            } else {
+                                vlcPlayer.ensureInitializedAsync {
+                                    vlcPlayer.refreshVideoSurface()
+                                }
                             }
                         } else {
                             if (activeMediaItem.isVideo && !playAsAudioOnly) {
-                                forceRebindExoSurface()
+                                if (shouldAutoResume || (shouldRecoverOnUnlock && isPlaying && !hasRenderedFirstVideoFrame)) {
+                                    launchExoWakeRecovery(true)
+                                } else {
+                                    forceRebindExoSurface()
+                                }
                             } else {
                                 activePlayerViewRef?.let { pv ->
                                     if (pv.player != exoPlayer) pv.player = exoPlayer

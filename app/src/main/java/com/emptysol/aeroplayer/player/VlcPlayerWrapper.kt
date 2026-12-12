@@ -132,6 +132,14 @@ class VlcPlayerWrapper(private val context: Context) {
     private var lastWindowHeight: Int = -1
     private var currentAspectRatio: String? = null
     private var currentScale: Float = 0f
+    @Volatile
+    private var needsWakeFrameFlush: Boolean = false
+    @Volatile
+    private var lastWakeRecoveryElapsedMs: Long = 0L
+
+    fun markWakeFrameFlushNeeded() {
+        needsWakeFrameFlush = true
+    }
 
     /**
      * Synchronously marks an outgoing track switch so any queued native LibVLC
@@ -816,41 +824,117 @@ class VlcPlayerWrapper(private val context: Context) {
     }
 
     fun refreshVideoSurface() {
+        refreshVideoSurfaceInternal(kickSeekOnResume = false, targetSeekMs = currentPositionMs)
+    }
+
+    private fun attachAvailableSurfaceOnMain(player: MediaPlayer) {
+        val layout = attachedLayout
         val surface = attachedSurfaceView
         val holder = attachedSurfaceHolder
-        val layout = attachedLayout
+        if (layout != null) {
+            if (player.vlcVout.areViewsAttached()) {
+                player.detachViews()
+            }
+            player.attachViews(layout, null, true, lastAttachedUseTextureView)
+            player.updateVideoSurfaces()
+            try {
+                player.setVideoTrackEnabled(true)
+            } catch (_: Exception) {}
+            layout.requestLayout()
+            layout.invalidate()
+        } else if (surface != null && (holder?.surface?.isValid == true || surface.holder.surface.isValid)) {
+            val vlcVout = player.vlcVout
+            if (vlcVout.areViewsAttached()) {
+                vlcVout.detachViews()
+            }
+            vlcVout.setVideoView(surface)
+            vlcVout.attachViews()
+            if (surface.width > 0 && surface.height > 0) {
+                lastWindowWidth = surface.width
+                lastWindowHeight = surface.height
+                vlcVout.setWindowSize(surface.width, surface.height)
+            }
+            player.updateVideoSurfaces()
+        } else {
+            player.updateVideoSurfaces()
+        }
+    }
+
+    private fun refreshVideoSurfaceInternal(kickSeekOnResume: Boolean, targetSeekMs: Long) {
         val player = mediaPlayer ?: return
         playerScope.launch(Dispatchers.Main) {
             try {
-                if (layout != null) {
-                    if (player.vlcVout.areViewsAttached()) {
-                        player.detachViews()
+                var waited = 0L
+                while (attachedLayout == null && attachedSurfaceView?.holder?.surface?.isValid != true && waited < 450L) {
+                    kotlinx.coroutines.delay(35L)
+                    waited += 35L
+                }
+                attachAvailableSurfaceOnMain(player)
+                if (kickSeekOnResume) {
+                    val resumePos = SleepPlaybackPolicy.computeWakeResumeSeekPositionMs(
+                        currentPositionMs = targetSeekMs,
+                        lastKnownValidPositionMs = currentPositionMs,
+                        durationMs = durationMs
+                    )
+                    kotlinx.coroutines.delay(75L)
+                    attachAvailableSurfaceOnMain(player)
+                    if (resumePos > 0L) {
+                        seekTo(resumePos, fast = true)
+                    } else if (player.isPlaying) {
+                        seekTo(0L, fast = true)
                     }
-                    player.attachViews(layout, null, true, lastAttachedUseTextureView)
-                    player.updateVideoSurfaces()
-                    try {
-                        player.setVideoTrackEnabled(true)
-                    } catch (_: Exception) {}
-                    layout.requestLayout()
-                    layout.invalidate()
-                } else if (surface != null && (holder?.surface?.isValid == true || surface.holder.surface.isValid)) {
-                    val vlcVout = player.vlcVout
-                    if (vlcVout.areViewsAttached()) {
-                        vlcVout.detachViews()
-                    }
-                    vlcVout.setVideoView(surface)
-                    vlcVout.attachViews()
-                    if (surface.width > 0 && surface.height > 0) {
-                        lastWindowWidth = surface.width
-                        lastWindowHeight = surface.height
-                        vlcVout.setWindowSize(surface.width, surface.height)
-                    }
-                    player.updateVideoSurfaces()
-                } else {
-                    player.updateVideoSurfaces()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error refreshing video surface", e)
+            }
+        }
+    }
+
+    /**
+     * Re-binds the LibVLC video surface before playback resumes after device sleep/unlock,
+     * then forces a fast keyframe seek so the vout never freezes on a stale frame.
+     */
+    fun resumeAfterWake(shouldAutoPlay: Boolean, fallbackPosMs: Long = currentPositionMs) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastWakeRecoveryElapsedMs < 220L && !shouldAutoPlay) {
+            return
+        }
+        lastWakeRecoveryElapsedMs = now
+        playerScope.launch(Dispatchers.Main) {
+            try {
+                ensureInitialized()
+                val player = mediaPlayer ?: return@launch
+                var waited = 0L
+                while (attachedLayout == null && attachedSurfaceView?.holder?.surface?.isValid != true && waited < 450L) {
+                    kotlinx.coroutines.delay(35L)
+                    waited += 35L
+                }
+                attachAvailableSurfaceOnMain(player)
+                if (shouldAutoPlay) {
+                    needsWakeFrameFlush = false
+                    requestAudioFocus()
+                    registerNoisyReceiver()
+                    if (isEnded) {
+                        seekTo(0L, fast = true)
+                        isEnded = false
+                    }
+                    player.play()
+                    isPlaying = true
+                    onIsPlayingChanged?.invoke(true)
+                    onPlaybackStateChanged?.invoke(true, false)
+                    val resumePos = SleepPlaybackPolicy.computeWakeResumeSeekPositionMs(
+                        currentPositionMs = fallbackPosMs,
+                        lastKnownValidPositionMs = currentPositionMs,
+                        durationMs = durationMs
+                    )
+                    kotlinx.coroutines.delay(85L)
+                    attachAvailableSurfaceOnMain(player)
+                    if (resumePos > 0L) {
+                        seekTo(resumePos, fast = true)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error resuming LibVLC after wake", e)
             }
         }
     }
@@ -1299,10 +1383,15 @@ class VlcPlayerWrapper(private val context: Context) {
                 seekTo(0L, fast = true)
                 isEnded = false
             }
+            val shouldKickAfterWake = needsWakeFrameFlush
+            needsWakeFrameFlush = false
             mediaPlayer?.play()
             isPlaying = true
             onIsPlayingChanged?.invoke(true)
             onPlaybackStateChanged?.invoke(true, false)
+            if (shouldKickAfterWake) {
+                refreshVideoSurfaceInternal(kickSeekOnResume = true, targetSeekMs = currentPositionMs)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error triggering play()", e)
         }
