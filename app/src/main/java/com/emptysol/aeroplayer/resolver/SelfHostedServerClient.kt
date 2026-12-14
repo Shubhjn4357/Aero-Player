@@ -1013,19 +1013,18 @@ class SelfHostedServerClient(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val safeConfig = validatedConfig(config) ?: return@withContext Result.success(Unit)
         val headers = buildSeanimeHeaders(safeConfig)
-        val options = JSONObject()
+        val payload = JSONObject()
             .put("mediaId", mediaId)
             .put("kind", "mediastream")
             .put("episodeNumber", episodeNumber)
             .put("currentTime", currentTimeSec.coerceAtLeast(0))
             .put("duration", durationSec.coerceAtLeast(0))
-        val payload = JSONObject().put("options", options)
         runCatching {
             val req = Request.Builder()
                 .url("${safeConfig.baseUrl}/api/v1/continuity/item")
                 .header("Accept", "application/json")
                 .applyJellyfinHeaders(headers)
-                .patch(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
             httpClient.newCall(req).execute().close()
         }

@@ -92,10 +92,11 @@ fun AeroMangaReaderDialog(
                 .testTag("aero_manga_reader_dialog"),
             color = MaterialTheme.colorScheme.background
         ) {
+            val activeManga = selectedManga
             when {
-                inActiveReader && selectedManga != null -> {
+                activeManga != null && (pages.isNotEmpty() || selectedChapter != null) -> {
                     AeroActiveMangaPageViewer(
-                        manga = selectedManga,
+                        manga = activeManga,
                         chapters = chapters,
                         currentChapter = selectedChapter,
                         pages = pages,
@@ -107,11 +108,11 @@ fun AeroMangaReaderDialog(
                         onChangeLayout = { readerLayout = it },
                         onSelectChapter = onSelectChapter,
                         onMarkChapterRead = {
-                            selectedChapter?.let { ch -> onMarkChapterRead(selectedManga, ch) }
+                            selectedChapter?.let { ch -> onMarkChapterRead(activeManga, ch) }
                         },
                         onSavePageProgress = { pageIdx ->
                             onSavePageProgress(
-                                selectedManga.id,
+                                activeManga.id,
                                 selectedChapter?.id ?: "local_cbz",
                                 pageIdx
                             )
@@ -175,9 +176,9 @@ private fun AeroMangaLibraryBrowserView(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Manga Reader", fontWeight = FontWeight.ExtraBold)
+                        Text("Aero Manga Reader", fontWeight = FontWeight.ExtraBold)
                         Text(
-                            text = if (hasMangaServer) "Server Library & Local Comics" else "Local Comic & Manga Reader",
+                            text = if (hasMangaServer) "Server Manga + Local CBZ Archives" else "On-Device CBZ / ZIP Reader",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -219,14 +220,14 @@ private fun AeroMangaLibraryBrowserView(
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open Comic File", fontWeight = FontWeight.Bold)
+                    Text("Open Local CBZ / ZIP", fontWeight = FontWeight.Bold)
                 }
             }
 
             OutlinedTextField(
                 value = filterQuery,
                 onValueChange = { filterQuery = it },
-                placeholder = { Text("Search manga or comics...") },
+                placeholder = { Text("Search manga or local CBZ...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -256,7 +257,7 @@ private fun AeroMangaLibraryBrowserView(
                             modifier = Modifier.size(44.dp)
                         )
                         Text(
-                            text = "Open a CBZ/ZIP file or connect a Seanime server to start reading.",
+                            text = "Tap \"Open Local CBZ / ZIP\" or connect a Seanime server to read manga.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

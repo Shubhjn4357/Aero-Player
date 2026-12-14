@@ -70,14 +70,14 @@ import com.emptysol.aeroplayer.manga.*
 import com.emptysol.aeroplayer.openscreen.*
 import com.emptysol.aeroplayer.player.StreamHeaderRegistry
 import com.emptysol.aeroplayer.resolver.*
-import com.emptysol.aeroplayer.resolver.seanime.*
 import com.emptysol.aeroplayer.ui.components.*
-import com.emptysol.aeroplayer.ui.components.seanime.*
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 
@@ -92,9 +92,7 @@ fun DiscoverScreen(
     },
     onStreamTorrentSequential: (title: String, torrentOrMagnetUrl: String) -> Unit = { _, _ -> },
     onDownloadDirect: (title: String, downloadUrl: String) -> Unit,
-    onDownloadTorrent: (title: String, torrentOrMagnetUrl: String) -> Unit,
-    showBottomDock: Boolean = true,
-    initialCategory: DiscoverCategory? = null
+    onDownloadTorrent: (title: String, torrentOrMagnetUrl: String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -143,12 +141,8 @@ fun DiscoverScreen(
     val pendingIdentityReviews by pendingReviewsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val recentSyncRuns by recentSyncRunsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var activeTab by remember(initialCategory) {
-        mutableStateOf(if (initialCategory != null) DiscoverAppTab.EXPLORE else DiscoverAppTab.HOME)
-    }
-    var selectedCategory by remember(initialCategory) {
-        mutableStateOf(initialCategory ?: DiscoverCategory.ALL)
-    }
+    var activeTab by remember { mutableStateOf(DiscoverAppTab.HOME) }
+    var selectedCategory by remember { mutableStateOf(DiscoverCategory.ALL) }
     var selectedProvider by remember { mutableStateOf(DiscoverProviderId.ALL_COMBINED) }
     var searchQuery by remember { mutableStateOf("") }
     var activeSearchQuery by remember { mutableStateOf("") }
@@ -192,14 +186,18 @@ fun DiscoverScreen(
     var isLoadingMetadataCandidates by remember { mutableStateOf(false) }
     var isSyncingCatalog by remember { mutableStateOf(false) }
 
-    var loadedItems by remember { mutableStateOf<List<DiscoverItem>>(emptyList()) }
+    var loadedItems by remember {
+        mutableStateOf(repository.getInstantInitialItems(DiscoverCategory.ALL, DiscoverProviderId.ALL_COMBINED))
+    }
     var serverStatuses by remember { mutableStateOf<List<DiscoverServerStatus>>(emptyList()) }
-    var tmdbActive by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(true) }
+    var tmdbActive by remember { mutableStateOf(repository.isTmdbConfigured()) }
+    var isLoading by remember { mutableStateOf(loadedItems.isEmpty()) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var currentPage by remember { mutableIntStateOf(1) }
     var hasMorePages by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
+    var feedGeneration by remember { mutableIntStateOf(0) }
 
     var selectedItemForSheet by remember { mutableStateOf<DiscoverItem?>(null) }
     var isFetchingDetail by remember { mutableStateOf(false) }
@@ -279,11 +277,6 @@ fun DiscoverScreen(
     var seanimeTorrentQueue by remember { mutableStateOf<List<SeanimeTorrentItem>>(emptyList()) }
     var seanimeAutoRules by remember { mutableStateOf<List<SeanimeAutoDownloaderRule>>(emptyList()) }
     var isLoadingSeanimeHub by remember { mutableStateOf(false) }
-    val seanimeState = rememberSeanimeDiscoverStateHolder(scope, context)
-    val seanimeLiveState by seanimeState.webSocketClient.liveState.collectAsStateWithLifecycle()
-    var showCommandPalette by remember { mutableStateOf(false) }
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    var activeOfflineSheetMode by remember { mutableStateOf<DiscoverDrawerSheetMode?>(null) }
 
     var showQuickConnectDialog by remember { mutableStateOf(false) }
     var quickConnectTargetUrl by remember { mutableStateOf("") }
@@ -420,13 +413,6 @@ fun DiscoverScreen(
     LaunchedEffect(connectedServers) {
         refreshConnectedServersHomeFeed()
         refreshSeanimeWorkspace()
-        seanimeState.syncServerConnection(connectedServers)
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            seanimeState.webSocketClient.disconnect()
-        }
     }
 
     fun refreshJellyfinActiveSessions() {
@@ -507,10 +493,11 @@ fun DiscoverScreen(
         }
     }
 
-    // Stagger AniList + TVMaze weekly airing schedule slightly after initial frame & primary feed
-    LaunchedEffect(Unit) {
-        delay(350L)
-        refreshWeeklySchedule(force = false)
+    // Load AniList + TVMaze weekly airing schedule lazily when Schedule tab is opened (avoids startup bursts)
+    LaunchedEffect(activeTab) {
+        if (activeTab == DiscoverAppTab.SCHEDULE && (airingSlots.isEmpty() || !airingTrackStore.isCacheFresh())) {
+            refreshWeeklySchedule(force = false)
+        }
     }
 
     // Load Media Graph (franchise relations, cast & studio credits), Jellyfin MediaSegments/PlaybackInfo & StreamResolverManager
@@ -525,7 +512,6 @@ fun DiscoverScreen(
             detailJfSegments = emptyList()
             detailJfPlaybackInfo = null
             isDetailJfPlayed = false
-            seanimeState.clearDetailTools()
         } else {
             activeMediaGraph = null
             isLoadingMediaGraph = true
@@ -533,7 +519,6 @@ fun DiscoverScreen(
             detailJfSegments = emptyList()
             detailJfPlaybackInfo = null
             isDetailJfPlayed = false
-            seanimeState.clearDetailTools()
             resolveStreamsForDetail(current)
             val jfIds = SelfHostedServerClient.extractJellyfinIds(current.id)
             if (jfIds != null) {
@@ -678,27 +663,6 @@ fun DiscoverScreen(
         }
     }
 
-    val safFolderScanLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { treeUri ->
-        if (treeUri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    treeUri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            val matchPool = (loadedItems + jfLibraryHomeItems).distinctBy { it.title }.map {
-                SeanimeMatchCandidate(
-                    id = it.id,
-                    title = it.title,
-                    year = it.year
-                )
-            }
-            seanimeState.scanSafFolder(treeUri, matchPool)
-        }
-    }
-
     // SAF AniFin Jellyfin Folder & NFO Manifest Export Launcher
     val exportAniFinManifestLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -734,49 +698,48 @@ fun DiscoverScreen(
         }
     }
 
-    // Fetch live open-source anime, web-series & movie news/events slightly staggered to avoid startup network bursts
-    LaunchedEffect(selectedNewsSubCategory) {
-        delay(500L)
+    // Fetch live open-source news/events lazily only when user selects the News category
+    LaunchedEffect(selectedCategory, selectedNewsSubCategory) {
+        if (selectedCategory != DiscoverCategory.NEWS_EVENTS) return@LaunchedEffect
         val fetchedNews = repository.loadNewsAndEvents(category = selectedNewsSubCategory)
         if (fetchedNews.isNotEmpty()) {
             newsArticles = fetchedNews
         }
     }
 
-    // Live 380ms search debounce so typing searches seamlessly across Anime, Manga, Series, Movies & Indexers
-    LaunchedEffect(searchQuery) {
-        val trimmed = searchQuery.trim()
-        if (trimmed.isBlank()) {
-            if (activeSearchQuery.isNotEmpty()) activeSearchQuery = ""
-            return@LaunchedEffect
-        }
-        delay(380L)
-        if (activeSearchQuery != trimmed) {
-            activeSearchQuery = trimmed
-        }
-    }
-
-    // Initial & filter-triggered load (Page 1)
+    // Initial & filter-triggered load (Page 1) with instant local/cache hydration
     LaunchedEffect(selectedCategory, selectedProvider, activeSearchQuery, selectedGenre, customPlugins) {
-        isLoading = true
+        val gen = ++feedGeneration
         errorMessage = null
+        loadMoreError = null
         currentPage = 1
         hasMorePages = true
-        if (activeSearchQuery.length >= 2) {
-            seanimeState.searchStandaloneMergedTorrents(
-                query = activeSearchQuery,
-                category = selectedCategory,
-                customPlugins = customPlugins
-            )
-        }
+        isLoadingMore = false
+
         val activeGenre = selectedGenre
         if (activeGenre != null && activeSearchQuery.isBlank()) {
+            isLoading = true
             val genreItems = repository.loadItemsByGenre(selectedCategory, activeGenre, page = 1)
+            if (gen != feedGeneration) return@LaunchedEffect
             loadedItems = genreItems
             hasMorePages = genreItems.isNotEmpty()
             errorMessage = if (genreItems.isEmpty()) "No titles found for ${activeGenre.name}." else null
             isLoading = false
         } else {
+            // Instant zero-latency frame-0 seed or cached feed so users never stare at a blank skeleton
+            val instant = repository.getInstantInitialItems(
+                category = selectedCategory,
+                provider = selectedProvider,
+                searchQuery = activeSearchQuery,
+                customPlugins = customPlugins
+            )
+            if (instant.isNotEmpty()) {
+                loadedItems = instant
+                isLoading = false
+            } else {
+                isLoading = true
+            }
+
             val res = repository.loadFeed(
                 category = selectedCategory,
                 provider = selectedProvider,
@@ -784,84 +747,100 @@ fun DiscoverScreen(
                 page = 1,
                 customPlugins = customPlugins
             )
-            loadedItems = res.items
+            if (gen != feedGeneration) return@LaunchedEffect
+            if (res.items.isNotEmpty() || instant.isEmpty()) {
+                loadedItems = res.items
+            }
             serverStatuses = res.serverStatuses
             tmdbActive = res.tmdbActive
-            errorMessage = res.errorMessage
-            hasMorePages = res.items.isNotEmpty()
+            errorMessage = if (loadedItems.isEmpty()) res.errorMessage else null
+            hasMorePages = loadedItems.isNotEmpty() && selectedCategory != DiscoverCategory.BLENDER_4K
             isLoading = false
 
-            // Proactively prefetch adjacent categories only after UI settles and Battery Saver is off
+            // Gently pre-warm Page 2 of the active feed so scrolling down loads Page 2 instantly
             if (activeSearchQuery.isBlank() &&
-                res.items.isNotEmpty() &&
+                loadedItems.isNotEmpty() &&
+                hasMorePages &&
                 !com.emptysol.aeroplayer.core.BatterySaverPolicy.isEnabledFlow.value
             ) {
-                delay(2000L)
-                val nextCats = DiscoverCategory.entries.filter { it != selectedCategory }.take(2)
-                repository.prefetchCategories(nextCats, selectedProvider)
-                res.items.firstOrNull()?.let { repository.prefetchItemDetails(it) }
+                delay(1_200L)
+                if (gen == feedGeneration) {
+                    repository.prefetchNextPage(
+                        category = selectedCategory,
+                        provider = selectedProvider,
+                        nextPage = 2,
+                        customPlugins = customPlugins
+                    )
+                }
             }
         }
     }
 
-    // Load-on-demand pagination function
+    // Load-on-demand pagination function with race guard & transient-error retry
     fun loadNextPage() {
         if (isLoading || isLoadingMore || !hasMorePages) return
+        val requestGen = feedGeneration
         val nextPage = currentPage + 1
         isLoadingMore = true
+        loadMoreError = null
         scope.launch {
-            val activeGenre = selectedGenre
-            if (activeGenre != null && activeSearchQuery.isBlank()) {
-                val moreGenre = repository.loadItemsByGenre(selectedCategory, activeGenre, page = nextPage)
-                if (moreGenre.isEmpty()) {
-                    hasMorePages = false
-                } else {
-                    val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + moreGenre)
-                    if (combined.size <= loadedItems.size && nextPage >= 3) hasMorePages = false
-                    loadedItems = combined
-                    currentPage = nextPage
-                }
-            } else {
-                val res = repository.loadFeed(
-                    category = selectedCategory,
-                    provider = selectedProvider,
-                    searchQuery = activeSearchQuery,
-                    page = nextPage,
-                    customPlugins = customPlugins
-                )
-                if (res.items.isEmpty()) {
-                    hasMorePages = false
-                } else {
-                    val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + res.items)
-                    if (combined.size <= loadedItems.size && nextPage >= 3) {
+            try {
+                val activeGenre = selectedGenre
+                if (activeGenre != null && activeSearchQuery.isBlank()) {
+                    val moreGenre = repository.loadItemsByGenre(selectedCategory, activeGenre, page = nextPage)
+                    if (requestGen != feedGeneration) return@launch
+                    if (moreGenre.isEmpty()) {
                         hasMorePages = false
+                    } else {
+                        val prevCount = loadedItems.size
+                        val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + moreGenre)
+                        loadedItems = combined
+                        currentPage = nextPage
+                        if (combined.size <= prevCount && nextPage >= 3) {
+                            hasMorePages = false
+                        }
                     }
-                    loadedItems = combined
-                    currentPage = nextPage
+                } else {
+                    val res = repository.loadFeed(
+                        category = selectedCategory,
+                        provider = selectedProvider,
+                        searchQuery = activeSearchQuery,
+                        page = nextPage,
+                        customPlugins = customPlugins
+                    )
+                    if (requestGen != feedGeneration) return@launch
+                    if (res.items.isEmpty()) {
+                        val allOffline = res.serverStatuses.isNotEmpty() && res.serverStatuses.all { !it.isOnline }
+                        if (allOffline) {
+                            loadMoreError = "Couldn't load page $nextPage"
+                        } else {
+                            hasMorePages = false
+                        }
+                    } else {
+                        val prevCount = loadedItems.size
+                        val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + res.items)
+                        loadedItems = combined
+                        currentPage = nextPage
+                        if (combined.size <= prevCount && nextPage >= 4) {
+                            hasMorePages = false
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                if (requestGen == feedGeneration) {
+                    loadMoreError = "Couldn't load page $nextPage"
+                }
+            } finally {
+                if (requestGen == feedGeneration) {
+                    isLoadingMore = false
                 }
             }
-            isLoadingMore = false
         }
     }
 
     fun openDetailSheet(item: DiscoverItem) {
         selectedItemForSheet = item
         isFetchingDetail = true
-        seanimeState.clearDetailTools()
-        if (item.isAnime) {
-            val malId = Regex("jikan_(\\d+)").find(item.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            if (malId != null && malId > 0) {
-                seanimeState.loadJikanFillerForMalId(malId)
-            }
-        }
-        val activeSrv = seanimeState.activeSeanimeServer(connectedServers)
-        if (activeSrv == null) {
-            seanimeState.searchStandaloneMergedTorrents(
-                query = item.title,
-                category = item.category,
-                customPlugins = customPlugins
-            )
-        }
         scope.launch {
             val jfIds = SelfHostedServerClient.extractJellyfinIds(item.id)
             val enriched = if (jfIds != null && item.isSeries && item.seasons.isEmpty()) {
@@ -933,25 +912,6 @@ fun DiscoverScreen(
                     sourceUri = streamUrl
                 )
             }
-            val epMatch = Regex("(?:Ep|E)\\s*(\\d+)", RegexOption.IGNORE_CASE).find(title)
-                ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-            val explicitMediaId = SelfHostedServerClient.extractSeanimeIds(item.id)?.second
-                ?: item.id.filter { it.isDigit() }.toIntOrNull()
-                ?: item.title.hashCode()
-            seanimeState.offlineRepo?.recordContinuity(
-                mediaId = explicitMediaId,
-                title = item.title,
-                episodeNumber = epMatch,
-                currentTimeSec = 18.0,
-                durationSec = 100.0,
-                streamOrPath = streamUrl,
-                posterUrl = item.posterUrl,
-                kind = if (streamUrl.startsWith("content:", true)) {
-                    SeanimeContinuityKind.DIRECTSTREAM
-                } else {
-                    SeanimeContinuityKind.ONLINESTREAM
-                }
-            )
         }
         onPlayStream(title, streamUrl, subtitleUrl)
     }
@@ -1046,98 +1006,24 @@ fun DiscoverScreen(
         (watchlistItems.map { it.id } + watchlistItems.map { it.canonicalKey }).toSet()
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            AeroDiscoverMinimalDrawer(
-                activeTab = activeTab,
-                selectedProvider = selectedProvider,
-                aniListUsername = seanimeState.aniListUsername,
-                localLibraryCount = seanimeState.localLibraryItems.size,
-                continuityCount = seanimeState.continuityItems.size,
-                playlistCount = seanimeState.playlists.size,
-                autoRuleCount = seanimeState.offlineAutoRules.size,
-                onSelectTab = { tab ->
-                    activeTab = tab
-                    scope.launch { drawerState.close() }
-                },
-                onSelectIndexer = { prov ->
-                    selectedProvider = prov
-                },
-                onOpenOfflineSheet = { mode ->
-                    activeOfflineSheetMode = mode
-                    scope.launch { drawerState.close() }
-                },
-                onOpenMangaReader = {
-                    scope.launch { drawerState.close() }
-                    refreshServerMangaLibrary()
-                    showMangaReaderDialog = true
-                },
-                onOpenCommandPalette = {
-                    scope.launch { drawerState.close() }
-                    showCommandPalette = true
-                },
-                onOpenTorrents = {
-                    scope.launch { drawerState.close() }
-                    onOpenTorrents()
-                },
-                onSwitchToPlayer = {
-                    scope.launch { drawerState.close() }
-                    onSwitchToLibrary()
-                }
-            )
-        }
-    ) {
-        Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("discover_screen_root"),
-            containerColor = MaterialTheme.colorScheme.background,
-            topBar = {
-                AeroDiscoverUnifiedTopBar(
-                    activeTab = activeTab,
-                    aniListUsername = seanimeState.aniListUsername,
-                    isSearchVisible = isSearchExpanded || searchQuery.isNotBlank(),
-                    searchQuery = searchQuery,
-                    onOpenMenuDrawer = { scope.launch { drawerState.open() } },
-                    onToggleSearch = {
-                        isSearchExpanded = !isSearchExpanded
-                        if (!isSearchExpanded && searchQuery.isNotEmpty()) {
-                            searchQuery = ""
-                            activeSearchQuery = ""
-                        }
-                    },
-                    onSearchQueryChange = { searchQuery = it },
-                    onSubmitSearch = {
-                        val trimmed = searchQuery.trim()
-                        activeSearchQuery = trimmed
-                        focusManager.clearFocus()
-                        if (trimmed.length >= 2) {
-                            scope.launch { personalLibraryRepo.recordSearchQuery(trimmed) }
-                        }
-                    },
-                    onClearSearch = {
-                        searchQuery = ""
-                        activeSearchQuery = ""
-                    },
-                    onSwitchToLibrary = onSwitchToLibrary
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("discover_screen_root"),
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                DiscoverFloatingBottomDock(
+                    selectedTab = activeTab,
+                    watchlistCount = watchlistItems.size,
+                    onSelectTab = { tab -> activeTab = tab }
                 )
-            },
-            bottomBar = {
-                if (showBottomDock) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        DiscoverFloatingBottomDock(
-                            selectedTab = activeTab,
-                            watchlistCount = watchlistItems.size,
-                            onSelectTab = { tab -> activeTab = tab }
-                        )
-                    }
-                }
             }
-        ) { innerPadding ->
+        }
+    ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1169,20 +1055,6 @@ fun DiscoverScreen(
                         jfLibraryHomeItems = jfLibraryHomeItems,
                         seerrTrendingItems = seerrTrendingItems,
                         seanimeMissingEpisodes = seanimeMissingEpisodes,
-                        seanimeContinuityItems = seanimeState.continuityItems,
-                        seanimeUpcomingEpisodes = seanimeState.upcomingEpisodes,
-                        seanimeMissedSequels = seanimeState.missedSequels,
-                        onResumeSeanimeContinuity = { cont, matched ->
-                            val srv = seanimeState.activeSeanimeServer(connectedServers)
-                            if (matched != null) {
-                                openDetailSheet(matched)
-                            } else if (srv != null && cont.filepath.isNotBlank()) {
-                                val enc = java.net.URLEncoder.encode(cont.filepath, "UTF-8")
-                                val streamUrl = "${srv.baseUrl.trimEnd('/')}/api/v1/mediastream/direct?path=$enc"
-                                StreamHeaderRegistry.registerHeaders(streamUrl, SelfHostedServerClient.buildSeanimeHeaders(srv))
-                                onPlayStream("Episode ${cont.episodeNumber}", streamUrl, null)
-                            }
-                        },
                         isLoadingServersFeed = isLoadingServersFeed,
                         onRefreshServersFeed = { refreshConnectedServersHomeFeed() },
                         onBrowseSelfHostedServer = { srv ->
@@ -1206,6 +1078,7 @@ fun DiscoverScreen(
                         isLoadingMore = isLoadingMore,
                         hasMorePages = hasMorePages,
                         currentPage = currentPage,
+                        loadMoreError = loadMoreError,
                         tmdbActive = tmdbActive,
                         errorMessage = errorMessage,
                         onSelectCategory = { selectedCategory = it },
@@ -1248,8 +1121,6 @@ fun DiscoverScreen(
                         },
                         onSwitchToLibrary = onSwitchToLibrary,
                         onOpenTorrents = onOpenTorrents,
-                        onOpenMenuDrawer = { scope.launch { drawerState.open() } },
-                        onOpenCommandPalette = { showCommandPalette = true },
                         onOpenMangaReader = {
                             refreshServerMangaLibrary()
                             showMangaReaderDialog = true
@@ -1275,15 +1146,6 @@ fun DiscoverScreen(
                             } else if (!entry.torrentUrl.isNullOrBlank()) {
                                 onStreamTorrentSequential(entry.title, entry.torrentUrl)
                             }
-                        },
-                        mergedSearchReleases = seanimeState.mergedIndexerResults,
-                        onStreamMergedRelease = { rel ->
-                            val target = rel.mergedMagnetUri.ifBlank { rel.torrentMirrorUrls.firstOrNull().orEmpty() }
-                            if (target.isNotBlank()) onStreamTorrentSequential(rel.parsedTitle.ifBlank { rel.title }, target)
-                        },
-                        onDownloadMergedRelease = { rel ->
-                            val target = rel.mergedMagnetUri.ifBlank { rel.torrentMirrorUrls.firstOrNull().orEmpty() }
-                            if (target.isNotBlank()) onDownloadTorrent(rel.parsedTitle.ifBlank { rel.title }, target)
                         },
                         onToggleWatchlist = { item ->
                             scope.launch { persistence.toggleWatchlist(item) }
@@ -1349,6 +1211,8 @@ fun DiscoverScreen(
                         isLoading = isLoading,
                         isLoadingMore = isLoadingMore,
                         hasMorePages = hasMorePages,
+                        currentPage = currentPage,
+                        loadMoreError = loadMoreError,
                         onSelectCategory = { selectedCategory = it },
                         onSelectProvider = { selectedProvider = it },
                         onSelectGenre = { genre -> selectedGenre = genre },
@@ -1650,53 +1514,6 @@ fun DiscoverScreen(
                                 }
                             }
                         },
-                        onDeleteSeanimeAutoRule = { rule ->
-                            val srv = seanimeState.activeSeanimeServer(connectedServers)
-                            if (srv != null) {
-                                scope.launch {
-                                    seanimeState.streamingService.deleteAutoDownloaderRule(srv, rule.id)
-                                        .onSuccess { refreshSeanimeWorkspace() }
-                                        .onFailure { err -> Toast.makeText(context, err.message ?: "Could not remove rule", Toast.LENGTH_SHORT).show() }
-                                }
-                            }
-                        },
-                        onSeanimeTorrentAction = { torrent, action ->
-                            val srv = seanimeState.activeSeanimeServer(connectedServers)
-                            if (srv != null) {
-                                scope.launch {
-                                    seanimeState.streamingService.performTorrentClientAction(srv, torrent.hash, action)
-                                        .onSuccess { refreshSeanimeWorkspace() }
-                                        .onFailure { err -> Toast.makeText(context, err.message ?: "Action failed", Toast.LENGTH_SHORT).show() }
-                                }
-                            }
-                        },
-                        seanimeState = seanimeState,
-                        seanimeLiveState = seanimeLiveState,
-                        onPlaySeanimeLibraryFile = { title, filePath ->
-                            val srv = seanimeState.activeSeanimeServer(connectedServers)
-                            if (srv != null) {
-                                val enc = java.net.URLEncoder.encode(filePath, "UTF-8")
-                                val streamUrl = "${srv.baseUrl.trimEnd('/')}/api/v1/mediastream/direct?path=$enc"
-                                StreamHeaderRegistry.registerHeaders(streamUrl, SelfHostedServerClient.buildSeanimeHeaders(srv))
-                                onPlayStream(title, streamUrl, null)
-                            }
-                        },
-                        onPlaySeanimePlaylist = { playlist ->
-                            val srv = seanimeState.activeSeanimeServer(connectedServers)
-                            val queue = playlist.episodes.mapNotNull { ep ->
-                                if (srv != null && ep.filePath.isNotBlank()) {
-                                    val enc = java.net.URLEncoder.encode(ep.filePath, "UTF-8")
-                                    val url = "${srv.baseUrl.trimEnd('/')}/api/v1/mediastream/direct?path=$enc"
-                                    StreamHeaderRegistry.registerHeaders(url, SelfHostedServerClient.buildSeanimeHeaders(srv))
-                                    "${ep.mediaTitle} - ${ep.displayTitle}" to url
-                                } else null
-                            }
-                            if (queue.isNotEmpty()) {
-                                onPlayStreamQueue(0, queue)
-                            } else {
-                                Toast.makeText(context, "Playlist has no directly playable episodes yet", Toast.LENGTH_SHORT).show()
-                            }
-                        },
                         onPickLocalAnimeFile = { importLocalVideosLauncher.launch(arrayOf("video/*")) },
                         onStageParsedAnimeInOrganizer = { parsed, matchedCatalog ->
                             val staged = AniFinOrganizerEngine.buildQueueItem(
@@ -1829,8 +1646,6 @@ fun DiscoverScreen(
                             refreshServerMangaLibrary()
                             showMangaReaderDialog = true
                         },
-                        onOpenMenuDrawer = { scope.launch { drawerState.open() } },
-                        onOpenOfflineSheet = { activeOfflineSheetMode = it },
                         onToggleJsonManifestEnabled = { id, enabled ->
                             serverAddonStore.toggleAddonEnabled(id, enabled)
                         },
@@ -1876,7 +1691,6 @@ fun DiscoverScreen(
                 }
             }
         }
-    }
     }
 
     // Detail Bottom Sheet (Refs 5 & 6 + Unified OpenScreen Tracking & Sub/Dub)
@@ -2182,108 +1996,14 @@ fun DiscoverScreen(
                     scope.launch {
                         selfHostedClient.updateSeanimeAniListEntry(srv, explicitId, status, progress = nextEp)
                             .onSuccess {
-                                Toast.makeText(context, "Saved ${status.label} (Ep $nextEp)", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Synced ${status.label} (Ep $nextEp) to server & AniList", Toast.LENGTH_SHORT).show()
                                 refreshConnectedServersHomeFeed()
                             }
                             .onFailure { err ->
-                                Toast.makeText(context, err.message ?: "Progress sync failed", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, err.message ?: "Server AniList sync failed", Toast.LENGTH_SHORT).show()
                             }
                     }
                 }
-            },
-            seanimeOnlineProviders = seanimeState.detailOnlineProviders,
-            seanimeOnlineEpisodes = seanimeState.detailOnlineEpisodes,
-            seanimeTorrentResults = seanimeState.detailTorrentResults,
-            seanimeFillerEpisodes = seanimeState.detailFillerEpisodes,
-            isLoadingSeanimeDetailTools = seanimeState.isLoadingDetailTools,
-            onLoadSeanimeOnlineEpisodes = { providerId, dubbed ->
-                val srv = seanimeState.activeSeanimeServer(connectedServers)
-                val explicitId = SelfHostedServerClient.extractSeanimeIds(detailItem.id)?.second
-                    ?: Regex("anilist[_:](\\d+)").find(detailItem.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                if (srv != null && explicitId != null) {
-                    seanimeState.loadOnlineEpisodes(srv, explicitId, providerId, dubbed)
-                } else {
-                    Toast.makeText(context, "Connect your anime server in Sources first", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onPlaySeanimeOnlineEpisode = { providerId, epNum, dubbed ->
-                val srv = seanimeState.activeSeanimeServer(connectedServers)
-                val explicitId = SelfHostedServerClient.extractSeanimeIds(detailItem.id)?.second
-                    ?: Regex("anilist[_:](\\d+)").find(detailItem.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                if (srv != null && explicitId != null) {
-                    scope.launch {
-                        val activeProv = providerId.ifBlank { seanimeState.detailOnlineProviders.firstOrNull()?.id.orEmpty() }
-                        seanimeState.streamingService.fetchOnlineStreamSources(srv, explicitId, epNum, activeProv, dubbed)
-                            .onSuccess { sources ->
-                                val first = sources.firstOrNull()
-                                if (first != null) {
-                                    if (first.headers.isNotEmpty()) {
-                                        StreamHeaderRegistry.registerHeaders(first.url, first.headers)
-                                    }
-                                    selectedItemForSheet = null
-                                    playItemWithTracking(
-                                        item = detailItem,
-                                        title = "${detailItem.title} • Ep $epNum",
-                                        streamUrl = first.url,
-                                        subtitleUrl = first.subtitles.firstOrNull()?.url,
-                                        allowSelfHostedLan = true
-                                    )
-                                } else {
-                                    Toast.makeText(context, "No online stream mirror available for Ep $epNum", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                            .onFailure { err ->
-                                Toast.makeText(context, err.message ?: "Failed to load online stream", Toast.LENGTH_SHORT).show()
-                            }
-                    }
-                }
-            },
-            onSearchSeanimeTorrents = { query, epNum ->
-                val srv = seanimeState.activeSeanimeServer(connectedServers)
-                if (srv != null) {
-                    seanimeState.searchAndRankTorrents(srv, query, epNum)
-                } else {
-                    seanimeState.searchStandaloneMergedTorrents(
-                        query = query,
-                        category = detailItem.category,
-                        customPlugins = customPlugins
-                    )
-                }
-            },
-            onStreamSeanimeTorrent = { cand ->
-                val target = cand.magnetLink.ifBlank { cand.downloadUrl }
-                if (target.isNotBlank()) {
-                    selectedItemForSheet = null
-                    onStreamTorrentSequential(cand.name, target)
-                } else {
-                    Toast.makeText(context, "Release has no magnet or download link", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onDownloadSeanimeTorrent = { cand ->
-                val target = cand.magnetLink.ifBlank { cand.downloadUrl }
-                if (target.isNotBlank()) {
-                    onDownloadTorrent(cand.name, target)
-                } else {
-                    Toast.makeText(context, "Release has no download link", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onSmartPlayBestRelease = { query, _ ->
-                seanimeState.playStandaloneBestRelease(
-                    title = detailItem.title,
-                    query = query,
-                    category = detailItem.category,
-                    customPlugins = customPlugins,
-                    debridAccounts = debridAccounts,
-                    cachedCloudTorrents = debridCloudTorrents,
-                    onDirectDebridStream = { title, url ->
-                        selectedItemForSheet = null
-                        playItemWithTracking(detailItem, title, url, null)
-                    },
-                    onLocalTorrentStream = { title, magnetOrTorrent ->
-                        selectedItemForSheet = null
-                        onStreamTorrentSequential(title, magnetOrTorrent)
-                    }
-                )
             }
         )
     }
@@ -2586,87 +2306,6 @@ fun DiscoverScreen(
             onDismiss = { showMangaReaderDialog = false }
         )
     }
-
-    if (showCommandPalette) {
-        AeroCommandPaletteSheet(
-            catalogItems = loadedItems,
-            serverLibraryItems = jfLibraryHomeItems,
-            onDismiss = { showCommandPalette = false },
-            onExecuteCommand = { action ->
-                when (action) {
-                    AeroQuickCommandAction.HOME -> activeTab = DiscoverAppTab.HOME
-                    AeroQuickCommandAction.EXPLORE -> activeTab = DiscoverAppTab.EXPLORE
-                    AeroQuickCommandAction.SCHEDULE -> activeTab = DiscoverAppTab.SCHEDULE
-                    AeroQuickCommandAction.WATCHLIST -> activeTab = DiscoverAppTab.WATCHLIST
-                    AeroQuickCommandAction.SOURCES -> activeTab = DiscoverAppTab.SOURCES
-                    AeroQuickCommandAction.PLAYLISTS -> activeTab = DiscoverAppTab.SOURCES
-                    AeroQuickCommandAction.MANGA -> {
-                        refreshServerMangaLibrary()
-                        showMangaReaderDialog = true
-                    }
-                    AeroQuickCommandAction.TORRENTS -> onOpenTorrents()
-                    AeroQuickCommandAction.LIBRARY -> onSwitchToLibrary()
-                }
-            },
-            onSearchCatalog = { q ->
-                searchQuery = q
-                activeSearchQuery = q
-                activeTab = DiscoverAppTab.EXPLORE
-            },
-            onSelectItem = { openDetailSheet(it) },
-            onStreamMagnet = { magnet -> onStreamTorrentSequential("Magnet Stream", magnet) }
-        )
-    }
-
-    activeOfflineSheetMode?.let { sheetMode ->
-        AeroOfflineWorkspaceSheet(
-            mode = sheetMode,
-            seanimeState = seanimeState,
-            catalogItems = loadedItems + jfLibraryHomeItems,
-            customPlugins = customPlugins,
-            onDismiss = { activeOfflineSheetMode = null },
-            onPickSafFolder = { safFolderScanLauncher.launch(null) },
-            onPlayLocalFile = { title, uriStr ->
-                activeOfflineSheetMode = null
-                onPlayStream(title, uriStr, null)
-            },
-            onOpenMangaArchive = { uriStr ->
-                activeOfflineSheetMode = null
-                runCatching { android.net.Uri.parse(uriStr) }.getOrNull()?.let { uri ->
-                    scope.launch {
-                        LocalCbzReaderEngine.inspectLocalCbz(context, uri, uriStr.substringAfterLast('/'))
-                            .onSuccess { (entry, parsedPages) ->
-                                selectedMangaEntry = entry
-                                mangaChapters = emptyList()
-                                selectedMangaChapter = null
-                                mangaPages = parsedPages
-                                showMangaReaderDialog = true
-                            }
-                    }
-                }
-            },
-            onPlayPlaylist = { pl ->
-                val pairs = pl.episodes.mapNotNull { ep ->
-                    ep.filePath.takeIf { it.isNotBlank() }?.let { ep.displayTitle to it }
-                }
-                if (pairs.isNotEmpty()) {
-                    activeOfflineSheetMode = null
-                    onPlayStreamQueue(0, pairs)
-                } else {
-                    Toast.makeText(context, "Playlist has no playable items yet", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onSearchTitle = { q ->
-                activeOfflineSheetMode = null
-                searchQuery = q
-                activeSearchQuery = q
-                activeTab = DiscoverAppTab.EXPLORE
-            },
-            onQueueTorrentDownload = { title, link ->
-                onDownloadTorrent(title, link)
-            }
-        )
-    }
 }
 
 /**
@@ -2686,10 +2325,6 @@ private fun DiscoverHomeTabContent(
     jfLibraryHomeItems: List<DiscoverItem>,
     seerrTrendingItems: List<DiscoverItem>,
     seanimeMissingEpisodes: List<SeanimeMissingEpisodeEntry>,
-    seanimeContinuityItems: List<SeanimeContinuityItem> = emptyList(),
-    seanimeUpcomingEpisodes: List<SeanimeUpcomingEpisode> = emptyList(),
-    seanimeMissedSequels: List<SeanimeMissedSequel> = emptyList(),
-    onResumeSeanimeContinuity: (SeanimeContinuityItem, DiscoverItem?) -> Unit = { _, _ -> },
     isLoadingServersFeed: Boolean,
     onRefreshServersFeed: () -> Unit,
     onBrowseSelfHostedServer: (SelfHostedServerConfig) -> Unit,
@@ -2703,6 +2338,7 @@ private fun DiscoverHomeTabContent(
     isLoadingMore: Boolean,
     hasMorePages: Boolean,
     currentPage: Int,
+    loadMoreError: String? = null,
     tmdbActive: Boolean,
     errorMessage: String?,
     onSelectCategory: (DiscoverCategory) -> Unit,
@@ -2718,75 +2354,176 @@ private fun DiscoverHomeTabContent(
     onClearSearch: () -> Unit,
     onSwitchToLibrary: () -> Unit,
     onOpenTorrents: () -> Unit,
-    onOpenMenuDrawer: () -> Unit = {},
-    onOpenCommandPalette: () -> Unit = {},
     onOpenMangaReader: () -> Unit = {},
     onOpenSourcesTab: () -> Unit,
     onOpenExploreCategory: (DiscoverCategory) -> Unit,
     onOpenDetail: (DiscoverItem) -> Unit,
     onQuickPlay: (DiscoverItem) -> Unit,
     onResumeWatchProgress: (DiscoverWatchProgress) -> Unit,
-    mergedSearchReleases: List<MergedTorrentRelease> = emptyList(),
-    onStreamMergedRelease: (MergedTorrentRelease) -> Unit = {},
-    onDownloadMergedRelease: (MergedTorrentRelease) -> Unit = {},
     onToggleWatchlist: (DiscoverItem) -> Unit,
     onLoadMore: () -> Unit
 ) {
     val listState = rememberLazyListState()
 
-    // Infinite scroll trigger when reaching within 2 items of the end
-    val shouldLoadMore by remember {
-        derivedStateOf {
+    // Reliable snapshotFlow infinite-scroll trigger: automatically re-arms after each page finishes loading
+    LaunchedEffect(
+        listState,
+        isLoading,
+        isLoadingMore,
+        hasMorePages,
+        loadMoreError,
+        currentPage,
+        selectedCategory,
+        activeSearchQuery
+    ) {
+        if (isLoading || isLoadingMore || !hasMorePages || loadMoreError != null || selectedCategory == DiscoverCategory.NEWS_EVENTS) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
             val layoutInfo = listState.layoutInfo
             val totalItems = layoutInfo.totalItemsCount
-            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            totalItems > 3 && lastVisibleIndex >= totalItems - 2
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            totalItems > 2 && lastVisibleIndex >= totalItems - 4
         }
+            .distinctUntilChanged()
+            .collect { nearEnd ->
+                if (nearEnd) {
+                    onLoadMore()
+                }
+            }
     }
 
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore && !isLoading && !isLoadingMore && hasMorePages && selectedCategory != DiscoverCategory.NEWS_EVENTS) {
-            onLoadMore()
-        }
+    val uniqueItems = remember(allItems) { allItems.distinctBy { it.id } }
+    val heroItem = remember(uniqueItems) {
+        uniqueItems.firstOrNull { it.backdropUrl != null || it.posterUrl != null }
     }
-
-    val heroItems = remember(allItems) {
-        allItems.filter { it.backdropUrl != null || it.posterUrl != null }.take(6)
+    val topRankedHits = remember(uniqueItems) {
+        uniqueItems.sortedByDescending { it.rating ?: 0f }.take(10)
     }
-    val topRankedHits = remember(allItems) {
-        allItems.sortedByDescending { it.rating ?: 0f }.take(10)
+    val movieItems = remember(uniqueItems) {
+        uniqueItems.filter { it.category == DiscoverCategory.MOVIES || it.category == DiscoverCategory.SCIFI_NOIR || it.category == DiscoverCategory.BLENDER_4K }.take(14)
     }
-    val blenderItems = remember(allItems) {
-        allItems.filter { it.category == DiscoverCategory.BLENDER_4K || it.providerId == DiscoverProviderId.BLENDER_OPEN }
+    val seriesItems = remember(uniqueItems) {
+        uniqueItems.filter { it.category == DiscoverCategory.WEB_SERIES }.take(14)
     }
-    val movieItems = remember(allItems) {
-        allItems.filter { it.category == DiscoverCategory.MOVIES || it.category == DiscoverCategory.SCIFI_NOIR || it.category == DiscoverCategory.BLENDER_4K }
+    val animeItems = remember(uniqueItems) {
+        uniqueItems.filter { it.category == DiscoverCategory.ANIME || it.category == DiscoverCategory.INDIE_ANIMATION }.take(14)
     }
-    val seriesItems = remember(allItems) {
-        allItems.filter { it.category == DiscoverCategory.WEB_SERIES || (it.isSeries && !it.isAnime) }
-    }
-    val animeItems = remember(allItems) {
-        allItems.filter { it.category == DiscoverCategory.ANIME || it.category == DiscoverCategory.INDIE_ANIMATION || it.isAnime }
-    }
-    val mangaItems = remember(allItems) {
-        allItems.filter { it.category == DiscoverCategory.MANGA }
-    }
+    val browseMoreRows = remember(uniqueItems) { uniqueItems.chunked(2) }
 
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("discover_feed_list"),
-        contentPadding = PaddingValues(bottom = 86.dp)
+        contentPadding = PaddingValues(bottom = 92.dp)
     ) {
-        // Primary Clean Category Filter Pills (All | Anime | Manga | Web-Series | Movies | News)
-        item {
+        // Clean, Calm Top Header & Dynamic Search Bar
+        item(key = "home_header", contentType = "header") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Aero Discover",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    )
+
+                    AeroModeSwitchPillBar(
+                        isDiscoverModeActive = true,
+                        onSelectPlayerMode = onSwitchToLibrary,
+                        onSelectDiscoverMode = {},
+                        modifier = Modifier.testTag("discover_switch_to_library")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AeroDynamicSearchBar(
+                        query = searchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        onSubmit = onSubmitSearch,
+                        onClear = onClearSearch,
+                        placeholder = "Search movies, series, anime...",
+                        inputTestTag = "discover_search_input",
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenMangaReader)
+                            .testTag("discover_open_manga_reader")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                contentDescription = "Aero Manga Reader",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenTorrents)
+                            .testTag("discover_open_torrents")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Downloading,
+                                contentDescription = "Torrents",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Streamlined Category Filter Pills
+        item(key = "home_categories", contentType = "chips") {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(CORE_DISCOVER_CATEGORIES) { cat ->
+                items(DiscoverCategory.entries, key = { it.name }) { cat ->
                     val isSelected = selectedCategory == cat
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -2799,39 +2536,32 @@ private fun DiscoverHomeTabContent(
                         Text(
                             text = cat.displayName,
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                         )
                     }
                 }
             }
         }
 
-        // Dedicated Open-Source News & Airing Events Hub when "News" category pill is selected (Ref 4)
+        // Dedicated News Hub when "News" category pill is selected
         if (selectedCategory == DiscoverCategory.NEWS_EVENTS) {
-            item {
+            item(key = "home_news_header", contentType = "header") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Anime, Series & Movie News",
+                        text = "News & Releases",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    Text(
-                        text = "Latest airing updates, episode countdowns, and studio news",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(DiscoverNewsCategory.entries) { newsCat ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(DiscoverNewsCategory.entries, key = { it.name }) { newsCat ->
                             val active = selectedNewsSubCategory == newsCat
                             Surface(
                                 shape = RoundedCornerShape(50),
@@ -2846,7 +2576,7 @@ private fun DiscoverHomeTabContent(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
                         }
@@ -2854,7 +2584,7 @@ private fun DiscoverHomeTabContent(
                 }
             }
 
-            items(newsArticles, key = { "news_full_${it.id}" }) { article ->
+            items(newsArticles.distinctBy { it.id }, key = { "news_full_${it.id}" }, contentType = { "news_card" }) { article ->
                 DiscoverNewsEventCard(
                     article = article,
                     onClick = { onSelectNewsArticle(article) },
@@ -2865,102 +2595,123 @@ private fun DiscoverHomeTabContent(
                     }
                 )
             }
-        } else if (isLoading && allItems.isEmpty()) {
-            item {
+        } else if (isLoading && uniqueItems.isEmpty()) {
+            item(key = "home_skeleton", contentType = "skeleton") {
                 DiscoverFullSkeletonPlaceholder()
             }
+        } else if (!errorMessage.isNullOrBlank() && uniqueItems.isEmpty()) {
+            item(key = "home_error_empty", contentType = "empty") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         } else {
-            // Single Cohesive Featured Hero Card with Overlapping Bottom "Watch Now" Pill CTA (Ref 4)
-            val primaryHero = heroItems.firstOrNull()
-            if (primaryHero != null && activeSearchQuery.isBlank()) {
-                item {
+            // 1. Clean Featured Spotlight Hero (only when browsing without search)
+            if (heroItem != null && activeSearchQuery.isBlank()) {
+                item(key = "home_hero", contentType = "hero") {
                     AeroHeroWatchNowSpotlight(
-                        title = primaryHero.title,
+                        title = heroItem.title,
                         subtitle = listOfNotNull(
-                            primaryHero.year?.toString(),
-                            primaryHero.category.displayName,
-                            primaryHero.durationLabel.takeIf { it.isNotBlank() }
+                            heroItem.year?.toString(),
+                            heroItem.category.displayName,
+                            heroItem.durationLabel.takeIf { it.isNotBlank() }
                         ).joinToString(" • "),
-                        posterOrBackdropUrl = primaryHero.posterUrl ?: primaryHero.backdropUrl,
-                        ratingText = primaryHero.rating?.let { String.format(java.util.Locale.US, "%.1f", it) },
-                        qualityBadge = primaryHero.bestSource?.qualityLabel,
-                        isInWatchlist = watchlistKeys.contains(primaryHero.canonicalKey) || watchlistKeys.contains(primaryHero.id),
-                        onWatchNow = { onQuickPlay(primaryHero) },
-                        onOpenDetails = { onOpenDetail(primaryHero) },
-                        onToggleWatchlist = { onToggleWatchlist(primaryHero) }
+                        posterOrBackdropUrl = heroItem.posterUrl ?: heroItem.backdropUrl,
+                        ratingText = heroItem.rating?.let { String.format(java.util.Locale.US, "%.1f", it) },
+                        qualityBadge = heroItem.bestSource?.qualityLabel,
+                        isInWatchlist = watchlistKeys.contains(heroItem.canonicalKey) || watchlistKeys.contains(heroItem.id),
+                        onWatchNow = { onQuickPlay(heroItem) },
+                        onOpenDetails = { onOpenDetail(heroItem) },
+                        onToggleWatchlist = { onToggleWatchlist(heroItem) }
                     )
                 }
             }
 
-            // Clean Home Showcase when viewing ALL without search query
+            // 2. Continue Watching (only shown when user has active watch progress)
+            if (watchProgressList.isNotEmpty() && activeSearchQuery.isBlank()) {
+                item(key = "home_continue_watching", contentType = "carousel") {
+                    DiscoverContinueWatchingSection(
+                        progressList = watchProgressList,
+                        onResume = onResumeWatchProgress
+                    )
+                }
+            }
+
+            // 3. Connected Personal Media Servers (only shown when a server is connected)
+            if (connectedServers.any { it.enabled } && activeSearchQuery.isBlank() && selectedCategory == DiscoverCategory.ALL) {
+                item(key = "home_connected_servers", contentType = "servers") {
+                    JellyfinDiscoverHomeSection(
+                        connectedServers = connectedServers,
+                        resumeAndNextUpItems = jfResumeAndNextUpItems,
+                        serverLibraryItems = jfLibraryHomeItems,
+                        seerrTrendingItems = seerrTrendingItems,
+                        seanimeMissingEpisodes = seanimeMissingEpisodes,
+                        isLoadingServersFeed = isLoadingServersFeed,
+                        watchlistKeys = watchlistKeys,
+                        onRefreshServersFeed = onRefreshServersFeed,
+                        onBrowseServer = onBrowseSelfHostedServer,
+                        onSelectMissingSeriesTitle = onSelectMissingSeriesTitle,
+                        onOpenDetail = onOpenDetail,
+                        onQuickPlay = onQuickPlay,
+                        onToggleWatchlist = onToggleWatchlist
+                    )
+                }
+            }
+
+            // 4. Clean Curated Carousels + Infinite-Scroll "Browse More" Grid in ALL mode
             if (selectedCategory == DiscoverCategory.ALL && activeSearchQuery.isBlank()) {
-                if (seanimeContinuityItems.isNotEmpty()) {
-                    item {
-                        AeroSeanimeContinuityStrip(
-                            continuityItems = seanimeContinuityItems,
-                            serverLibraryItems = jfLibraryHomeItems,
-                            onResumeItem = onResumeSeanimeContinuity
+                if (topRankedHits.isNotEmpty()) {
+                    item(key = "home_top_10", contentType = "carousel") {
+                        DiscoverCarouselSectionHeader(
+                            title = "Top 10 Ranked",
+                            subtitle = "",
+                            onSeeAll = { onOpenExploreCategory(DiscoverCategory.ALL) }
                         )
-                    }
-                } else if (watchProgressList.isNotEmpty()) {
-                    item {
-                        DiscoverContinueWatchingSection(
-                            progressList = watchProgressList,
-                            onResume = onResumeWatchProgress
-                        )
-                    }
-                }
-
-                if (animeItems.isNotEmpty()) {
-                    item {
-                        DiscoverHorizontalCarousel(
-                            title = "Anime • Trending & Airing",
-                            subtitle = "Live Jikan & AniList catalog with Smart Stream & Download",
-                            items = animeItems,
-                            watchlistKeys = watchlistKeys,
-                            onSeeAll = { onOpenExploreCategory(DiscoverCategory.ANIME) },
-                            onOpenDetail = onOpenDetail,
-                            onQuickPlay = onQuickPlay,
-                            onToggleWatchlist = onToggleWatchlist
-                        )
-                    }
-                }
-
-                if (mangaItems.isNotEmpty()) {
-                    item {
-                        DiscoverHorizontalCarousel(
-                            title = "Manga • Popular Reading",
-                            subtitle = "Top manga series + offline CBZ & server chapter reader",
-                            items = mangaItems,
-                            watchlistKeys = watchlistKeys,
-                            onSeeAll = { onOpenExploreCategory(DiscoverCategory.MANGA) },
-                            onOpenDetail = onOpenDetail,
-                            onQuickPlay = onQuickPlay,
-                            onToggleWatchlist = onToggleWatchlist
-                        )
-                    }
-                }
-
-                if (seriesItems.isNotEmpty()) {
-                    item {
-                        DiscoverHorizontalCarousel(
-                            title = "Web-Series • Popular Shows",
-                            subtitle = "Season & episode tracking with direct mirrors",
-                            items = seriesItems,
-                            watchlistKeys = watchlistKeys,
-                            onSeeAll = { onOpenExploreCategory(DiscoverCategory.WEB_SERIES) },
-                            onOpenDetail = onOpenDetail,
-                            onQuickPlay = onQuickPlay,
-                            onToggleWatchlist = onToggleWatchlist
-                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            itemsIndexed(topRankedHits, key = { idx, it -> "rank_${idx}_${it.id}" }) { index, item ->
+                                DiscoverRankedPosterCard(
+                                    item = item,
+                                    rankNumber = index + 1,
+                                    isInWatchlist = watchlistKeys.contains(item.canonicalKey),
+                                    onClick = { onOpenDetail(item) },
+                                    onQuickPlay = { onQuickPlay(item) },
+                                    onToggleWatchlist = { onToggleWatchlist(item) }
+                                )
+                            }
+                        }
                     }
                 }
 
                 if (movieItems.isNotEmpty()) {
-                    item {
+                    item(key = "home_movies_carousel", contentType = "carousel") {
                         DiscoverHorizontalCarousel(
-                            title = "Movies • Featured & 4K",
-                            subtitle = "Open 4K cinema, Archive classics & verified releases",
+                            title = "Movies",
+                            subtitle = "",
                             items = movieItems,
                             watchlistKeys = watchlistKeys,
                             onSeeAll = { onOpenExploreCategory(DiscoverCategory.MOVIES) },
@@ -2971,46 +2722,94 @@ private fun DiscoverHomeTabContent(
                     }
                 }
 
-                if (airingSlots.isNotEmpty()) {
-                    item {
-                        DiscoverAiringTodayStrip(
-                            slots = airingSlots,
-                            trackedKeys = trackedAiringKeys,
-                            onToggleTrack = onToggleTrackAiringSlot,
-                            onSearchSlotTitle = onSearchAiringTitle,
-                            onOpenFullSchedule = onOpenFullSchedule
+                if (seriesItems.isNotEmpty()) {
+                    item(key = "home_series_carousel", contentType = "carousel") {
+                        DiscoverHorizontalCarousel(
+                            title = "Web-Series & TV",
+                            subtitle = "",
+                            items = seriesItems,
+                            watchlistKeys = watchlistKeys,
+                            onSeeAll = { onOpenExploreCategory(DiscoverCategory.WEB_SERIES) },
+                            onOpenDetail = onOpenDetail,
+                            onQuickPlay = onQuickPlay,
+                            onToggleWatchlist = onToggleWatchlist
                         )
                     }
                 }
-            } else if (activeSearchQuery.isNotBlank()) {
-                item {
-                    AeroOrganizedSearchSections(
-                        query = activeSearchQuery,
-                        items = allItems,
-                        mergedReleases = mergedSearchReleases,
-                        watchlistKeys = watchlistKeys,
-                        onOpenDetail = onOpenDetail,
-                        onQuickPlay = onQuickPlay,
-                        onToggleWatchlist = onToggleWatchlist,
-                        onStreamRelease = onStreamMergedRelease,
-                        onDownloadRelease = onDownloadMergedRelease
-                    )
+
+                if (animeItems.isNotEmpty()) {
+                    item(key = "home_anime_carousel", contentType = "carousel") {
+                        DiscoverHorizontalCarousel(
+                            title = "Popular Anime",
+                            subtitle = "",
+                            items = animeItems,
+                            watchlistKeys = watchlistKeys,
+                            onSeeAll = { onOpenExploreCategory(DiscoverCategory.ANIME) },
+                            onOpenDetail = onOpenDetail,
+                            onQuickPlay = onQuickPlay,
+                            onToggleWatchlist = onToggleWatchlist
+                        )
+                    }
+                }
+
+                // Infinite-Scroll Vertical Grid so Page 2, 3, 4... appear immediately below as you scroll
+                if (browseMoreRows.isNotEmpty()) {
+                    item(key = "home_browse_more_header", contentType = "section_header") {
+                        DiscoverCarouselSectionHeader(
+                            title = "Browse More",
+                            subtitle = "${uniqueItems.size} titles • Page $currentPage",
+                            onSeeAll = { onOpenExploreCategory(DiscoverCategory.ALL) }
+                        )
+                    }
+
+                    itemsIndexed(
+                        items = browseMoreRows,
+                        key = { idx, pair -> "home_all_grid_${idx}_${pair.first().id}" },
+                        contentType = { _, _ -> "poster_grid_row" }
+                    ) { _, rowPair ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            for (item in rowPair) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    DiscoverRankedPosterCard(
+                                        item = item,
+                                        isInWatchlist = watchlistKeys.contains(item.canonicalKey),
+                                        cardWidth = Dp.Unspecified,
+                                        onClick = { onOpenDetail(item) },
+                                        onQuickPlay = { onQuickPlay(item) },
+                                        onToggleWatchlist = { onToggleWatchlist(item) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            if (rowPair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             } else {
-                // Filtered Single-Category 2-Column Grid inside Home
-                item {
+                // Filtered Category or Search Results 2-Column Grid
+                item(key = "home_filtered_header", contentType = "section_header") {
                     DiscoverCarouselSectionHeader(
-                        title = selectedCategory.displayName,
-                        subtitle = "${allItems.size} titles organized"
+                        title = if (activeSearchQuery.isNotBlank()) "Results for \"$activeSearchQuery\"" else selectedCategory.displayName,
+                        subtitle = "${uniqueItems.size} titles"
                     )
                 }
 
-                val chunked = if (activeSearchQuery.isBlank()) allItems.chunked(2) else emptyList()
-                items(chunked) { rowPair ->
+                itemsIndexed(
+                    items = browseMoreRows,
+                    key = { idx, pair -> "home_cat_grid_${idx}_${pair.first().id}" },
+                    contentType = { _, _ -> "poster_grid_row" }
+                ) { _, rowPair ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                            .padding(horizontal = 16.dp, vertical = 5.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         for (item in rowPair) {
@@ -3033,12 +2832,13 @@ private fun DiscoverHomeTabContent(
                 }
             }
 
-            // Dynamic Load-On-Demand Pagination Footer with Skeleton & Progress Loader
-            item {
+            // Pagination Footer with smooth loading & one-tap retry
+            item(key = "home_pagination_footer", contentType = "footer") {
                 DiscoverPaginationFooterLoader(
                     isLoadingMore = isLoadingMore,
                     hasMorePages = hasMorePages,
                     currentPage = currentPage,
+                    loadMoreError = loadMoreError,
                     onLoadMoreClick = onLoadMore
                 )
             }
@@ -3063,6 +2863,8 @@ private fun DiscoverExploreTabContent(
     isLoading: Boolean,
     isLoadingMore: Boolean,
     hasMorePages: Boolean,
+    currentPage: Int = 1,
+    loadMoreError: String? = null,
     onSelectCategory: (DiscoverCategory) -> Unit,
     onSelectProvider: (DiscoverProviderId) -> Unit,
     onSelectGenre: (OpenScreenGenre?) -> Unit,
@@ -3079,23 +2881,37 @@ private fun DiscoverExploreTabContent(
     val sortMode = advancedFilter.sortMode
     val listState = rememberLazyListState()
 
-    val shouldLoadMore by remember {
-        derivedStateOf {
+    // Reliable snapshotFlow infinite-scroll trigger for Explore grid
+    LaunchedEffect(
+        listState,
+        isLoading,
+        isLoadingMore,
+        hasMorePages,
+        loadMoreError,
+        currentPage,
+        selectedCategory,
+        selectedGenre,
+        activeSearchQuery
+    ) {
+        if (isLoading || isLoadingMore || !hasMorePages || loadMoreError != null) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
             val layoutInfo = listState.layoutInfo
             val totalItems = layoutInfo.totalItemsCount
-            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            totalItems > 3 && lastVisible >= totalItems - 2
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            totalItems > 2 && lastVisible >= totalItems - 4
         }
-    }
-
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore && !isLoading && !isLoadingMore && hasMorePages) {
-            onLoadMore()
-        }
+            .distinctUntilChanged()
+            .collect { nearEnd ->
+                if (nearEnd) {
+                    onLoadMore()
+                }
+            }
     }
 
     val sortedItems = remember(allItems, advancedFilter) {
-        val filtered = allItems.filter { item ->
+        val filtered = allItems.distinctBy { it.id }.filter { item ->
             val maxRes = item.sources.maxOfOrNull { it.resolutionRank } ?: 0
             val passesRes = advancedFilter.minResolutionRank <= 0 || maxRes >= advancedFilter.minResolutionRank
             val passesDirect = !advancedFilter.directStreamOnly || !item.bestStreamUrl.isNullOrBlank()
@@ -3111,7 +2927,7 @@ private fun DiscoverExploreTabContent(
             else -> filtered.sortedByDescending { it.rating ?: 0f }
         }
     }
-
+    val exploreRows = remember(sortedItems) { sortedItems.chunked(2) }
     val hasActiveFilter = advancedFilter.minResolutionRank > 0 || advancedFilter.directStreamOnly
 
     LazyColumn(
@@ -3119,83 +2935,107 @@ private fun DiscoverExploreTabContent(
         modifier = Modifier
             .fillMaxSize()
             .testTag("discover_explore_list"),
-        contentPadding = PaddingValues(bottom = 86.dp)
+        contentPadding = PaddingValues(bottom = 92.dp)
     ) {
-        item {
-            Row(
+        item(key = "explore_header", contentType = "header") {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                LazyRow(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(CORE_DISCOVER_CATEGORIES) { cat ->
-                        val isSelected = selectedCategory == cat
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onSelectCategory(cat) }
-                        ) {
+                    Column {
+                        Text(
+                            text = "Explore",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        if (sortedItems.isNotEmpty()) {
                             Text(
-                                text = cat.displayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                text = "${sortedItems.size} titles • Page $currentPage",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
+                    FilledTonalButton(
+                        onClick = onOpenFilterSheet,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("discover_open_filter_sheet")
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = "Filters", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (hasActiveFilter) "Filters • On" else "Filters",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
-                FilledTonalButton(
-                    onClick = onOpenFilterSheet,
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .height(34.dp)
-                        .testTag("discover_open_filter_sheet")
-                ) {
-                    Icon(Icons.Default.Tune, contentDescription = "Filters and Sort", modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (hasActiveFilter) "On" else "Filter",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                AeroDynamicSearchBar(
+                    query = searchQuery,
+                    onQueryChange = onSearchQueryChange,
+                    onSubmit = onSubmitSearch,
+                    onClear = onClearSearch,
+                    placeholder = "Search movies, series, anime...",
+                    inputTestTag = "discover_explore_search_input",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // Category pills
+        item(key = "explore_categories", contentType = "chips") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(DiscoverCategory.entries.filter { it != DiscoverCategory.NEWS_EVENTS }, key = { it.name }) { cat ->
+                    val isSelected = selectedCategory == cat
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { onSelectCategory(cat) }
+                    ) {
+                        Text(
+                            text = cat.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
                 }
             }
         }
 
-        // Compact Source Selector (All Catalogs | Nyaa.si | Ext.to | Archive | Blender 4K | RSS)
-        item {
-            DiscoverProviderBrandRow(
-                selectedProvider = selectedProvider,
-                onSelectProvider = onSelectProvider,
-                onOpenCustomSources = onOpenFilterSheet,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp)
-            )
-        }
-
-        // Integrated Genre Chips (Jikan Anime, TMDB/TVMaze Movies & Web-Series)
+        // Genre chips
         if (availableGenres.isNotEmpty() && activeSearchQuery.isBlank()) {
-            item {
+            item(key = "explore_genres", contentType = "chips") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    item {
+                    item(key = "all_genres") {
                         FilterChip(
                             selected = selectedGenre == null,
                             onClick = { onSelectGenre(null) },
                             label = { Text("All Genres", fontSize = 11.sp) }
                         )
                     }
-                    items(availableGenres, key = { "${it.id}_${it.name}" }) { genre ->
+                    items(availableGenres.distinctBy { "${it.id}_${it.name}" }, key = { "${it.id}_${it.name}" }) { genre ->
                         FilterChip(
                             selected = selectedGenre?.id == genre.id && selectedGenre.name == genre.name,
                             onClick = {
@@ -3211,30 +3051,31 @@ private fun DiscoverExploreTabContent(
             }
         }
 
-        // Sort pills
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+        // Scrollable Sort pills (never clips on compact phones)
+        item(key = "explore_sort", contentType = "chips") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Sort:",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                listOf(
+                item(key = "sort_label") {
+                    Text(
+                        text = "Sort:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                val sortOptions = listOf(
                     "TOP_RATED" to "Top Rated",
                     "QUALITY" to "Best Quality",
-                    "NEWEST" to "Newest Year",
+                    "NEWEST" to "Newest",
                     "SOURCES" to "Most Mirrors"
-                ).forEach { (key, label) ->
+                )
+                items(sortOptions, key = { it.first }) { (key, label) ->
                     val active = sortMode == key
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .clickable { onUpdateSortMode(key) }
@@ -3244,7 +3085,7 @@ private fun DiscoverExploreTabContent(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
                     }
                 }
@@ -3252,16 +3093,19 @@ private fun DiscoverExploreTabContent(
         }
 
         if (isLoading && sortedItems.isEmpty()) {
-            item {
+            item(key = "explore_skeleton", contentType = "skeleton") {
                 DiscoverFullSkeletonPlaceholder()
             }
         } else {
-            val rows = sortedItems.chunked(2)
-            items(rows) { pair ->
+            itemsIndexed(
+                items = exploreRows,
+                key = { idx, pair -> "explore_grid_${idx}_${pair.first().id}" },
+                contentType = { _, _ -> "poster_grid_row" }
+            ) { _, pair ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     for (item in pair) {
@@ -3283,11 +3127,12 @@ private fun DiscoverExploreTabContent(
                 }
             }
 
-            item {
+            item(key = "explore_pagination_footer", contentType = "footer") {
                 DiscoverPaginationFooterLoader(
                     isLoadingMore = isLoadingMore,
                     hasMorePages = hasMorePages,
-                    currentPage = 1,
+                    currentPage = currentPage,
+                    loadMoreError = loadMoreError,
                     onLoadMoreClick = onLoadMore
                 )
             }
@@ -3360,6 +3205,7 @@ private fun DiscoverWatchlistTabContent(
             else -> watchlistItems
         }
     }
+    val watchlistRows = remember(filteredList) { filteredList.distinctBy { it.id }.chunked(2) }
 
     LazyColumn(
         modifier = Modifier
@@ -3738,12 +3584,15 @@ private fun DiscoverWatchlistTabContent(
                 }
             }
         } else {
-            val rows = filteredList.chunked(2)
-            items(rows) { pair ->
+            itemsIndexed(
+                items = watchlistRows,
+                key = { idx, pair -> "wl_grid_${idx}_${pair.first().id}" },
+                contentType = { _, _ -> "poster_grid_row" }
+            ) { _, pair ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     for (item in pair) {
@@ -3836,12 +3685,6 @@ private fun DiscoverSourcesTabContent(
     onRefreshSeanimeWorkspace: () -> Unit,
     onSyncSeanimeOfflineSnapshot: () -> Unit = {},
     onToggleSeanimeAutoRule: (SeanimeAutoDownloaderRule, Boolean) -> Unit,
-    onDeleteSeanimeAutoRule: (SeanimeAutoDownloaderRule) -> Unit = {},
-    onSeanimeTorrentAction: (SeanimeTorrentItem, String) -> Unit = { _, _ -> },
-    seanimeState: SeanimeDiscoverStateHolder? = null,
-    seanimeLiveState: SeanimeLiveHubState = SeanimeLiveHubState(),
-    onPlaySeanimeLibraryFile: (String, String) -> Unit = { _, _ -> },
-    onPlaySeanimePlaylist: (SeanimePlaylist) -> Unit = {},
     onPickLocalAnimeFile: () -> Unit,
     onStageParsedAnimeInOrganizer: (SeanimeParsedAnimeFilename, DiscoverItem?) -> Unit,
     jsonManifestAddons: List<JsonManifestAddonConfig>,
@@ -3863,8 +3706,6 @@ private fun DiscoverSourcesTabContent(
     onRefreshDebridCloud: () -> Unit = {},
     onPlayDebridFile: (DebridAccountConfig, DebridCloudFile) -> Unit = { _, _ -> },
     onOpenMangaReader: () -> Unit = {},
-    onOpenMenuDrawer: () -> Unit = {},
-    onOpenOfflineSheet: (DiscoverDrawerSheetMode) -> Unit = {},
     onToggleJsonManifestEnabled: (String, Boolean) -> Unit,
     onRemoveJsonManifest: (String) -> Unit,
     onTriggerManualSync: () -> Unit,
@@ -3885,50 +3726,35 @@ private fun DiscoverSourcesTabContent(
         connectedServers.any { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
     }
 
+    var expandWorkspace by remember { mutableStateOf(hasSeanimeServer || aniFinQueue.isNotEmpty()) }
+    var expandDebrid by remember { mutableStateOf(debridAccounts.isNotEmpty()) }
+    var expandManifests by remember { mutableStateOf(jsonManifestAddons.isNotEmpty() || customPlugins.isNotEmpty()) }
+    var expandCatalogProviders by remember { mutableStateOf(false) }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .testTag("discover_sources_tab_content"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Text(
-                text = "Standalone Nyaa.si, Ext.to, AniList, Offline Scanner, Debrid & optional self-hosted servers.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    AssistChip(
-                        onClick = { onOpenOfflineSheet(DiscoverDrawerSheetMode.LOCAL_LIBRARY) },
-                        label = { Text("Local Scanner") },
-                        leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = { onOpenOfflineSheet(DiscoverDrawerSheetMode.ANILIST_SYNC) },
-                        label = { Text("AniList Sync") },
-                        leadingIcon = { Icon(Icons.Default.BarChart, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = { onOpenOfflineSheet(DiscoverDrawerSheetMode.PLAYLISTS_CONTINUITY) },
-                        label = { Text("Playlists") },
-                        leadingIcon = { Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = { onOpenOfflineSheet(DiscoverDrawerSheetMode.AUTO_DOWNLOADER) },
-                        label = { Text("Auto-Downloader") },
-                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
-                }
+        item(key = "sources_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Sources & Servers",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = "Connect personal media servers or expand tools below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        // Primary Card: Self-Hosted Media Servers (always open)
+        item(key = "sources_servers_card") {
             SelfHostedServersManagerCard(
                 servers = connectedServers,
                 isConnecting = isConnectingServer,
@@ -3939,8 +3765,10 @@ private fun DiscoverSourcesTabContent(
                 onToggleServerEnabled = onToggleSelfHostedServerEnabled,
                 onRemoveServer = onRemoveSelfHostedServer
             )
-            if (hasJellyfinServer) {
-                Spacer(modifier = Modifier.height(14.dp))
+        }
+
+        if (hasJellyfinServer) {
+            item(key = "sources_jf_sessions") {
                 JellyfinActiveSessionsCard(
                     hasJellyfinServer = hasJellyfinServer,
                     sessions = jfActiveSessions,
@@ -3948,384 +3776,359 @@ private fun DiscoverSourcesTabContent(
                     onRefreshSessions = onRefreshJfSessions
                 )
             }
-            Spacer(modifier = Modifier.height(14.dp))
-            AeroAnimeWorkspaceCard(
-                hasSeanimeServer = hasSeanimeServer,
-                serverStatus = seanimeStatus,
-                missingEpisodes = seanimeMissingEpisodes,
-                torrentQueue = seanimeTorrentQueue,
-                autoRules = seanimeAutoRules,
-                isBusy = isLoadingSeanimeHub,
-                catalogItems = catalogItemsForMatcher,
-                onTriggerLibraryScan = onTriggerSeanimeScan,
-                onRefreshWorkspace = onRefreshSeanimeWorkspace,
-                onSyncOfflineSnapshot = onSyncSeanimeOfflineSnapshot,
-                onToggleAutoRule = onToggleSeanimeAutoRule,
-                onDeleteAutoRule = onDeleteSeanimeAutoRule,
-                onTorrentAction = onSeanimeTorrentAction,
-                onPickLocalAnimeFile = onPickLocalAnimeFile,
-                onStageParsedAnimeInOrganizer = onStageParsedAnimeInOrganizer
-            )
-            if (hasSeanimeServer && seanimeState != null) {
-                val activeSeanime = seanimeState.activeSeanimeServer(connectedServers)
-                val scopeForActions = rememberCoroutineScope()
-                val ctxForToast = LocalContext.current
-                if (activeSeanime != null) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    AeroSeanimeLibraryExplorerCard(
-                        scanSummaries = seanimeState.scanSummaries,
-                        fileTreeRoot = seanimeState.fileTreeRoot,
-                        liveHubState = seanimeLiveState,
-                        onRefreshDiagnostics = { seanimeState.refreshAll(activeSeanime) },
-                        onPlayLibraryPath = onPlaySeanimeLibraryFile
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    AeroSeanimePlaylistsAndStatsCard(
-                        playlists = seanimeState.playlists,
-                        stats = seanimeState.aniListStats,
-                        onCreatePlaylist = { name ->
-                            scopeForActions.launch {
-                                seanimeState.apiService.createPlaylist(activeSeanime, name)
-                                    .onSuccess { seanimeState.refreshAll(activeSeanime) }
-                            }
-                        },
-                        onDeletePlaylist = { dbId ->
-                            scopeForActions.launch {
-                                seanimeState.apiService.deletePlaylist(activeSeanime, dbId)
-                                    .onSuccess { seanimeState.refreshAll(activeSeanime) }
-                            }
-                        },
-                        onPlayPlaylist = onPlaySeanimePlaylist
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    AeroAutoSelectAndAutomationCard(
-                        autoItems = seanimeState.autoItems,
-                        autoSelectProfile = seanimeState.autoSelectProfile,
-                        onRunAutoDownloader = {
-                            scopeForActions.launch {
-                                seanimeState.streamingService.runAutoDownloader(activeSeanime)
-                                    .onSuccess {
-                                        android.widget.Toast.makeText(ctxForToast, "Checking for new episodes...", android.widget.Toast.LENGTH_SHORT).show()
-                                        seanimeState.refreshAll(activeSeanime)
-                                    }
-                            }
-                        },
-                        onSaveAutoSelectProfile = { profile ->
-                            scopeForActions.launch {
-                                seanimeState.streamingService.saveAutoSelectProfile(activeSeanime, profile)
-                                    .onSuccess { seanimeState.autoSelectProfile = profile }
-                            }
-                        }
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-            AeroCloudDebridCard(
-                accounts = debridAccounts,
-                cloudTorrents = debridCloudTorrents,
-                isBusy = isDebridBusy,
-                statusError = debridError,
-                hasSeanimeServer = hasSeanimeServer,
-                onConnectAccount = onConnectDebrid,
-                onToggleAccountEnabled = onToggleDebridEnabled,
-                onRemoveAccount = onRemoveDebridAccount,
-                onRefreshCloudFiles = onRefreshDebridCloud,
-                onPlayDebridFile = onPlayDebridFile,
-                onOpenMangaReader = onOpenMangaReader
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            AniFinOrganizerQueueCard(
-                queueItems = aniFinQueue,
-                onSyncWithLibrary = onSyncAniFinLibrary,
-                onExportManifest = onExportAniFinManifest,
-                onClearCompleted = onClearAniFinCompleted,
-                onRemoveItem = onRemoveAniFinItem,
-                onDownloadOrOpenSource = onDownloadAniFinItem
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            JsonManifestAddonsCard(
-                addons = jsonManifestAddons,
-                isAdding = isAddingManifest,
-                statusError = addManifestError,
-                onAddManifest = onAddJsonManifest,
-                onImportJsonRepositoryIndex = onImportJsonRepositoryIndex,
-                onToggleAddonEnabled = onToggleJsonManifestEnabled,
-                onRemoveAddon = onRemoveJsonManifest
-            )
-            Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = "Catalog Sources",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold
-            )
-            Text(
-                text = "Combined mode merges matching titles across sources and picks the best available quality.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            FilledTonalButton(
-                onClick = onOpenArchiveExplorer,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("open_archive_api_explorer_btn")
-            ) {
-                Icon(Icons.Default.TravelExplore, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Browse Internet Archive", fontWeight = FontWeight.Bold)
-            }
-            Spacer(modifier = Modifier.height(12.dp))
         }
 
-        // Built-in Provider Health Cards
-        items(DiscoverProviderId.entries) { prov ->
-            val status = serverStatuses.find { it.providerId == prov }
-            val isSelected = selectedProvider == prov
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onSelectProvider(prov) }
-                    .testTag("discover_server_option_${prov.name}")
+        // Collapsible Section 1: Aero Anime Workspace & Organizer
+        item(key = "sources_workspace_accordion") {
+            DiscoverExpandableSourceSection(
+                title = "Anime Workspace & Organizer",
+                subtitle = if (hasSeanimeServer) "Connected • ${seanimeMissingEpisodes.size} missing" else "Filename parser, scanner & Jellyfin organizer",
+                expanded = expandWorkspace,
+                onToggle = { expandWorkspace = !expandWorkspace },
+                testTag = "sources_toggle_workspace"
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                AeroAnimeWorkspaceCard(
+                    hasSeanimeServer = hasSeanimeServer,
+                    serverStatus = seanimeStatus,
+                    missingEpisodes = seanimeMissingEpisodes,
+                    torrentQueue = seanimeTorrentQueue,
+                    autoRules = seanimeAutoRules,
+                    isBusy = isLoadingSeanimeHub,
+                    catalogItems = catalogItemsForMatcher,
+                    onTriggerLibraryScan = onTriggerSeanimeScan,
+                    onRefreshWorkspace = onRefreshSeanimeWorkspace,
+                    onSyncOfflineSnapshot = onSyncSeanimeOfflineSnapshot,
+                    onToggleAutoRule = onToggleSeanimeAutoRule,
+                    onPickLocalAnimeFile = onPickLocalAnimeFile,
+                    onStageParsedAnimeInOrganizer = onStageParsedAnimeInOrganizer
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                AniFinOrganizerQueueCard(
+                    queueItems = aniFinQueue,
+                    onSyncWithLibrary = onSyncAniFinLibrary,
+                    onExportManifest = onExportAniFinManifest,
+                    onClearCompleted = onClearAniFinCompleted,
+                    onRemoveItem = onRemoveAniFinItem,
+                    onDownloadOrOpenSource = onDownloadAniFinItem
+                )
+            }
+        }
+
+        // Collapsible Section 2: Cloud Debrid & Manga Reader
+        item(key = "sources_debrid_accordion") {
+            DiscoverExpandableSourceSection(
+                title = "Cloud Debrid & Manga Reader",
+                subtitle = if (debridAccounts.isNotEmpty()) "${debridAccounts.size} debrid account(s) linked" else "TorBox, Real-Debrid, AllDebrid & local CBZ reader",
+                expanded = expandDebrid,
+                onToggle = { expandDebrid = !expandDebrid },
+                testTag = "sources_toggle_debrid"
+            ) {
+                AeroCloudDebridCard(
+                    accounts = debridAccounts,
+                    cloudTorrents = debridCloudTorrents,
+                    isBusy = isDebridBusy,
+                    statusError = debridError,
+                    hasSeanimeServer = hasSeanimeServer,
+                    onConnectAccount = onConnectDebrid,
+                    onToggleAccountEnabled = onToggleDebridEnabled,
+                    onRemoveAccount = onRemoveDebridAccount,
+                    onRefreshCloudFiles = onRefreshDebridCloud,
+                    onPlayDebridFile = onPlayDebridFile,
+                    onOpenMangaReader = onOpenMangaReader
+                )
+            }
+        }
+
+        // Collapsible Section 3: JSON Manifests & Custom Torznab/RSS Feeds
+        item(key = "sources_manifests_accordion") {
+            DiscoverExpandableSourceSection(
+                title = "JSON Manifests & Custom Indexers",
+                subtitle = "${jsonManifestAddons.size} manifest(s) • ${customPlugins.size} custom feed(s)",
+                expanded = expandManifests,
+                onToggle = { expandManifests = !expandManifests },
+                testTag = "sources_toggle_manifests"
+            ) {
+                JsonManifestAddonsCard(
+                    addons = jsonManifestAddons,
+                    isAdding = isAddingManifest,
+                    statusError = addManifestError,
+                    onAddManifest = onAddJsonManifest,
+                    onImportJsonRepositoryIndex = onImportJsonRepositoryIndex,
+                    onToggleAddonEnabled = onToggleJsonManifestEnabled,
+                    onRemoveAddon = onRemoveJsonManifest
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = prov.displayName,
+                            text = "Custom Torznab & RSS 2.0 Feeds",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        Text(
-                            text = prov.subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                "TORZNAB_RSS" to "Torznab XML",
+                                "JSON_RSS_FEED" to "RSS 2.0"
+                            ).forEach { (typeKey, typeLabel) ->
+                                val selected = pluginType == typeKey
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { pluginType = typeKey }
+                                ) {
+                                    Text(
+                                        text = typeLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = pluginName,
+                            onValueChange = { pluginName = it },
+                            label = { Text("Feed Name") },
+                            placeholder = { Text("e.g. My Anime Indexer") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("discover_custom_plugin_name")
                         )
-                        if (status != null && status.resultCount > 0) {
-                            Text(
-                                text = "${status.resultCount} items • ${status.latencyMs}ms",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                        OutlinedTextField(
+                            value = pluginUrl,
+                            onValueChange = { pluginUrl = it },
+                            label = { Text("XML / RSS URL") },
+                            placeholder = {
+                                Text(
+                                    if (pluginType == "TORZNAB_RSS") "https://example.org/torznab/api?t=search&q={query}"
+                                    else "https://example.org/feed/torrents.xml"
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("discover_custom_plugin_url")
+                        )
+                        Button(
+                            onClick = {
+                                if (pluginName.isNotBlank() && pluginUrl.isNotBlank()) {
+                                    onAddCustomPlugin(pluginName, pluginUrl, pluginType)
+                                    pluginName = ""
+                                    pluginUrl = ""
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .testTag("discover_add_custom_plugin_btn")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Add Custom Feed", fontWeight = FontWeight.Bold)
+                        }
+                        if (customPlugins.isNotEmpty()) {
+                            HorizontalDivider()
+                            customPlugins.forEach { plugin ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(plugin.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = plugin.endpointUrl,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(onClick = { onRemoveCustomPlugin(plugin.id) }) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Remove custom source",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    RadioButton(
-                        selected = isSelected,
-                        onClick = { onSelectProvider(prov) }
-                    )
                 }
             }
         }
 
-        // Custom Torznab / RSS 2.0 Torrent Indexer Plug-in Manager
-        item {
-            Spacer(modifier = Modifier.height(18.dp))
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth()
+        // Collapsible Section 4: Open Catalog Providers, Cache & Sync
+        item(key = "sources_providers_accordion") {
+            DiscoverExpandableSourceSection(
+                title = "Open Catalog Providers & Cache",
+                subtitle = "${selectedProvider.displayName} • ${cacheStats.first} cached",
+                expanded = expandCatalogProviders,
+                onToggle = { expandCatalogProviders = !expandCatalogProviders },
+                testTag = "sources_toggle_providers"
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = onOpenArchiveExplorer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .testTag("open_archive_api_explorer_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Extension,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "Custom RSS Feeds",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Add a standard RSS or Torznab feed URL to include its releases in search and discovery.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "TORZNAB_RSS" to "Torznab XML API",
-                            "JSON_RSS_FEED" to "RSS 2.0 Feed"
-                        ).forEach { (typeKey, typeLabel) ->
-                            val selected = pluginType == typeKey
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
-                                },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable { pluginType = typeKey }
-                            ) {
-                                Text(
-                                    text = typeLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
+                        Icon(Icons.Default.TravelExplore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Internet Archive Explorer", fontWeight = FontWeight.Bold)
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = pluginName,
-                        onValueChange = { pluginName = it },
-                        label = { Text("Indexer Display Name") },
-                        placeholder = { Text("e.g. My Torznab Anime Indexer") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("discover_custom_plugin_name")
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = pluginUrl,
-                        onValueChange = { pluginUrl = it },
-                        label = { Text("Torznab or RSS 2.0 XML URL") },
-                        placeholder = {
-                            Text(
-                                if (pluginType == "TORZNAB_RSS") "https://example.org/torznab/api?t=search&q={query}"
-                                else "https://example.org/feed/torrents.xml"
-                            )
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("discover_custom_plugin_url")
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = {
-                            if (pluginName.isNotBlank() && pluginUrl.isNotBlank()) {
-                                onAddCustomPlugin(pluginName, pluginUrl, pluginType)
-                                pluginName = ""
-                                pluginUrl = ""
-                            }
-                        },
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("discover_add_custom_plugin_btn")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Source", fontWeight = FontWeight.Bold)
-                    }
-
-                    if (customPlugins.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        HorizontalDivider()
-                        Spacer(modifier = Modifier.height(8.dp))
-                        customPlugins.forEach { plugin ->
+                    DiscoverProviderId.entries.forEach { prov ->
+                        val status = serverStatuses.find { it.providerId == prov }
+                        val isSelected = selectedProvider == prov
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectProvider(prov) }
+                                .testTag("discover_server_option_${prov.name}")
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    Text(prov.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     Text(
-                                        text = plugin.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "${plugin.pluginType} • ${plugin.endpointUrl}",
+                                        text = if (status != null && status.resultCount > 0) {
+                                            "${status.resultCount} items • ${status.latencyMs}ms"
+                                        } else {
+                                            prov.subtitle
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(onClick = { onRemoveCustomPlugin(plugin.id) }) {
-                                    Icon(
-                                        imageVector = Icons.Default.DeleteOutline,
-                                        contentDescription = "Remove custom source",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                }
+                                RadioButton(selected = isSelected, onClick = { onSelectProvider(prov) })
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // Smart Offline Metadata & Subtitle Cache Card + TMDB Status
-        item {
-            Spacer(modifier = Modifier.height(16.dp))
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Smart Offline Metadata & Subtitle Cache",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${cacheStats.first} items cached (${cacheStats.second / 1024} KB) • TMDB Key: ${if (tmdbActive) "Active" else "Using Keyless Jikan + TVMaze"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onClearOfflineCache {
-                                    cacheStats = persistence.getOfflineCacheStats()
-                                }
-                            },
-                            shape = RoundedCornerShape(50)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Clear Cache", style = MaterialTheme.typography.labelSmall)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Offline Cache", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "${cacheStats.first} items (${cacheStats.second / 1024} KB) • ${if (tmdbActive) "TMDB Active" else "Jikan + TVMaze"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onClearOfflineCache { cacheStats = persistence.getOfflineCacheStats() }
+                                },
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text("Clear", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
+
+                    SourceSyncHealthAndAttributionPanel(
+                        recentRuns = recentSyncRuns,
+                        isSyncingNow = isSyncingNow,
+                        onTriggerManualSync = onTriggerManualSync
+                    )
                 }
             }
         }
 
-        // Background Sync Diagnostics & Required Metadata Provider Attribution
-        item {
-            Spacer(modifier = Modifier.height(16.dp))
-            SourceSyncHealthAndAttributionPanel(
-                recentRuns = recentSyncRuns,
-                isSyncingNow = isSyncingNow,
-                onTriggerManualSync = onTriggerManualSync
-            )
-            Spacer(modifier = Modifier.height(110.dp))
+        item(key = "sources_bottom_spacer") {
+            Spacer(modifier = Modifier.height(96.dp))
+        }
+    }
+}
+
+@Composable
+private fun DiscoverExpandableSourceSection(
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    testTag: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag(testTag),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    content = content
+                )
+            }
         }
     }
 }
@@ -4369,7 +4172,10 @@ private fun DiscoverContinueWatchingSection(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(progressList, key = { it.canonicalKey }) { entry ->
+            itemsIndexed(
+                items = progressList.distinctBy { it.canonicalKey },
+                key = { idx, entry -> "cw_${idx}_${entry.canonicalKey}" }
+            ) { _, entry ->
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -4388,6 +4194,7 @@ private fun DiscoverContinueWatchingSection(
                                 imageUrl = entry.posterUrl,
                                 title = entry.title,
                                 categoryLabel = entry.categoryName,
+                                showLoader = false,
                                 modifier = Modifier.fillMaxSize()
                             )
                             Box(
@@ -4451,7 +4258,7 @@ private fun DiscoverCarouselSectionHeader(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .padding(top = 8.dp, bottom = 3.dp),
+            .padding(top = 12.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -4462,11 +4269,13 @@ private fun DiscoverCarouselSectionHeader(
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onBackground
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         if (onSeeAll != null) {
             Text(
@@ -4494,6 +4303,7 @@ private fun DiscoverHorizontalCarousel(
     onQuickPlay: (DiscoverItem) -> Unit,
     onToggleWatchlist: (DiscoverItem) -> Unit
 ) {
+    val safeItems = remember(items) { items.distinctBy { it.id } }
     Column(modifier = Modifier.fillMaxWidth()) {
         DiscoverCarouselSectionHeader(
             title = title,
@@ -4501,10 +4311,10 @@ private fun DiscoverHorizontalCarousel(
             onSeeAll = onSeeAll
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(items, key = { it.id }) { item ->
+            itemsIndexed(safeItems, key = { idx, item -> "car_${title}_${idx}_${item.id}" }) { _, item ->
                 DiscoverRankedPosterCard(
                     item = item,
                     isInWatchlist = watchlistKeys.contains(item.canonicalKey),

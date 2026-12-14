@@ -620,19 +620,15 @@ fun DiscoverProviderBrandRow(
         items(DiscoverProviderId.entries) { prov ->
             val isSelected = selectedProvider == prov
             val shortTitle = when (prov) {
-                DiscoverProviderId.ALL_SOURCES -> "All Sources"
-                DiscoverProviderId.INTERNET_ARCHIVE -> "Internet Archive"
+                DiscoverProviderId.ALL_SOURCES -> "All Combined"
+                DiscoverProviderId.INTERNET_ARCHIVE -> "Archive Torrents"
                 DiscoverProviderId.BLENDER_STUDIO -> "Blender 4K"
-                DiscoverProviderId.NYAA_SI -> "Nyaa.si"
-                DiscoverProviderId.EXT_TO -> "Ext.to"
-                DiscoverProviderId.CUSTOM_TORZNAB_RSS -> "RSS Feeds"
+                DiscoverProviderId.CUSTOM_TORZNAB_RSS -> "Torznab / RSS"
             }
             val icon = when (prov) {
                 DiscoverProviderId.ALL_SOURCES -> Icons.Default.AutoAwesome
                 DiscoverProviderId.INTERNET_ARCHIVE -> Icons.Default.Hub
                 DiscoverProviderId.BLENDER_STUDIO -> Icons.Default.HighQuality
-                DiscoverProviderId.NYAA_SI -> Icons.Default.TravelExplore
-                DiscoverProviderId.EXT_TO -> Icons.Default.Public
                 DiscoverProviderId.CUSTOM_TORZNAB_RSS -> Icons.Default.RssFeed
             }
 
@@ -690,7 +686,7 @@ fun DiscoverProviderBrandRow(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "+ Add Source",
+                        text = "+ Custom Indexer",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -741,6 +737,7 @@ fun DiscoverRankedPosterCard(
                     fallbackUrl = fallbackThumb,
                     title = item.title,
                     categoryLabel = item.category.label,
+                    showLoader = false,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -888,7 +885,7 @@ fun DiscoverRankedPosterCard(
                     text = buildString {
                         item.year?.let { append(it).append(" • ") }
                         append(
-                            if (item.metadataSource == MetadataSourceType.NONE) "Video"
+                            if (item.metadataSource == MetadataSourceType.NONE) "No meta"
                             else item.bestSource?.qualityLabel ?: item.category.label
                         )
                     },
@@ -943,7 +940,7 @@ fun DiscoverNewsHorizontalStrip(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     ) {
                         Text(
-                            text = "LIVE",
+                            text = "LIVE FEEDS",
                             fontSize = 9.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.primary,
@@ -952,7 +949,7 @@ fun DiscoverNewsHorizontalStrip(
                     }
                 }
                 Text(
-                    text = "AniList • MAL • TVMaze • Open Studios",
+                    text = "AniList GraphQL • Jikan/MAL • TVMaze • Blender Studio RSS",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1473,66 +1470,119 @@ fun DiscoverFloatingBottomDock(
 }
 
 /**
- * Dynamic Load-On-Demand Pagination Skeleton + Progress Loader Row.
+ * Dynamic Load-On-Demand Pagination Loader with lightweight loading state and one-tap retry.
  */
 @Composable
 fun DiscoverPaginationFooterLoader(
     isLoadingMore: Boolean,
     hasMorePages: Boolean,
     currentPage: Int,
+    loadMoreError: String? = null,
     onLoadMoreClick: () -> Unit
 ) {
-    if (!hasMorePages && !isLoadingMore) return
+    if (!hasMorePages && !isLoadingMore && loadMoreError.isNullOrBlank()) return
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (isLoadingMore) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                repeat(2) {
-                    DiscoverShimmerSkeleton(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(186.dp)
-                            .clip(RoundedCornerShape(16.dp)),
-                        showLoader = true,
-                        label = "Loading page ${currentPage + 1}..."
-                    )
-                }
-            }
-        } else {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable { onLoadMoreClick() }
-                    .testTag("discover_load_more_btn")
-            ) {
+        when {
+            isLoadingMore -> {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .padding(vertical = 4.dp)
+                        .testTag("discover_loading_more_indicator")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Load More Titles (Page ${currentPage + 1})",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    Text(
+                        text = "Loading page ${currentPage + 1}...",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    repeat(2) {
+                        DiscoverShimmerSkeleton(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(168.dp)
+                                .clip(RoundedCornerShape(16.dp)),
+                            showLoader = false
+                        )
+                    }
+                }
+            }
+            !loadMoreError.isNullOrBlank() -> {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onLoadMoreClick() }
+                        .testTag("discover_load_more_retry_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Retry loading next page",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "$loadMoreError • Tap to retry",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+            else -> {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onLoadMoreClick() }
+                        .testTag("discover_load_more_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ExpandMore,
+                            contentDescription = "Load next page",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Load Page ${currentPage + 1}",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }

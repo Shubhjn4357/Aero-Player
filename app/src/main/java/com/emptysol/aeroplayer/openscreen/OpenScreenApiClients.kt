@@ -40,8 +40,9 @@ class OpenScreenCatalogClient(
     // ANIME (Jikan v4 + AniList GraphQL Sub/Dub)
     // =========================================================================
 
-    suspend fun fetchAnimeRanking(filter: String, limit: Int = 15): List<OpenScreenMediaItem> =
-        OpenScreenApiCache.cachedFetch("os_anime_rank_${filter}_$limit", OpenScreenApiCache.DEFAULT_TTL_MS) {
+    suspend fun fetchAnimeRanking(filter: String, limit: Int = 15, page: Int = 1): List<OpenScreenMediaItem> {
+        val safePage = page.coerceAtLeast(1)
+        return OpenScreenApiCache.cachedFetch("os_anime_rank_${filter}_${limit}_p$safePage", OpenScreenApiCache.DEFAULT_TTL_MS) {
             withContext(Dispatchers.IO) {
                 val filterParam = when (filter.lowercase()) {
                     "airing" -> "&filter=airing"
@@ -51,12 +52,15 @@ class OpenScreenCatalogClient(
                     "tv" -> "&type=tv"
                     else -> ""
                 }
-                val url = "https://api.jikan.moe/v4/top/anime?limit=${limit.coerceIn(1, 25)}&sfw=true$filterParam"
+                val url = "https://api.jikan.moe/v4/top/anime?page=$safePage&limit=${limit.coerceIn(1, 25)}&sfw=true$filterParam"
                 val raw = executeValidatedGet(url, ALLOWED_JIKAN_HOSTS)
                 val parsed = raw?.let { parseJikanAnimeList(it) }.orEmpty()
-                parsed.ifEmpty { fallbackOpenCatalogAnime().take(limit) }
+                if (parsed.isNotEmpty()) parsed
+                else if (safePage == 1) fallbackOpenCatalogAnime().take(limit)
+                else emptyList()
             }
         }
+    }
 
     suspend fun fetchAnimeByGenre(genreId: Int, page: Int = 1, limit: Int = 24): List<OpenScreenMediaItem> =
         OpenScreenApiCache.cachedFetch("os_anime_genre_${genreId}_${page}_$limit", OpenScreenApiCache.DEFAULT_TTL_MS) {
@@ -76,69 +80,6 @@ class OpenScreenCatalogClient(
                 val url = "https://api.jikan.moe/v4/anime?q=$encoded&sfw=true&limit=${limit.coerceIn(1, 25)}"
                 val raw = executeValidatedGet(url, ALLOWED_JIKAN_HOSTS) ?: return@withContext emptyList()
                 parseJikanAnimeList(raw)
-            }
-        }
-    }
-
-    suspend fun fetchTopManga(page: Int = 1, limit: Int = 20): List<com.emptysol.aeroplayer.discover.DiscoverItem> =
-        OpenScreenApiCache.cachedFetch("os_top_manga_${page}_$limit", OpenScreenApiCache.DEFAULT_TTL_MS) {
-            withContext(Dispatchers.IO) {
-                val url = "https://api.jikan.moe/v4/top/manga?sfw=true&page=${page.coerceAtLeast(1)}&limit=${limit.coerceIn(1, 25)}"
-                val raw = executeValidatedGet(url, ALLOWED_JIKAN_HOSTS) ?: return@withContext emptyList()
-                parseJikanMangaDiscoverItems(raw)
-            }
-        }
-
-    suspend fun searchManga(query: String, limit: Int = 20): List<com.emptysol.aeroplayer.discover.DiscoverItem> {
-        val trimmed = query.trim()
-        if (trimmed.isBlank()) return emptyList()
-        return OpenScreenApiCache.cachedFetch("os_manga_search_${trimmed.lowercase()}_$limit", OpenScreenApiCache.DEFAULT_TTL_MS) {
-            withContext(Dispatchers.IO) {
-                val encoded = URLEncoder.encode(trimmed, "UTF-8")
-                val url = "https://api.jikan.moe/v4/manga?q=$encoded&sfw=true&limit=${limit.coerceIn(1, 25)}"
-                val raw = executeValidatedGet(url, ALLOWED_JIKAN_HOSTS) ?: return@withContext emptyList()
-                parseJikanMangaDiscoverItems(raw)
-            }
-        }
-    }
-
-    private fun parseJikanMangaDiscoverItems(rawJson: String): List<com.emptysol.aeroplayer.discover.DiscoverItem> {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val arr = root.optJSONArray("data") ?: return emptyList()
-        val seen = hashSetOf<String>()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val id = obj.optInt("mal_id", 0).takeIf { it > 0 }?.toString() ?: continue
-                if (!seen.add(id)) continue
-                val title = obj.optString("title_english").takeIf { it.isNotBlank() && it != "null" }
-                    ?: obj.optString("title").trim()
-                if (title.isBlank()) continue
-                val jpg = obj.optJSONObject("images")?.optJSONObject("jpg")
-                val img = jpg?.optString("large_image_url").takeUnless { it.isNullOrBlank() }
-                    ?: jpg?.optString("image_url").orEmpty()
-                val score = obj.optDouble("score", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }?.toFloat()
-                val chapters = obj.optInt("chapters", 0).takeIf { it > 0 }
-                val genres = extractNameArray(obj.optJSONArray("genres"))
-                add(
-                    com.emptysol.aeroplayer.discover.DiscoverItem(
-                        id = "jikan_manga_$id",
-                        canonicalKey = com.emptysol.aeroplayer.discover.DiscoverDeduplicatorAndMatcher.normalizeTitle(title),
-                        title = title,
-                        category = com.emptysol.aeroplayer.discover.DiscoverCategory.MANGA,
-                        isSeries = false,
-                        isAnime = false,
-                        licenseLabel = "Jikan v4 • Manga Catalog",
-                        durationLabel = chapters?.let { "$it Ch" } ?: obj.optString("type", "Manga"),
-                        rating = score,
-                        genres = genres,
-                        synopsis = obj.optString("synopsis", "").takeIf { it.isNotBlank() && it != "null" },
-                        posterUrl = img.takeIf { it.isNotBlank() },
-                        backdropUrl = img.takeIf { it.isNotBlank() },
-                        metadataSource = com.emptysol.aeroplayer.discover.MetadataSourceType.JIKAN_MAL,
-                        metadataConfidence = 0.95f
-                    )
-                )
             }
         }
     }
@@ -239,7 +180,7 @@ class OpenScreenCatalogClient(
                     }
                 }
                 // Legal public-domain / Blender 4K fallback when TMDB key isn't configured
-                fallbackOpenCatalogMovies(section)
+                if (page <= 1) fallbackOpenCatalogMovies(section) else emptyList()
             }
         }
 
@@ -258,8 +199,8 @@ class OpenScreenCatalogClient(
                         return@withContext parseTmdbTvList(raw)
                     }
                 }
-                // Legal public zero-key TVMaze fallback
-                fetchTvMazeShows(section = section, page = (page - 1).coerceAtLeast(0))
+                // Legal public zero-key TVMaze fallback with fast cached pagination
+                fetchTvMazeShows(section = section, logicalPage = page.coerceAtLeast(1))
             }
         }
 
@@ -299,7 +240,7 @@ class OpenScreenCatalogClient(
                         val raw = executeTmdbGet("discover/tv?with_genres=${genre.id}&sort_by=popularity.desc&include_adult=false&page=$page")
                         if (!raw.isNullOrBlank()) return@withContext parseTmdbTvList(raw)
                     }
-                    val shows = fetchTvMazeShows("popular", (page - 1).coerceAtLeast(0))
+                    val shows = fetchTvMazeShows("popular", page.coerceAtLeast(1))
                     shows.filter { s -> s.genres.any { it.contains(genre.name, ignoreCase = true) } }
                         .ifEmpty { shows }
                 }
@@ -459,15 +400,28 @@ class OpenScreenCatalogClient(
         return null
     }
 
-    private suspend fun fetchTvMazeShows(section: String, page: Int): List<OpenScreenMediaItem> {
-        val raw = executeValidatedGet("https://api.tvmaze.com/shows?page=$page", ALLOWED_TVMAZE_HOSTS) ?: return emptyList()
-        val parsed = parseTvMazeShowsList(raw)
-        return when (section) {
-            "top_rated" -> parsed.sortedByDescending { it.score ?: 0.0 }.take(20)
-            "on_the_air" -> parsed.filter { it.subtitle.equals("Running", ignoreCase = true) }.ifEmpty { parsed }.take(20)
-            "trending" -> parsed.shuffled().take(20)
-            else -> parsed.take(20)
+    private suspend fun fetchTvMazeShows(section: String, logicalPage: Int): List<OpenScreenMediaItem> {
+        val safeLogical = logicalPage.coerceAtLeast(1)
+        val sliceSize = 20
+        val slicesPerRawPage = 8
+        val rawApiPage = (safeLogical - 1) / slicesPerRawPage
+        val sliceIndex = (safeLogical - 1) % slicesPerRawPage
+
+        val parsed = OpenScreenApiCache.cachedFetch("os_tvmaze_raw_p$rawApiPage", OpenScreenApiCache.LONG_TTL_MS) {
+            val raw = executeValidatedGet("https://api.tvmaze.com/shows?page=$rawApiPage", ALLOWED_TVMAZE_HOSTS)
+            if (raw.isNullOrBlank()) emptyList() else parseTvMazeShowsList(raw)
         }
+        if (parsed.isEmpty()) return emptyList()
+
+        val ordered = when (section) {
+            "top_rated" -> parsed.sortedByDescending { it.score ?: 0.0 }
+            "on_the_air" -> parsed.filter { it.subtitle.equals("Running", ignoreCase = true) }.ifEmpty { parsed }
+            "trending" -> parsed.sortedByDescending { (it.score ?: 0.0) + if (it.year != null && it.year >= 2015) 1.5 else 0.0 }
+            else -> parsed
+        }
+        val fromIdx = sliceIndex * sliceSize
+        if (fromIdx >= ordered.size) return emptyList()
+        return ordered.subList(fromIdx, minOf(fromIdx + sliceSize, ordered.size))
     }
 
     private fun fallbackOpenCatalogAnime(): List<OpenScreenMediaItem> {
@@ -530,9 +484,9 @@ class OpenScreenCatalogClient(
         private val ALLOWED_TVMAZE_HOSTS = setOf("api.tvmaze.com")
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(14, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .callTimeout(9, TimeUnit.SECONDS)
             .build()
 
         fun tmdbImageUrl(path: String?, size: String = "w500"): String {

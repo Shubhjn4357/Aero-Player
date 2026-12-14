@@ -2,18 +2,12 @@ package com.emptysol.aeroplayer.discover
 
 import com.emptysol.aeroplayer.BuildConfig
 import com.emptysol.aeroplayer.core.LayerDispatchers
-import com.emptysol.aeroplayer.data.sources.ExtToDiscoverySource
-import com.emptysol.aeroplayer.data.sources.IndexerTorrentRelease
-import com.emptysol.aeroplayer.data.sources.NyaaRssDiscoverySource
-import com.emptysol.aeroplayer.data.sources.toDiscoverItem
 import com.emptysol.aeroplayer.openscreen.*
-import com.emptysol.aeroplayer.resolver.seanime.MergedTorrentRelease
-import com.emptysol.aeroplayer.resolver.seanime.SeanimeAutoSelectEngine
-import com.emptysol.aeroplayer.resolver.seanime.SeanimeAutoSelectProfile
-import com.emptysol.aeroplayer.resolver.seanime.TorrentLinkMergerEngine
 import kotlinx.coroutines.*
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -33,12 +27,12 @@ class DiscoverRepository {
 
     private val client = OkHttpClient.Builder()
         .dispatcher(okhttp3.Dispatcher().apply {
-            maxRequests = 10
+            maxRequests = 12
             maxRequestsPerHost = 4
         })
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -49,6 +43,47 @@ class DiscoverRepository {
     private val prefetchScope = CoroutineScope(SupervisorJob() + LayerDispatchers.discoverNetworkDispatcher)
 
     private val cacheTtlMs = 5L * 60L * 1000L // 5 minutes
+
+    internal fun buildFeedCacheKey(
+        category: DiscoverCategory,
+        provider: DiscoverProviderId,
+        searchQuery: String,
+        page: Int,
+        customPlugins: List<CustomDiscoverSourcePlugin> = emptyList()
+    ): String {
+        val safePage = page.coerceAtLeast(1)
+        val normQuery = searchQuery.trim().lowercase(Locale.ROOT)
+        val pluginsKey = customPlugins.filter { it.enabled }.joinToString(",") { it.id }
+        return "${category.name}|${provider.name}|$normQuery|p$safePage|$pluginsKey"
+    }
+
+    /**
+     * Synchronous zero-latency initial feed lookup: returns a fresh in-memory cache hit if present,
+     * or instant local curated seeds so Discover renders posters on frame 0 without blocking on slow mirrors.
+     */
+    fun getInstantInitialItems(
+        category: DiscoverCategory,
+        provider: DiscoverProviderId = DiscoverProviderId.ALL_SOURCES,
+        searchQuery: String = "",
+        customPlugins: List<CustomDiscoverSourcePlugin> = emptyList()
+    ): List<DiscoverItem> {
+        val cacheKey = buildFeedCacheKey(category, provider, searchQuery, page = 1, customPlugins = customPlugins)
+        feedCache[cacheKey]?.let { cached ->
+            if (cached.result.items.isNotEmpty()) return cached.result.items
+        }
+        if (searchQuery.isNotBlank() || category == DiscoverCategory.NEWS_EVENTS) return emptyList()
+        if (provider == DiscoverProviderId.CUSTOM_TORZNAB_RSS) return emptyList()
+
+        val seeds = buildList {
+            if (provider == DiscoverProviderId.ALL_SOURCES || provider == DiscoverProviderId.BLENDER_STUDIO) {
+                addAll(fetchBlenderItems(category, ""))
+            }
+            if (provider == DiscoverProviderId.ALL_SOURCES || provider == DiscoverProviderId.INTERNET_ARCHIVE) {
+                addAll(fetchCuratedArchiveCinemaItems(category, ""))
+            }
+        }
+        return DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(seeds)
+    }
 
     fun getConfiguredTmdbApiKey(): String? {
         val raw = try {
@@ -71,8 +106,7 @@ class DiscoverRepository {
     ): DiscoverFeedResult = withContext(LayerDispatchers.discoverNetworkDispatcher) {
         val safePage = page.coerceAtLeast(1)
         val normQuery = searchQuery.trim()
-        val pluginsKey = customPlugins.filter { it.enabled }.joinToString(",") { it.id }
-        val cacheKey = "${category.name}|${provider.name}|${normQuery.lowercase(Locale.ROOT)}|p$safePage|$pluginsKey"
+        val cacheKey = buildFeedCacheKey(category, provider, normQuery, safePage, customPlugins)
         if (!forceRefresh) {
             feedCache[cacheKey]?.let { cached ->
                 if (System.currentTimeMillis() - cached.timestampMs < cacheTtlMs) {
@@ -91,9 +125,6 @@ class DiscoverRepository {
             listOf(provider)
         }
 
-        val nyaaSource = NyaaRssDiscoverySource(client)
-        val extToSource = ExtToDiscoverySource(httpClient = client)
-
         val healthList = mutableListOf<DiscoverServerHealth>()
         val rawItems = mutableListOf<DiscoverItem>()
 
@@ -103,8 +134,10 @@ class DiscoverRepository {
                 category != DiscoverCategory.NEWS_EVENTS
             ) {
                 async<List<DiscoverItem>>(LayerDispatchers.discoverNetworkDispatcher) {
-                    runCatching { fetchOpenScreenUnifiedCatalog(category, normQuery, safePage) }
-                        .getOrDefault(emptyList())
+                    withTimeoutOrNull(6_000L) {
+                        runCatching { fetchOpenScreenUnifiedCatalog(category, normQuery, safePage) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
                 }
             } else null
 
@@ -116,26 +149,15 @@ class DiscoverRepository {
                             DiscoverProviderId.BLENDER_STUDIO -> if (safePage == 1) fetchBlenderItems(category, normQuery) else emptyList()
                             DiscoverProviderId.INTERNET_ARCHIVE -> {
                                 val curated = if (safePage == 1) fetchCuratedArchiveCinemaItems(category, normQuery) else emptyList()
-                                curated + fetchInternetArchiveItems(category, normQuery, safePage)
-                            }
-                            DiscoverProviderId.NYAA_SI -> {
-                                val cat = when (category) {
-                                    DiscoverCategory.ANIME, DiscoverCategory.INDIE_ANIMATION -> "1_2"
-                                    DiscoverCategory.MANGA -> "3_1"
-                                    DiscoverCategory.WEB_SERIES, DiscoverCategory.MOVIES -> "4_1"
-                                    else -> "0_0"
-                                }
-                                nyaaSource.fetchReleases(normQuery, categoryId = cat, page = safePage)
-                                    .releases
-                                    .map { it.toDiscoverItem(DiscoverProviderId.NYAA_SI) }
-                            }
-                            DiscoverProviderId.EXT_TO -> {
-                                extToSource.fetchReleases(normQuery)
-                                    .releases
-                                    .map { it.toDiscoverItem(DiscoverProviderId.EXT_TO) }
+                                val remote = withTimeoutOrNull(5_000L) {
+                                    fetchInternetArchiveItems(category, normQuery, safePage)
+                                }.orEmpty()
+                                curated + remote
                             }
                             DiscoverProviderId.CUSTOM_TORZNAB_RSS -> {
-                                fetchCustomPluginItems(customPlugins.filter { it.enabled }, category, normQuery, safePage)
+                                withTimeoutOrNull(5_000L) {
+                                    fetchCustomPluginItems(customPlugins.filter { it.enabled }, category, normQuery, safePage)
+                                }.orEmpty()
                             }
                             DiscoverProviderId.ALL_SOURCES -> emptyList()
                         }
@@ -188,9 +210,8 @@ class DiscoverRepository {
                         DiscoverCategory.SCIFI_NOIR,
                         DiscoverCategory.BLENDER_4K
                     )
-                    DiscoverCategory.WEB_SERIES -> (item.isSeries && !item.isAnime) || item.category == DiscoverCategory.WEB_SERIES
+                    DiscoverCategory.WEB_SERIES -> item.isSeries || item.category == DiscoverCategory.WEB_SERIES
                     DiscoverCategory.ANIME -> item.isAnime || item.category == DiscoverCategory.ANIME
-                    DiscoverCategory.MANGA -> item.category == DiscoverCategory.MANGA || item.id.startsWith("jikan_manga_")
                     DiscoverCategory.BLENDER_4K -> item.category == DiscoverCategory.BLENDER_4K ||
                         item.sources.any { it.provider == DiscoverProviderId.BLENDER_STUDIO }
                     DiscoverCategory.SCIFI_NOIR -> item.category == DiscoverCategory.SCIFI_NOIR ||
@@ -235,18 +256,46 @@ class DiscoverRepository {
     }
 
     /**
-     * Proactively prefetches adjacent categories in background so tab switching is instantaneous.
+     * Proactively prefetches adjacent categories in background using the exact canonical cache key
+     * so tab switching is instantaneous without triggering duplicate network bursts.
      */
     fun prefetchCategories(categories: List<DiscoverCategory>, provider: DiscoverProviderId) {
         prefetchScope.launch {
-            categories.take(3).forEach { cat ->
-                val cacheKey = "${cat.name}|${provider.name}|"
+            categories.take(2).forEach { cat ->
+                val cacheKey = buildFeedCacheKey(cat, provider, searchQuery = "", page = 1)
                 if (!feedCache.containsKey(cacheKey)) {
                     try {
-                        loadFeed(category = cat, provider = provider, searchQuery = "", forceRefresh = false)
+                        loadFeed(category = cat, provider = provider, searchQuery = "", page = 1, forceRefresh = false)
                     } catch (_: Throwable) {
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Gently pre-warms the next page of the active category so scrolling to Page 2 feels instant.
+     */
+    fun prefetchNextPage(
+        category: DiscoverCategory,
+        provider: DiscoverProviderId,
+        nextPage: Int,
+        customPlugins: List<CustomDiscoverSourcePlugin> = emptyList()
+    ) {
+        if (category == DiscoverCategory.NEWS_EVENTS || nextPage < 2) return
+        val cacheKey = buildFeedCacheKey(category, provider, searchQuery = "", page = nextPage, customPlugins = customPlugins)
+        if (feedCache.containsKey(cacheKey)) return
+        prefetchScope.launch {
+            try {
+                loadFeed(
+                    category = category,
+                    provider = provider,
+                    searchQuery = "",
+                    page = nextPage,
+                    customPlugins = customPlugins,
+                    forceRefresh = false
+                )
+            } catch (_: Throwable) {
             }
         }
     }
@@ -322,37 +371,37 @@ class DiscoverRepository {
         page: Int
     ): List<DiscoverItem> = coroutineScope {
         if (query.isNotBlank()) {
-            val animeDef = if (category == DiscoverCategory.ANIME || category == DiscoverCategory.ALL) {
-                async { openScreenClient.searchMedia(OpenScreenMediaType.ANIME, query).map { it.toDiscoverItem() } }
-            } else null
-            val movieDef = if (category == DiscoverCategory.MOVIES || category == DiscoverCategory.SCIFI_NOIR || category == DiscoverCategory.ALL) {
-                async { openScreenClient.searchMedia(OpenScreenMediaType.MOVIE, query).map { it.toDiscoverItem() } }
-            } else null
-            val tvDef = if (category == DiscoverCategory.WEB_SERIES || category == DiscoverCategory.ALL) {
-                async { openScreenClient.searchMedia(OpenScreenMediaType.TV, query).map { it.toDiscoverItem() } }
-            } else null
-            val mangaDef = if (category == DiscoverCategory.MANGA || category == DiscoverCategory.ALL) {
-                async { openScreenClient.searchManga(query, 12) }
-            } else null
-            return@coroutineScope listOfNotNull(animeDef, mangaDef, tvDef, movieDef).awaitAll().flatten()
-        }
-
-        if (category == DiscoverCategory.MANGA) {
-            return@coroutineScope openScreenClient.fetchTopManga(page = page, limit = 20)
+            val jobs = when (category) {
+                DiscoverCategory.ANIME -> listOf(
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.ANIME, query) }
+                )
+                DiscoverCategory.MOVIES, DiscoverCategory.SCIFI_NOIR -> listOf(
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.MOVIE, query) }
+                )
+                DiscoverCategory.WEB_SERIES -> listOf(
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.TV, query) }
+                )
+                DiscoverCategory.ALL -> listOf(
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.ANIME, query).take(12) },
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.MOVIE, query).take(12) },
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.TV, query).take(12) }
+                )
+                else -> emptyList()
+            }
+            return@coroutineScope jobs.awaitAll().flatten().map { it.toDiscoverItem() }
         }
 
         val collected = mutableListOf<OpenScreenMediaItem>()
-        val extraDiscoverItems = mutableListOf<DiscoverItem>()
         when (category) {
             DiscoverCategory.ALL -> {
                 val animeDeferred = async {
                     if (page == 1) {
-                        val airing = openScreenClient.fetchAnimeRanking("airing", 12)
-                        val popular = openScreenClient.fetchAnimeRanking("bypopularity", 12)
+                        val airing = openScreenClient.fetchAnimeRanking("airing", 12, page = 1)
+                        val popular = openScreenClient.fetchAnimeRanking("bypopularity", 12, page = 1)
                         (airing + popular).distinctBy { it.id }
                     } else {
-                        val genre = OpenScreenCatalogClient.ANIME_GENRES[(page - 1) % OpenScreenCatalogClient.ANIME_GENRES.size]
-                        openScreenClient.fetchAnimeByGenre(genre.id, page = page, limit = 16)
+                        // Sequential Jikan Top Anime pagination guarantees fresh, high-rated anime on page 2, 3, 4...
+                        openScreenClient.fetchAnimeRanking("bypopularity", limit = 18, page = page)
                     }
                 }
                 val movieDeferred = async {
@@ -363,21 +412,16 @@ class DiscoverRepository {
                 val tvDeferred = async {
                     openScreenClient.fetchTvSection(if (page == 1) "popular" else "top_rated", page)
                 }
-                val mangaDeferred = async {
-                    openScreenClient.fetchTopManga(page = page, limit = 12)
-                }
                 collected += animeDeferred.await()
                 collected += movieDeferred.await()
                 collected += tvDeferred.await()
-                extraDiscoverItems += mangaDeferred.await()
             }
             DiscoverCategory.ANIME -> {
                 if (page == 1) {
-                    collected += openScreenClient.fetchAnimeRanking("airing", 15)
-                    collected += openScreenClient.fetchAnimeRanking("bypopularity", 15)
+                    collected += openScreenClient.fetchAnimeRanking("airing", 15, page = 1)
+                    collected += openScreenClient.fetchAnimeRanking("bypopularity", 15, page = 1)
                 } else {
-                    val genre = OpenScreenCatalogClient.ANIME_GENRES[(page - 2) % OpenScreenCatalogClient.ANIME_GENRES.size]
-                    collected += openScreenClient.fetchAnimeByGenre(genre.id, page = page, limit = 20)
+                    collected += openScreenClient.fetchAnimeRanking("bypopularity", limit = 20, page = page)
                 }
             }
             DiscoverCategory.MOVIES, DiscoverCategory.SCIFI_NOIR -> {
@@ -394,7 +438,7 @@ class DiscoverRepository {
             }
             else -> Unit
         }
-        collected.distinctBy { "${it.mediaType.key}:${it.id}" }.map { it.toDiscoverItem() } + extraDiscoverItems
+        collected.distinctBy { "${it.mediaType.key}:${it.id}" }.map { it.toDiscoverItem() }
     }
 
     /**
@@ -597,7 +641,6 @@ class DiscoverRepository {
             "mediatype:(movies) AND (title:(\"$safe\") OR subject:(\"$safe\")) AND format:(MPEG4 OR h.264)"
         } else {
             when (category) {
-                DiscoverCategory.MANGA -> return emptyList()
                 DiscoverCategory.ANIME -> "mediatype:(movies) AND (subject:(anime) OR collection:(classic_cartoons)) AND format:(MPEG4)"
                 DiscoverCategory.WEB_SERIES -> "mediatype:(movies) AND (collection:(classic_tv) OR subject:(television series)) AND format:(MPEG4)"
                 DiscoverCategory.SCIFI_NOIR -> "mediatype:(movies) AND (collection:(sci_fi_horror) OR collection:(Film_Noir)) AND format:(MPEG4)"
@@ -613,7 +656,7 @@ class DiscoverRepository {
             "&sort[]=downloads+desc&rows=18&page=${page.coerceAtLeast(1)}&output=json"
 
         val body = httpGetString(url) ?: return emptyList()
-        val root = JSONObject(body)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
         val docs = root.optJSONObject("response")?.optJSONArray("docs") ?: return emptyList()
 
         val results = mutableListOf<DiscoverItem>()
@@ -846,7 +889,7 @@ class DiscoverRepository {
 
     private fun enrichFromInternetArchiveMetadata(item: DiscoverItem, identifier: String): DiscoverItem {
         val body = httpGetString("https://archive.org/metadata/$identifier") ?: return item
-        val root = JSONObject(body)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return item
         val files = root.optJSONArray("files") ?: return item
 
         val videoFiles = mutableListOf<Triple<String, Long, Int>>() // (name, size, resRank)
@@ -988,7 +1031,7 @@ class DiscoverRepository {
         if (cleanQuery.length < 2) return item
         val url = "https://api.jikan.moe/v4/anime?q=${URLEncoder.encode(cleanQuery, "UTF-8")}&limit=4&sfw=true"
         val body = httpGetString(url) ?: return item
-        val arr = JSONObject(body).optJSONArray("data") ?: return item
+        val arr = runCatching { JSONObject(body).optJSONArray("data") }.getOrNull() ?: return item
 
         var bestMatch: JSONObject? = null
         var bestConfidence = 0f
@@ -1035,7 +1078,7 @@ class DiscoverRepository {
         if (malId > 0) {
             // Optional secondary pictures fetch
             httpGetString("https://api.jikan.moe/v4/anime/$malId/pictures")?.let { picBody ->
-                val pArr = JSONObject(picBody).optJSONArray("data")
+                val pArr = runCatching { JSONObject(picBody).optJSONArray("data") }.getOrNull()
                 if (pArr != null) {
                     for (i in 0 until minOf(pArr.length(), 6)) {
                         pArr.optJSONObject(i)?.optJSONObject("jpg")?.optString("large_image_url")
@@ -1063,7 +1106,7 @@ class DiscoverRepository {
         if (cleanQuery.length < 2) return item
         val url = "https://api.tvmaze.com/search/shows?q=${URLEncoder.encode(cleanQuery, "UTF-8")}"
         val body = httpGetString(url) ?: return item
-        val arr = JSONArray(body)
+        val arr = runCatching { JSONArray(body) }.getOrNull() ?: return item
 
         var bestShow: JSONObject? = null
         var bestConfidence = 0f
@@ -1098,7 +1141,7 @@ class DiscoverRepository {
         val screenshots = item.screenshots.toMutableList()
         if (showId > 0) {
             httpGetString("https://api.tvmaze.com/shows/$showId/episodes")?.let { epBody ->
-                val epArr = JSONArray(epBody)
+                val epArr = runCatching { JSONArray(epBody) }.getOrNull() ?: return@let
                 val bySeason = linkedMapOf<Int, MutableList<DiscoverEpisode>>()
                 for (i in 0 until minOf(epArr.length(), 40)) {
                     val ep = epArr.optJSONObject(i) ?: continue
@@ -1169,7 +1212,7 @@ class DiscoverRepository {
                 "&query=${URLEncoder.encode(cleanQuery, "UTF-8")}&include_adult=false"
         }
         val body = httpGetTmdb(searchUrl, apiKey, isBearerToken) ?: return item
-        val results = JSONObject(body).optJSONArray("results") ?: return item
+        val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return item
 
         var bestCandidate: JSONObject? = null
         var bestConfidence = 0f
@@ -1496,9 +1539,8 @@ class DiscoverRepository {
             val req = Request.Builder()
                 .url("https://graphql.anilist.co")
                 .header("User-Agent", "AeroPlayer/${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME} (OpenMediaDiscover)")
-                .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
-                .post(okhttp3.RequestBody.create(null, payload.toByteArray(Charsets.UTF_8)))
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
 
             val body = client.newCall(req).execute().use { resp ->
@@ -1699,51 +1741,6 @@ class DiscoverRepository {
             out
         } catch (_: Throwable) {
             emptyList()
-        }
-    }
-
-    /**
-     * Queries Nyaa.si, Ext.to (or mirror), and user Torznab feeds concurrently, then deduplicates
-     * by infoHash / normalized title and merges trackers & mirrors via [TorrentLinkMergerEngine].
-     */
-    suspend fun searchMergedIndexerReleases(
-        query: String,
-        category: DiscoverCategory = DiscoverCategory.ANIME,
-        customPlugins: List<CustomDiscoverSourcePlugin> = emptyList(),
-        profile: SeanimeAutoSelectProfile = SeanimeAutoSelectProfile(),
-        extMirrorOverride: String? = null
-    ): List<MergedTorrentRelease> = withContext(LayerDispatchers.discoverNetworkDispatcher) {
-        val cleanQuery = query.trim()
-        if (cleanQuery.isBlank()) return@withContext emptyList()
-        val nyaaSource = NyaaRssDiscoverySource(client)
-        val extSource = ExtToDiscoverySource(httpClient = client)
-        val catCode = when (category) {
-            DiscoverCategory.ANIME, DiscoverCategory.INDIE_ANIMATION -> "1_2"
-            DiscoverCategory.WEB_SERIES, DiscoverCategory.MOVIES -> "4_1"
-            else -> "0_0"
-        }
-        supervisorScope {
-            val nyaaDef = async { nyaaSource.fetchReleases(cleanQuery, categoryId = catCode).releases }
-            val extDef = async { extSource.fetchReleases(cleanQuery, mirrorBaseOverride = extMirrorOverride).releases }
-            val torznabDef = async {
-                fetchCustomPluginItems(customPlugins.filter { it.enabled }, category, cleanQuery, 1)
-                    .flatMap { item ->
-                        item.sources.mapNotNull { src ->
-                            val url = src.torrentOrMagnetUrl ?: src.directDownloadUrl ?: return@mapNotNull null
-                            IndexerTorrentRelease(
-                                sourceId = src.provider.name.lowercase(Locale.ROOT),
-                                sourceName = src.serverLabel,
-                                title = item.title,
-                                torrentUrl = if (url.startsWith("magnet:", true)) "" else url,
-                                magnetUrl = if (url.startsWith("magnet:", true)) url else "",
-                                sizeBytes = src.fileSizeBytes,
-                                seeders = src.healthScore
-                            )
-                        }
-                    }
-            }
-            val combined = nyaaDef.await() + extDef.await() + torznabDef.await()
-            TorrentLinkMergerEngine.mergeReleases(combined, profile)
         }
     }
 }

@@ -46,7 +46,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -55,7 +54,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
 
 /**
  * Clean 1-tap full App Mode Switch pill bar (`Player` <-> `Discover`).
@@ -302,27 +300,13 @@ fun AeroHeroWatchNowSpotlight(
             color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (!posterOrBackdropUrl.isNullOrBlank()) {
-                    SubcomposeAsyncImage(
-                        model = posterOrBackdropUrl,
-                        contentDescription = title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
-                                    )
-                                )
-                            )
-                    )
-                }
+                DiscoverAsyncImage(
+                    imageUrl = posterOrBackdropUrl,
+                    title = title,
+                    categoryLabel = qualityBadge ?: "Featured",
+                    showLoader = false,
+                    modifier = Modifier.fillMaxSize()
+                )
 
                 // Smooth bottom vignette for readable title + pills
                 Box(

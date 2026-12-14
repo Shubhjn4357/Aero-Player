@@ -194,10 +194,12 @@ class CatalogueRepository(
             authorized = authorized
         )
 
-        val autoSeasons = if (seasonId != null && seasonNumber != null) {
+        val parsedEp = parsed.episode
+        val autoSeasons = if (seasonNumber != null) {
+            val sId = "${mediaId}_s$seasonNumber"
             listOf(
                 SeasonItem(
-                    id = seasonId,
+                    id = sId,
                     mediaId = mediaId,
                     seasonNumber = seasonNumber,
                     title = if (seasonNumber == 0) "Specials" else "Season $seasonNumber",
@@ -208,14 +210,15 @@ class CatalogueRepository(
             emptyList()
         }
 
-        val autoEpisodes = if (episodeId != null && seasonId != null && seasonNumber != null && parsed.episode != null) {
-            val allEpNumbers = listOf(parsed.episode) + parsed.additionalEpisodes
+        val autoEpisodes = if (seasonNumber != null && parsedEp != null && !parsed.isSeasonPack) {
+            val sId = "${mediaId}_s$seasonNumber"
+            val allEpNumbers = listOf(parsedEp) + parsed.additionalEpisodes
             allEpNumbers.distinct().map { epNum ->
-                val epKey = "${seasonId}_e$epNum"
+                val epKey = "${sId}_e$epNum"
                 EpisodeItem(
                     id = epKey,
                     mediaId = mediaId,
-                    seasonId = seasonId,
+                    seasonId = sId,
                     seasonNumber = seasonNumber,
                     episodeNumber = epNum,
                     absoluteEpisodeNumber = parsed.absoluteEpisode,

@@ -35,15 +35,10 @@ import com.emptysol.aeroplayer.resolver.JellyfinPlaybackMediaInfo
 import com.emptysol.aeroplayer.resolver.ResolvedStream
 import com.emptysol.aeroplayer.resolver.SeanimeAniListStatus
 import com.emptysol.aeroplayer.resolver.SeanimeMissingEpisodeEntry
-import com.emptysol.aeroplayer.resolver.seanime.SeanimeOnlineStreamEpisode
-import com.emptysol.aeroplayer.resolver.seanime.SeanimeOnlineStreamProvider
-import com.emptysol.aeroplayer.resolver.seanime.SeanimeScoredCandidate
-import com.emptysol.aeroplayer.resolver.seanime.SeanimeTorrentCandidate
 import com.emptysol.aeroplayer.ui.components.AeroAnimeServerDetailSyncPanel
 import com.emptysol.aeroplayer.ui.components.DiscoverAsyncImage
 import com.emptysol.aeroplayer.ui.components.JellyfinDetailInsightsPanel
 import com.emptysol.aeroplayer.ui.components.ResolvedStreamsSection
-import com.emptysol.aeroplayer.ui.components.seanime.AeroSeanimeAnimeStreamToolsPanel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,18 +85,7 @@ fun DiscoverDetailBottomSheet(
     hasAnimeServer: Boolean = false,
     seanimeMissingEntry: SeanimeMissingEpisodeEntry? = null,
     seanimeCurrentProgress: Int = 0,
-    onSyncSeanimeAniList: (SeanimeAniListStatus, Int) -> Unit = { _, _ -> },
-    seanimeOnlineProviders: List<SeanimeOnlineStreamProvider> = emptyList(),
-    seanimeOnlineEpisodes: List<SeanimeOnlineStreamEpisode> = emptyList(),
-    seanimeTorrentResults: List<SeanimeScoredCandidate> = emptyList(),
-    seanimeFillerEpisodes: Map<Int, Boolean> = emptyMap(),
-    isLoadingSeanimeDetailTools: Boolean = false,
-    onLoadSeanimeOnlineEpisodes: (providerId: String, dubbed: Boolean) -> Unit = { _, _ -> },
-    onPlaySeanimeOnlineEpisode: (providerId: String, episodeNumber: Int, dubbed: Boolean) -> Unit = { _, _, _ -> },
-    onSearchSeanimeTorrents: (query: String, episodeNumber: Int) -> Unit = { _, _ -> },
-    onStreamSeanimeTorrent: (SeanimeTorrentCandidate) -> Unit = {},
-    onDownloadSeanimeTorrent: ((SeanimeTorrentCandidate) -> Unit)? = null,
-    onSmartPlayBestRelease: ((query: String, episodeNumber: Int) -> Unit)? = null
+    onSyncSeanimeAniList: (SeanimeAniListStatus, Int) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedSourceIdx by remember(item.id, item.sources.size) { mutableIntStateOf(0) }
@@ -432,7 +416,7 @@ fun DiscoverDetailBottomSheet(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Text(
-                                text = "Loading streams and episode details...",
+                                text = "Resolving direct streams, subtitles, episodes & offline cache...",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -478,10 +462,10 @@ fun DiscoverDetailBottomSheet(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = when {
-                                    !streamUrl.isNullOrBlank() -> "Stream Now (${selectedSource?.qualityLabel ?: "Best Quality"})"
-                                    !torrentUrl.isNullOrBlank() -> "Stream Instant Torrent"
-                                    isEnriching -> "Finding Streams..."
-                                    else -> "No Stream Available"
+                                    !streamUrl.isNullOrBlank() -> "Stream Now (${selectedSource?.qualityLabel ?: "Best Pick"})"
+                                    !torrentUrl.isNullOrBlank() -> "Stream Torrent Live (Sequential)"
+                                    isEnriching -> "Resolving Stream..."
+                                    else -> "Stream Unavailable on This Mirror"
                                 },
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 14.sp
@@ -521,7 +505,7 @@ fun DiscoverDetailBottomSheet(
                                 ) {
                                     Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Instant Play", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("Live P2P", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                             }
 
@@ -651,25 +635,6 @@ fun DiscoverDetailBottomSheet(
                     )
                 }
 
-                // Smart Release Finder (Nyaa, Ext.to, Torznab + Debrid) & Server Stream Tools
-                item {
-                    AeroSeanimeAnimeStreamToolsPanel(
-                        item = item,
-                        hasAnimeServer = hasAnimeServer,
-                        onlineProviders = seanimeOnlineProviders,
-                        onlineEpisodes = seanimeOnlineEpisodes,
-                        torrentResults = seanimeTorrentResults,
-                        fillerEpisodes = seanimeFillerEpisodes,
-                        isLoadingTools = isLoadingSeanimeDetailTools,
-                        onLoadOnlineProvidersAndEpisodes = onLoadSeanimeOnlineEpisodes,
-                        onPlayOnlineEpisode = onPlaySeanimeOnlineEpisode,
-                        onSearchServerTorrents = onSearchSeanimeTorrents,
-                        onStreamTorrentCandidate = onStreamSeanimeTorrent,
-                        onDownloadTorrentCandidate = onDownloadSeanimeTorrent,
-                        onSmartPlayBestRelease = onSmartPlayBestRelease
-                    )
-                }
-
                 // Merged Server / Quality / Mirror Picker (Intelligent Best Pick First)
                 if (item.sources.isNotEmpty()) {
                     item {
@@ -683,13 +648,13 @@ fun DiscoverDetailBottomSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Stream Quality (${item.sources.size})",
+                                    text = "Auto-Combined Servers (${item.sources.size})",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Best quality selected",
+                                    text = "Best mirror auto-selected",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold
@@ -750,7 +715,7 @@ fun DiscoverDetailBottomSheet(
                         }
                         Text(
                             text = item.synopsis?.takeIf { it.isNotBlank() }
-                                ?: "No synopsis available yet.",
+                                ?: "No verified metadata available for this title.",
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

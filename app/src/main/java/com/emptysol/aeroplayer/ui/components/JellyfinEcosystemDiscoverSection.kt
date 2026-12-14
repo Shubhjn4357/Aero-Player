@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -128,11 +129,12 @@ fun JellyfinDiscoverHomeSection(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
+                val uniqueResume = remember(resumeAndNextUpItems) { resumeAndNextUpItems.distinctBy { it.id } }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(resumeAndNextUpItems, key = { "jf_next_${it.id}" }) { item ->
+                    items(uniqueResume, key = { "jf_next_${it.id}" }) { item ->
                         DiscoverRankedPosterCard(
                             item = item,
                             isInWatchlist = watchlistKeys.contains(item.canonicalKey) || watchlistKeys.contains(item.id),
@@ -154,11 +156,12 @@ fun JellyfinDiscoverHomeSection(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
+                val uniqueLib = remember(serverLibraryItems) { serverLibraryItems.distinctBy { it.id } }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(serverLibraryItems, key = { "jf_lib_${it.id}" }) { item ->
+                    items(uniqueLib, key = { "jf_lib_${it.id}" }) { item ->
                         DiscoverRankedPosterCard(
                             item = item,
                             isInWatchlist = watchlistKeys.contains(item.canonicalKey) || watchlistKeys.contains(item.id),
@@ -188,11 +191,12 @@ fun JellyfinDiscoverHomeSection(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
+                val uniqueSeerr = remember(seerrTrendingItems) { seerrTrendingItems.distinctBy { it.id } }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(seerrTrendingItems, key = { "seerr_trend_${it.id}" }) { item ->
+                    items(uniqueSeerr, key = { "seerr_trend_${it.id}" }) { item ->
                         DiscoverRankedPosterCard(
                             item = item,
                             isInWatchlist = watchlistKeys.contains(item.canonicalKey) || watchlistKeys.contains(item.id),
@@ -391,7 +395,7 @@ fun JellyfinDetailInsightsPanel(
                             .heightIn(min = 44.dp)
                             .testTag("jellyseerr_request_btn")
                     ) {
-                        Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Request", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }

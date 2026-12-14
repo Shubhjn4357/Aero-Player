@@ -314,25 +314,12 @@ object SeanimeAnimeFilenameParser {
         parsed: SeanimeParsedAnimeFilename,
         catalog: List<DiscoverItem>
     ): DiscoverItem? {
-        if (parsed.animeTitle.isBlank() || catalog.isEmpty()) return null
-        val candidates = catalog.map { item ->
-            com.emptysol.aeroplayer.resolver.seanime.SeanimeMatchCandidate(
-                id = item.id,
-                title = item.title,
-                year = item.year,
-                season = com.emptysol.aeroplayer.resolver.seanime.SeanimeTitleNormalizer.extractSeason(item.title)
-                    .takeIf { it > 0 }
-            )
+        fun norm(s: String): String = s.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+        val target = norm(parsed.animeTitle)
+        if (target.isBlank()) return null
+        return catalog.firstOrNull { item ->
+            val candidate = norm(item.title)
+            candidate == target || candidate.contains(target) || target.contains(candidate)
         }
-        val queryWithSeason = if (parsed.seasonNumber > 1) {
-            "${parsed.animeTitle} Season ${parsed.seasonNumber}"
-        } else {
-            parsed.animeTitle
-        }
-        val best = com.emptysol.aeroplayer.resolver.seanime.SeanimeMediaMatcher.findBestMatch(
-            queryTitle = queryWithSeason,
-            candidates = candidates
-        )
-        return best?.let { match -> catalog.firstOrNull { it.id == match.candidate.id } }
     }
 }

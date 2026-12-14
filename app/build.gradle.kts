@@ -70,11 +70,6 @@ android {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
   }
-  kotlin {
-    compilerOptions {
-      freeCompilerArgs.add("-Xbackend-threads=1")
-    }
-  }
   buildFeatures {
     compose = true
     buildConfig = true

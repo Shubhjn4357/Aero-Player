@@ -209,9 +209,6 @@ interface MediaHubDao {
     @Query("SELECT * FROM catalogue_watch_progress WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
     suspend fun getAllWatchProgress(profileId: String): List<CatalogueWatchProgressEntity>
 
-    @Query("SELECT * FROM catalogue_watch_progress WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
-    fun observeAllWatchProgress(profileId: String = "default"): Flow<List<CatalogueWatchProgressEntity>>
-
     @Query("DELETE FROM catalogue_watch_progress WHERE profileId = :profileId AND mediaId = :mediaId")
     suspend fun deleteWatchProgressForMedia(profileId: String, mediaId: String)
 

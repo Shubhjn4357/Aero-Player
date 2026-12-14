@@ -202,6 +202,11 @@ class AiringTrackStore(context: Context) {
             .apply()
     }
 
+    fun isCacheFresh(maxAgeMs: Long = 2L * 60L * 60L * 1000L): Boolean {
+        val ts = prefs.getLong(KEY_CACHE_TIMESTAMP, 0L)
+        return ts > 0L && (System.currentTimeMillis() - ts) < maxAgeMs
+    }
+
     fun loadCachedSchedule(): List<AiringScheduleSlot> {
         val raw = prefs.getString(KEY_CACHED_SCHEDULE, null).orEmpty()
         if (raw.isBlank()) return emptyList()
@@ -323,8 +328,11 @@ class AiringScheduleRepository(
         nowMs: Long = System.currentTimeMillis()
     ): AiringScheduleResult = withContext(LayerDispatchers.discoverNetworkDispatcher) {
         val cached = trackStore?.loadCachedSchedule().orEmpty()
-        if (!forceRefresh && cached.isNotEmpty()) {
-            // Still try live refresh, fallback to cache on error
+        if (!forceRefresh && cached.isNotEmpty() && trackStore?.isCacheFresh() == true) {
+            return@withContext AiringScheduleResult(
+                slots = cached.sortedBy { it.airingAtEpochMs },
+                fromCache = true
+            )
         }
 
         supervisorScope {
@@ -415,7 +423,7 @@ class AiringScheduleRepository(
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("AniList HTTP ${resp.code}")
+                if (!resp.isSuccessful) return emptyList()
                 resp.body?.string().orEmpty()
             }
         }
@@ -440,8 +448,7 @@ class AiringScheduleRepository(
                         .get()
                         .build()
                     httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) throw IllegalStateException("TVMaze HTTP ${resp.code}")
-                        resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
                     }
                 }
             }.getOrNull().orEmpty()
