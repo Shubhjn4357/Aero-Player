@@ -175,9 +175,9 @@ private fun AeroMangaLibraryBrowserView(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Aero Manga Reader", fontWeight = FontWeight.ExtraBold)
+                        Text("Manga Reader", fontWeight = FontWeight.ExtraBold)
                         Text(
-                            text = if (hasMangaServer) "Server Manga + Local CBZ Archives" else "On-Device CBZ / ZIP Reader",
+                            text = if (hasMangaServer) "Server Library & Local Comics" else "Local Comic & Manga Reader",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -219,14 +219,14 @@ private fun AeroMangaLibraryBrowserView(
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open Local CBZ / ZIP", fontWeight = FontWeight.Bold)
+                    Text("Open Comic File", fontWeight = FontWeight.Bold)
                 }
             }
 
             OutlinedTextField(
                 value = filterQuery,
                 onValueChange = { filterQuery = it },
-                placeholder = { Text("Search manga or local CBZ...") },
+                placeholder = { Text("Search manga or comics...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -256,7 +256,7 @@ private fun AeroMangaLibraryBrowserView(
                             modifier = Modifier.size(44.dp)
                         )
                         Text(
-                            text = "Tap \"Open Local CBZ / ZIP\" or connect a Seanime server to read manga.",
+                            text = "Open a CBZ/ZIP file or connect a Seanime server to start reading.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -30,6 +30,13 @@ import com.emptysol.aeroplayer.data.database.catalogue.CatalogueSourceSyncStateE
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueUserLibraryEntity
 import com.emptysol.aeroplayer.data.database.catalogue.CatalogueWatchProgressEntity
 import com.emptysol.aeroplayer.data.database.catalogue.MediaHubDao
+import com.emptysol.aeroplayer.data.database.seanime.SeanimeAutoDownloadRuleEntity
+import com.emptysol.aeroplayer.data.database.seanime.SeanimeContinuityEntity
+import com.emptysol.aeroplayer.data.database.seanime.SeanimeLocalLibraryItemEntity
+import com.emptysol.aeroplayer.data.database.seanime.SeanimeMissedSequelEntity
+import com.emptysol.aeroplayer.data.database.seanime.SeanimeOfflineDao
+import com.emptysol.aeroplayer.data.database.seanime.SeanimePlaylistEntity
+import com.emptysol.aeroplayer.data.database.seanime.SeanimePlaylistEpisodeEntity
 
 @Database(
     entities = [
@@ -58,9 +65,15 @@ import com.emptysol.aeroplayer.data.database.catalogue.MediaHubDao
         CatalogueCustomCollectionItemEntity::class,
         CatalogueSourceSyncStateEntity::class,
         CatalogueSourceSyncRunEntity::class,
-        CatalogueSearchHistoryEntity::class
+        CatalogueSearchHistoryEntity::class,
+        SeanimeContinuityEntity::class,
+        SeanimePlaylistEntity::class,
+        SeanimePlaylistEpisodeEntity::class,
+        SeanimeMissedSequelEntity::class,
+        SeanimeAutoDownloadRuleEntity::class,
+        SeanimeLocalLibraryItemEntity::class
     ],
-    version = 29,
+    version = 30,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -71,6 +84,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun rssFeedDao(): RssFeedDao
     abstract fun catalogueDao(): CatalogueDao
     abstract fun mediaHubDao(): MediaHubDao
+    abstract fun seanimeOfflineDao(): SeanimeOfflineDao
 
     companion object {
         private const val DB_NAME = "aero_player_main.db"
@@ -100,7 +114,8 @@ abstract class AppDatabase : RoomDatabase() {
                     .addMigrations(
                         CatalogueDatabaseMigrations.MIGRATION_26_27,
                         CatalogueDatabaseMigrations.MIGRATION_27_28,
-                        CatalogueDatabaseMigrations.MIGRATION_28_29
+                        CatalogueDatabaseMigrations.MIGRATION_28_29,
+                        CatalogueDatabaseMigrations.MIGRATION_29_30
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
@@ -125,7 +140,8 @@ abstract class AppDatabase : RoomDatabase() {
                     .addMigrations(
                         CatalogueDatabaseMigrations.MIGRATION_26_27,
                         CatalogueDatabaseMigrations.MIGRATION_27_28,
-                        CatalogueDatabaseMigrations.MIGRATION_28_29
+                        CatalogueDatabaseMigrations.MIGRATION_28_29,
+                        CatalogueDatabaseMigrations.MIGRATION_29_30
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)

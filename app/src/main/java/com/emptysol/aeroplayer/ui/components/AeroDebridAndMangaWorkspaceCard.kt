@@ -72,12 +72,12 @@ fun AeroCloudDebridCard(
                     )
                     Column {
                         Text(
-                            text = "Aero Cloud Debrid & Manga Hub",
+                            text = "Cloud Streaming & Manga",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "Connect Real-Debrid, TorBox, AllDebrid tokens or launch Aero Manga Reader",
+                            text = "Stream from Real-Debrid, TorBox, or AllDebrid, or read manga",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -87,11 +87,11 @@ fun AeroCloudDebridCard(
                     onClick = { showAddForm = !showAddForm },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text(if (showAddForm) "Hide" else "+ Token", fontWeight = FontWeight.Bold)
+                    Text(if (showAddForm) "Hide" else "+ Connect", fontWeight = FontWeight.Bold)
                 }
             }
 
-            // Always-accessible Aero Manga Reader Launch Button (Local CBZ + Server Manga)
+            // Always-accessible Aero Manga Reader Launch Button
             FilledTonalButton(
                 onClick = onOpenMangaReader,
                 shape = RoundedCornerShape(14.dp),
@@ -102,7 +102,7 @@ fun AeroCloudDebridCard(
             ) {
                 Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Open Aero Manga Reader (Server & Local CBZ)", fontWeight = FontWeight.Bold)
+                Text("Open Manga Reader", fontWeight = FontWeight.Bold)
             }
 
             if (accounts.isNotEmpty()) {
@@ -160,7 +160,7 @@ fun AeroCloudDebridCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Personal Cloud Cache (${cloudTorrents.size} items)",
+                            text = "Cloud Library (${cloudTorrents.size} items)",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -169,7 +169,7 @@ fun AeroCloudDebridCard(
                             onClick = onRefreshCloudFiles,
                             enabled = !isBusy
                         ) {
-                            Text(if (isBusy) "Refreshing..." else "Refresh Cache", fontSize = 12.sp)
+                            Text(if (isBusy) "Refreshing..." else "Refresh", fontSize = 12.sp)
                         }
                     }
 
@@ -281,11 +281,11 @@ fun AeroCloudDebridCard(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Verifying Token...", fontWeight = FontWeight.Bold)
+                        Text("Connecting...", fontWeight = FontWeight.Bold)
                     } else {
                         Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Verify & Connect ${selectedProvider.displayName}", fontWeight = FontWeight.Bold)
+                        Text("Connect ${selectedProvider.displayName}", fontWeight = FontWeight.Bold)
                     }
                 }
             }

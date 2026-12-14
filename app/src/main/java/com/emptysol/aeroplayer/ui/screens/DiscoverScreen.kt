@@ -70,7 +70,9 @@ import com.emptysol.aeroplayer.manga.*
 import com.emptysol.aeroplayer.openscreen.*
 import com.emptysol.aeroplayer.player.StreamHeaderRegistry
 import com.emptysol.aeroplayer.resolver.*
+import com.emptysol.aeroplayer.resolver.seanime.*
 import com.emptysol.aeroplayer.ui.components.*
+import com.emptysol.aeroplayer.ui.components.seanime.*
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.async
@@ -271,6 +273,11 @@ fun DiscoverScreen(
     var seanimeTorrentQueue by remember { mutableStateOf<List<SeanimeTorrentItem>>(emptyList()) }
     var seanimeAutoRules by remember { mutableStateOf<List<SeanimeAutoDownloaderRule>>(emptyList()) }
     var isLoadingSeanimeHub by remember { mutableStateOf(false) }
+    val seanimeState = rememberSeanimeDiscoverStateHolder(scope, context)
+    val seanimeLiveState by seanimeState.webSocketClient.liveState.collectAsStateWithLifecycle()
+    var showCommandPalette by remember { mutableStateOf(false) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var activeOfflineSheetMode by remember { mutableStateOf<DiscoverDrawerSheetMode?>(null) }
 
     var showQuickConnectDialog by remember { mutableStateOf(false) }
     var quickConnectTargetUrl by remember { mutableStateOf("") }
@@ -407,6 +414,13 @@ fun DiscoverScreen(
     LaunchedEffect(connectedServers) {
         refreshConnectedServersHomeFeed()
         refreshSeanimeWorkspace()
+        seanimeState.syncServerConnection(connectedServers)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            seanimeState.webSocketClient.disconnect()
+        }
     }
 
     fun refreshJellyfinActiveSessions() {
@@ -505,6 +519,7 @@ fun DiscoverScreen(
             detailJfSegments = emptyList()
             detailJfPlaybackInfo = null
             isDetailJfPlayed = false
+            seanimeState.clearDetailTools()
         } else {
             activeMediaGraph = null
             isLoadingMediaGraph = true
@@ -512,6 +527,7 @@ fun DiscoverScreen(
             detailJfSegments = emptyList()
             detailJfPlaybackInfo = null
             isDetailJfPlayed = false
+            seanimeState.clearDetailTools()
             resolveStreamsForDetail(current)
             val jfIds = SelfHostedServerClient.extractJellyfinIds(current.id)
             if (jfIds != null) {
@@ -656,6 +672,27 @@ fun DiscoverScreen(
         }
     }
 
+    val safFolderScanLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val matchPool = (loadedItems + jfLibraryHomeItems).distinctBy { it.title }.map {
+                SeanimeMatchCandidate(
+                    id = it.id,
+                    title = it.title,
+                    year = it.year
+                )
+            }
+            seanimeState.scanSafFolder(treeUri, matchPool)
+        }
+    }
+
     // SAF AniFin Jellyfin Folder & NFO Manifest Export Launcher
     val exportAniFinManifestLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -784,6 +821,13 @@ fun DiscoverScreen(
     fun openDetailSheet(item: DiscoverItem) {
         selectedItemForSheet = item
         isFetchingDetail = true
+        seanimeState.clearDetailTools()
+        if (item.isAnime) {
+            val malId = Regex("jikan_(\\d+)").find(item.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (malId != null && malId > 0) {
+                seanimeState.loadJikanFillerForMalId(malId)
+            }
+        }
         scope.launch {
             val jfIds = SelfHostedServerClient.extractJellyfinIds(item.id)
             val enriched = if (jfIds != null && item.isSeries && item.seasons.isEmpty()) {
@@ -855,6 +899,25 @@ fun DiscoverScreen(
                     sourceUri = streamUrl
                 )
             }
+            val epMatch = Regex("(?:Ep|E)\\s*(\\d+)", RegexOption.IGNORE_CASE).find(title)
+                ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+            val explicitMediaId = SelfHostedServerClient.extractSeanimeIds(item.id)?.second
+                ?: item.id.filter { it.isDigit() }.toIntOrNull()
+                ?: item.title.hashCode()
+            seanimeState.offlineRepo?.recordContinuity(
+                mediaId = explicitMediaId,
+                title = item.title,
+                episodeNumber = epMatch,
+                currentTimeSec = 18.0,
+                durationSec = 100.0,
+                streamOrPath = streamUrl,
+                posterUrl = item.posterUrl,
+                kind = if (streamUrl.startsWith("content:", true)) {
+                    SeanimeContinuityKind.DIRECTSTREAM
+                } else {
+                    SeanimeContinuityKind.ONLINESTREAM
+                }
+            )
         }
         onPlayStream(title, streamUrl, subtitleUrl)
     }
@@ -949,24 +1012,66 @@ fun DiscoverScreen(
         (watchlistItems.map { it.id } + watchlistItems.map { it.canonicalKey }).toSet()
     }
 
-    Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("discover_screen_root"),
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                DiscoverFloatingBottomDock(
-                    selectedTab = activeTab,
-                    watchlistCount = watchlistItems.size,
-                    onSelectTab = { tab -> activeTab = tab }
-                )
-            }
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            AeroDiscoverMinimalDrawer(
+                activeTab = activeTab,
+                selectedProvider = selectedProvider,
+                aniListUsername = seanimeState.aniListUsername,
+                localLibraryCount = seanimeState.localLibraryItems.size,
+                continuityCount = seanimeState.continuityItems.size,
+                playlistCount = seanimeState.playlists.size,
+                autoRuleCount = seanimeState.offlineAutoRules.size,
+                onSelectTab = { tab ->
+                    activeTab = tab
+                    scope.launch { drawerState.close() }
+                },
+                onSelectIndexer = { prov ->
+                    selectedProvider = prov
+                },
+                onOpenOfflineSheet = { mode ->
+                    activeOfflineSheetMode = mode
+                    scope.launch { drawerState.close() }
+                },
+                onOpenMangaReader = {
+                    scope.launch { drawerState.close() }
+                    refreshServerMangaLibrary()
+                    showMangaReaderDialog = true
+                },
+                onOpenCommandPalette = {
+                    scope.launch { drawerState.close() }
+                    showCommandPalette = true
+                },
+                onOpenTorrents = {
+                    scope.launch { drawerState.close() }
+                    onOpenTorrents()
+                },
+                onSwitchToPlayer = {
+                    scope.launch { drawerState.close() }
+                    onSwitchToLibrary()
+                }
+            )
         }
-    ) { innerPadding ->
+    ) {
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("discover_screen_root"),
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    DiscoverFloatingBottomDock(
+                        selectedTab = activeTab,
+                        watchlistCount = watchlistItems.size,
+                        onSelectTab = { tab -> activeTab = tab }
+                    )
+                }
+            }
+        ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -998,6 +1103,20 @@ fun DiscoverScreen(
                         jfLibraryHomeItems = jfLibraryHomeItems,
                         seerrTrendingItems = seerrTrendingItems,
                         seanimeMissingEpisodes = seanimeMissingEpisodes,
+                        seanimeContinuityItems = seanimeState.continuityItems,
+                        seanimeUpcomingEpisodes = seanimeState.upcomingEpisodes,
+                        seanimeMissedSequels = seanimeState.missedSequels,
+                        onResumeSeanimeContinuity = { cont, matched ->
+                            val srv = seanimeState.activeSeanimeServer(connectedServers)
+                            if (matched != null) {
+                                openDetailSheet(matched)
+                            } else if (srv != null && cont.filepath.isNotBlank()) {
+                                val enc = java.net.URLEncoder.encode(cont.filepath, "UTF-8")
+                                val streamUrl = "${srv.baseUrl.trimEnd('/')}/api/v1/mediastream/direct?path=$enc"
+                                StreamHeaderRegistry.registerHeaders(streamUrl, SelfHostedServerClient.buildSeanimeHeaders(srv))
+                                onPlayStream("Episode ${cont.episodeNumber}", streamUrl, null)
+                            }
+                        },
                         isLoadingServersFeed = isLoadingServersFeed,
                         onRefreshServersFeed = { refreshConnectedServersHomeFeed() },
                         onBrowseSelfHostedServer = { srv ->
@@ -1063,6 +1182,8 @@ fun DiscoverScreen(
                         },
                         onSwitchToLibrary = onSwitchToLibrary,
                         onOpenTorrents = onOpenTorrents,
+                        onOpenMenuDrawer = { scope.launch { drawerState.open() } },
+                        onOpenCommandPalette = { showCommandPalette = true },
                         onOpenMangaReader = {
                             refreshServerMangaLibrary()
                             showMangaReaderDialog = true
@@ -1454,6 +1575,53 @@ fun DiscoverScreen(
                                 }
                             }
                         },
+                        onDeleteSeanimeAutoRule = { rule ->
+                            val srv = seanimeState.activeSeanimeServer(connectedServers)
+                            if (srv != null) {
+                                scope.launch {
+                                    seanimeState.streamingService.deleteAutoDownloaderRule(srv, rule.id)
+                                        .onSuccess { refreshSeanimeWorkspace() }
+                                        .onFailure { err -> Toast.makeText(context, err.message ?: "Could not remove rule", Toast.LENGTH_SHORT).show() }
+                                }
+                            }
+                        },
+                        onSeanimeTorrentAction = { torrent, action ->
+                            val srv = seanimeState.activeSeanimeServer(connectedServers)
+                            if (srv != null) {
+                                scope.launch {
+                                    seanimeState.streamingService.performTorrentClientAction(srv, torrent.hash, action)
+                                        .onSuccess { refreshSeanimeWorkspace() }
+                                        .onFailure { err -> Toast.makeText(context, err.message ?: "Action failed", Toast.LENGTH_SHORT).show() }
+                                }
+                            }
+                        },
+                        seanimeState = seanimeState,
+                        seanimeLiveState = seanimeLiveState,
+                        onPlaySeanimeLibraryFile = { title, filePath ->
+                            val srv = seanimeState.activeSeanimeServer(connectedServers)
+                            if (srv != null) {
+                                val enc = java.net.URLEncoder.encode(filePath, "UTF-8")
+                                val streamUrl = "${srv.baseUrl.trimEnd('/')}/api/v1/mediastream/direct?path=$enc"
+                                StreamHeaderRegistry.registerHeaders(streamUrl, SelfHostedServerClient.buildSeanimeHeaders(srv))
+                                onPlayStream(title, streamUrl, null)
+                            }
+                        },
+                        onPlaySeanimePlaylist = { playlist ->
+                            val srv = seanimeState.activeSeanimeServer(connectedServers)
+                            val queue = playlist.episodes.mapNotNull { ep ->
+                                if (srv != null && ep.filePath.isNotBlank()) {
+                                    val enc = java.net.URLEncoder.encode(ep.filePath, "UTF-8")
+                                    val url = "${srv.baseUrl.trimEnd('/')}/api/v1/mediastream/direct?path=$enc"
+                                    StreamHeaderRegistry.registerHeaders(url, SelfHostedServerClient.buildSeanimeHeaders(srv))
+                                    "${ep.mediaTitle} - ${ep.displayTitle}" to url
+                                } else null
+                            }
+                            if (queue.isNotEmpty()) {
+                                onPlayStreamQueue(0, queue)
+                            } else {
+                                Toast.makeText(context, "Playlist has no directly playable episodes yet", Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onPickLocalAnimeFile = { importLocalVideosLauncher.launch(arrayOf("video/*")) },
                         onStageParsedAnimeInOrganizer = { parsed, matchedCatalog ->
                             val staged = AniFinOrganizerEngine.buildQueueItem(
@@ -1586,6 +1754,8 @@ fun DiscoverScreen(
                             refreshServerMangaLibrary()
                             showMangaReaderDialog = true
                         },
+                        onOpenMenuDrawer = { scope.launch { drawerState.open() } },
+                        onOpenOfflineSheet = { activeOfflineSheetMode = it },
                         onToggleJsonManifestEnabled = { id, enabled ->
                             serverAddonStore.toggleAddonEnabled(id, enabled)
                         },
@@ -1631,6 +1801,7 @@ fun DiscoverScreen(
                 }
             }
         }
+    }
     }
 
     // Detail Bottom Sheet (Refs 5 & 6 + Unified OpenScreen Tracking & Sub/Dub)
@@ -1936,14 +2107,100 @@ fun DiscoverScreen(
                     scope.launch {
                         selfHostedClient.updateSeanimeAniListEntry(srv, explicitId, status, progress = nextEp)
                             .onSuccess {
-                                Toast.makeText(context, "Synced ${status.label} (Ep $nextEp) to server & AniList", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Saved ${status.label} (Ep $nextEp)", Toast.LENGTH_SHORT).show()
                                 refreshConnectedServersHomeFeed()
                             }
                             .onFailure { err ->
-                                Toast.makeText(context, err.message ?: "Server AniList sync failed", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, err.message ?: "Progress sync failed", Toast.LENGTH_SHORT).show()
                             }
                     }
                 }
+            },
+            seanimeOnlineProviders = seanimeState.detailOnlineProviders,
+            seanimeOnlineEpisodes = seanimeState.detailOnlineEpisodes,
+            seanimeTorrentResults = seanimeState.detailTorrentResults,
+            seanimeFillerEpisodes = seanimeState.detailFillerEpisodes,
+            isLoadingSeanimeDetailTools = seanimeState.isLoadingDetailTools,
+            onLoadSeanimeOnlineEpisodes = { providerId, dubbed ->
+                val srv = seanimeState.activeSeanimeServer(connectedServers)
+                val explicitId = SelfHostedServerClient.extractSeanimeIds(detailItem.id)?.second
+                    ?: Regex("anilist[_:](\\d+)").find(detailItem.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (srv != null && explicitId != null) {
+                    seanimeState.loadOnlineEpisodes(srv, explicitId, providerId, dubbed)
+                } else {
+                    Toast.makeText(context, "Connect your anime server in Sources first", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onPlaySeanimeOnlineEpisode = { providerId, epNum, dubbed ->
+                val srv = seanimeState.activeSeanimeServer(connectedServers)
+                val explicitId = SelfHostedServerClient.extractSeanimeIds(detailItem.id)?.second
+                    ?: Regex("anilist[_:](\\d+)").find(detailItem.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (srv != null && explicitId != null) {
+                    scope.launch {
+                        val activeProv = providerId.ifBlank { seanimeState.detailOnlineProviders.firstOrNull()?.id.orEmpty() }
+                        seanimeState.streamingService.fetchOnlineStreamSources(srv, explicitId, epNum, activeProv, dubbed)
+                            .onSuccess { sources ->
+                                val first = sources.firstOrNull()
+                                if (first != null) {
+                                    if (first.headers.isNotEmpty()) {
+                                        StreamHeaderRegistry.registerHeaders(first.url, first.headers)
+                                    }
+                                    selectedItemForSheet = null
+                                    playItemWithTracking(
+                                        item = detailItem,
+                                        title = "${detailItem.title} • Ep $epNum",
+                                        streamUrl = first.url,
+                                        subtitleUrl = first.subtitles.firstOrNull()?.url,
+                                        allowSelfHostedLan = true
+                                    )
+                                } else {
+                                    Toast.makeText(context, "No online stream mirror available for Ep $epNum", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Failed to load online stream", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                }
+            },
+            onSearchSeanimeTorrents = { query, epNum ->
+                val srv = seanimeState.activeSeanimeServer(connectedServers)
+                if (srv != null) {
+                    seanimeState.searchAndRankTorrents(srv, query, epNum)
+                } else {
+                    seanimeState.searchStandaloneMergedTorrents(
+                        query = query,
+                        category = detailItem.category,
+                        customPlugins = customPlugins
+                    )
+                }
+            },
+            onStreamSeanimeTorrent = { cand ->
+                val target = cand.magnetLink.ifBlank { cand.downloadUrl }
+                if (target.isNotBlank()) {
+                    selectedItemForSheet = null
+                    onStreamTorrentSequential(cand.name, target)
+                } else {
+                    Toast.makeText(context, "Release has no magnet or download link", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSmartPlayBestRelease = { query, _ ->
+                seanimeState.playStandaloneBestRelease(
+                    title = detailItem.title,
+                    query = query,
+                    category = detailItem.category,
+                    customPlugins = customPlugins,
+                    debridAccounts = debridAccounts,
+                    cachedCloudTorrents = debridCloudTorrents,
+                    onDirectDebridStream = { title, url ->
+                        selectedItemForSheet = null
+                        playItemWithTracking(detailItem, title, url, null)
+                    },
+                    onLocalTorrentStream = { title, magnetOrTorrent ->
+                        selectedItemForSheet = null
+                        onStreamTorrentSequential(title, magnetOrTorrent)
+                    }
+                )
             }
         )
     }
@@ -2246,6 +2503,87 @@ fun DiscoverScreen(
             onDismiss = { showMangaReaderDialog = false }
         )
     }
+
+    if (showCommandPalette) {
+        AeroCommandPaletteSheet(
+            catalogItems = loadedItems,
+            serverLibraryItems = jfLibraryHomeItems,
+            onDismiss = { showCommandPalette = false },
+            onExecuteCommand = { action ->
+                when (action) {
+                    AeroQuickCommandAction.HOME -> activeTab = DiscoverAppTab.HOME
+                    AeroQuickCommandAction.EXPLORE -> activeTab = DiscoverAppTab.EXPLORE
+                    AeroQuickCommandAction.SCHEDULE -> activeTab = DiscoverAppTab.SCHEDULE
+                    AeroQuickCommandAction.WATCHLIST -> activeTab = DiscoverAppTab.WATCHLIST
+                    AeroQuickCommandAction.SOURCES -> activeTab = DiscoverAppTab.SOURCES
+                    AeroQuickCommandAction.PLAYLISTS -> activeTab = DiscoverAppTab.SOURCES
+                    AeroQuickCommandAction.MANGA -> {
+                        refreshServerMangaLibrary()
+                        showMangaReaderDialog = true
+                    }
+                    AeroQuickCommandAction.TORRENTS -> onOpenTorrents()
+                    AeroQuickCommandAction.LIBRARY -> onSwitchToLibrary()
+                }
+            },
+            onSearchCatalog = { q ->
+                searchQuery = q
+                activeSearchQuery = q
+                activeTab = DiscoverAppTab.EXPLORE
+            },
+            onSelectItem = { openDetailSheet(it) },
+            onStreamMagnet = { magnet -> onStreamTorrentSequential("Magnet Stream", magnet) }
+        )
+    }
+
+    activeOfflineSheetMode?.let { sheetMode ->
+        AeroOfflineWorkspaceSheet(
+            mode = sheetMode,
+            seanimeState = seanimeState,
+            catalogItems = loadedItems + jfLibraryHomeItems,
+            customPlugins = customPlugins,
+            onDismiss = { activeOfflineSheetMode = null },
+            onPickSafFolder = { safFolderScanLauncher.launch(null) },
+            onPlayLocalFile = { title, uriStr ->
+                activeOfflineSheetMode = null
+                onPlayStream(title, uriStr, null)
+            },
+            onOpenMangaArchive = { uriStr ->
+                activeOfflineSheetMode = null
+                runCatching { android.net.Uri.parse(uriStr) }.getOrNull()?.let { uri ->
+                    scope.launch {
+                        LocalCbzReaderEngine.inspectLocalCbz(context, uri, uriStr.substringAfterLast('/'))
+                            .onSuccess { (entry, parsedPages) ->
+                                selectedMangaEntry = entry
+                                mangaChapters = emptyList()
+                                selectedMangaChapter = null
+                                mangaPages = parsedPages
+                                showMangaReaderDialog = true
+                            }
+                    }
+                }
+            },
+            onPlayPlaylist = { pl ->
+                val pairs = pl.episodes.mapNotNull { ep ->
+                    ep.filePath.takeIf { it.isNotBlank() }?.let { ep.displayTitle to it }
+                }
+                if (pairs.isNotEmpty()) {
+                    activeOfflineSheetMode = null
+                    onPlayStreamQueue(0, pairs)
+                } else {
+                    Toast.makeText(context, "Playlist has no playable items yet", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSearchTitle = { q ->
+                activeOfflineSheetMode = null
+                searchQuery = q
+                activeSearchQuery = q
+                activeTab = DiscoverAppTab.EXPLORE
+            },
+            onQueueTorrentDownload = { title, link ->
+                onDownloadTorrent(title, link)
+            }
+        )
+    }
 }
 
 /**
@@ -2265,6 +2603,10 @@ private fun DiscoverHomeTabContent(
     jfLibraryHomeItems: List<DiscoverItem>,
     seerrTrendingItems: List<DiscoverItem>,
     seanimeMissingEpisodes: List<SeanimeMissingEpisodeEntry>,
+    seanimeContinuityItems: List<SeanimeContinuityItem> = emptyList(),
+    seanimeUpcomingEpisodes: List<SeanimeUpcomingEpisode> = emptyList(),
+    seanimeMissedSequels: List<SeanimeMissedSequel> = emptyList(),
+    onResumeSeanimeContinuity: (SeanimeContinuityItem, DiscoverItem?) -> Unit = { _, _ -> },
     isLoadingServersFeed: Boolean,
     onRefreshServersFeed: () -> Unit,
     onBrowseSelfHostedServer: (SelfHostedServerConfig) -> Unit,
@@ -2293,6 +2635,8 @@ private fun DiscoverHomeTabContent(
     onClearSearch: () -> Unit,
     onSwitchToLibrary: () -> Unit,
     onOpenTorrents: () -> Unit,
+    onOpenMenuDrawer: () -> Unit = {},
+    onOpenCommandPalette: () -> Unit = {},
     onOpenMangaReader: () -> Unit = {},
     onOpenSourcesTab: () -> Unit,
     onOpenExploreCategory: (DiscoverCategory) -> Unit,
@@ -2363,12 +2707,25 @@ private fun DiscoverHomeTabContent(
                     .padding(top = 10.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Row 1: Clean Brand Title + Sleek Mode Switch Pill (Zero Clutter)
+                // Row 1: Minimal Menu Button + Clean Brand Title + Mode Switch Pill
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    IconButton(
+                        onClick = onOpenMenuDrawer,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("discover_menu_drawer_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Menu,
+                            contentDescription = "Open Menu",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Aero Discover",
                         style = MaterialTheme.typography.titleLarge,
@@ -2411,13 +2768,32 @@ private fun DiscoverHomeTabContent(
                         modifier = Modifier
                             .size(42.dp)
                             .clip(CircleShape)
+                            .clickable(onClick = onOpenCommandPalette)
+                            .testTag("discover_open_command_palette")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Terminal,
+                                contentDescription = "Quick Command",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.68f),
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
                             .clickable(onClick = onOpenMangaReader)
                             .testTag("discover_open_manga_reader")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                contentDescription = "Aero Manga Reader",
+                                contentDescription = "Manga Reader",
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(19.dp)
                             )
@@ -2436,7 +2812,7 @@ private fun DiscoverHomeTabContent(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.Downloading,
-                                contentDescription = "Torrent Swarm Engine",
+                                contentDescription = "Downloads",
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(19.dp)
                             )
@@ -2484,13 +2860,13 @@ private fun DiscoverHomeTabContent(
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = "Open-Source Anime, Series & Movie News",
+                        text = "Anime, Series & Movie News",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Live simulcast countdowns, airing schedules & studio updates from AniList GraphQL, Jikan v4, TVMaze & Blender Studio RSS",
+                        text = "Latest airing updates, episode countdowns, and studio news",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2595,6 +2971,34 @@ private fun DiscoverHomeTabContent(
                         onOpenDetail = onOpenDetail,
                         onQuickPlay = onQuickPlay,
                         onToggleWatchlist = onToggleWatchlist
+                    )
+                }
+            }
+
+            if (seanimeContinuityItems.isNotEmpty() && activeSearchQuery.isBlank()) {
+                item {
+                    AeroSeanimeContinuityStrip(
+                        continuityItems = seanimeContinuityItems,
+                        serverLibraryItems = jfLibraryHomeItems,
+                        onResumeItem = onResumeSeanimeContinuity
+                    )
+                }
+            }
+
+            if (seanimeUpcomingEpisodes.isNotEmpty() && activeSearchQuery.isBlank()) {
+                item {
+                    AeroUpcomingEpisodesStrip(
+                        upcomingEpisodes = seanimeUpcomingEpisodes,
+                        onSelectTitle = onSelectMissingSeriesTitle
+                    )
+                }
+            }
+
+            if (seanimeMissedSequels.isNotEmpty() && activeSearchQuery.isBlank()) {
+                item {
+                    AeroMissedSequelsStrip(
+                        sequels = seanimeMissedSequels,
+                        onSelectTitle = onSelectMissingSeriesTitle
                     )
                 }
             }
@@ -3575,6 +3979,12 @@ private fun DiscoverSourcesTabContent(
     onRefreshSeanimeWorkspace: () -> Unit,
     onSyncSeanimeOfflineSnapshot: () -> Unit = {},
     onToggleSeanimeAutoRule: (SeanimeAutoDownloaderRule, Boolean) -> Unit,
+    onDeleteSeanimeAutoRule: (SeanimeAutoDownloaderRule) -> Unit = {},
+    onSeanimeTorrentAction: (SeanimeTorrentItem, String) -> Unit = { _, _ -> },
+    seanimeState: SeanimeDiscoverStateHolder? = null,
+    seanimeLiveState: SeanimeLiveHubState = SeanimeLiveHubState(),
+    onPlaySeanimeLibraryFile: (String, String) -> Unit = { _, _ -> },
+    onPlaySeanimePlaylist: (SeanimePlaylist) -> Unit = {},
     onPickLocalAnimeFile: () -> Unit,
     onStageParsedAnimeInOrganizer: (SeanimeParsedAnimeFilename, DiscoverItem?) -> Unit,
     jsonManifestAddons: List<JsonManifestAddonConfig>,
@@ -3596,6 +4006,8 @@ private fun DiscoverSourcesTabContent(
     onRefreshDebridCloud: () -> Unit = {},
     onPlayDebridFile: (DebridAccountConfig, DebridCloudFile) -> Unit = { _, _ -> },
     onOpenMangaReader: () -> Unit = {},
+    onOpenMenuDrawer: () -> Unit = {},
+    onOpenOfflineSheet: (DiscoverDrawerSheetMode) -> Unit = {},
     onToggleJsonManifestEnabled: (String, Boolean) -> Unit,
     onRemoveJsonManifest: (String) -> Unit,
     onTriggerManualSync: () -> Unit,
@@ -3623,16 +4035,58 @@ private fun DiscoverSourcesTabContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
     ) {
         item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(
+                    onClick = onOpenMenuDrawer,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Default.Menu, contentDescription = "Open Menu")
+                }
+                Text(
+                    text = "Servers & Stream Sources",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
             Text(
-                text = "Personal Media Servers & Resolvers",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.ExtraBold
-            )
-            Text(
-                text = "Connect Jellyfin, Seanime, or Jellyseerr servers, scan anime libraries, organize clean episode paths in Aero, or add JSON stream manifests.",
+                text = "Standalone Nyaa.si, Ext.to, AniList, Offline Scanner, Debrid & optional self-hosted servers.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    AssistChip(
+                        onClick = { onOpenOfflineSheet(DiscoverDrawerSheetMode.LOCAL_LIBRARY) },
+                        label = { Text("Local Scanner") },
+                        leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { onOpenOfflineSheet(DiscoverDrawerSheetMode.ANILIST_SYNC) },
+                        label = { Text("AniList Sync") },
+                        leadingIcon = { Icon(Icons.Default.BarChart, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { onOpenOfflineSheet(DiscoverDrawerSheetMode.PLAYLISTS_CONTINUITY) },
+                        label = { Text("Playlists") },
+                        leadingIcon = { Icon(Icons.Default.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { onOpenOfflineSheet(DiscoverDrawerSheetMode.AUTO_DOWNLOADER) },
+                        label = { Text("Auto-Downloader") },
+                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(12.dp))
             SelfHostedServersManagerCard(
                 servers = connectedServers,
@@ -3666,9 +4120,64 @@ private fun DiscoverSourcesTabContent(
                 onRefreshWorkspace = onRefreshSeanimeWorkspace,
                 onSyncOfflineSnapshot = onSyncSeanimeOfflineSnapshot,
                 onToggleAutoRule = onToggleSeanimeAutoRule,
+                onDeleteAutoRule = onDeleteSeanimeAutoRule,
+                onTorrentAction = onSeanimeTorrentAction,
                 onPickLocalAnimeFile = onPickLocalAnimeFile,
                 onStageParsedAnimeInOrganizer = onStageParsedAnimeInOrganizer
             )
+            if (hasSeanimeServer && seanimeState != null) {
+                val activeSeanime = seanimeState.activeSeanimeServer(connectedServers)
+                val scopeForActions = rememberCoroutineScope()
+                val ctxForToast = LocalContext.current
+                if (activeSeanime != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    AeroSeanimeLibraryExplorerCard(
+                        scanSummaries = seanimeState.scanSummaries,
+                        fileTreeRoot = seanimeState.fileTreeRoot,
+                        liveHubState = seanimeLiveState,
+                        onRefreshDiagnostics = { seanimeState.refreshAll(activeSeanime) },
+                        onPlayLibraryPath = onPlaySeanimeLibraryFile
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    AeroSeanimePlaylistsAndStatsCard(
+                        playlists = seanimeState.playlists,
+                        stats = seanimeState.aniListStats,
+                        onCreatePlaylist = { name ->
+                            scopeForActions.launch {
+                                seanimeState.apiService.createPlaylist(activeSeanime, name)
+                                    .onSuccess { seanimeState.refreshAll(activeSeanime) }
+                            }
+                        },
+                        onDeletePlaylist = { dbId ->
+                            scopeForActions.launch {
+                                seanimeState.apiService.deletePlaylist(activeSeanime, dbId)
+                                    .onSuccess { seanimeState.refreshAll(activeSeanime) }
+                            }
+                        },
+                        onPlayPlaylist = onPlaySeanimePlaylist
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    AeroAutoSelectAndAutomationCard(
+                        autoItems = seanimeState.autoItems,
+                        autoSelectProfile = seanimeState.autoSelectProfile,
+                        onRunAutoDownloader = {
+                            scopeForActions.launch {
+                                seanimeState.streamingService.runAutoDownloader(activeSeanime)
+                                    .onSuccess {
+                                        android.widget.Toast.makeText(ctxForToast, "Checking for new episodes...", android.widget.Toast.LENGTH_SHORT).show()
+                                        seanimeState.refreshAll(activeSeanime)
+                                    }
+                            }
+                        },
+                        onSaveAutoSelectProfile = { profile ->
+                            scopeForActions.launch {
+                                seanimeState.streamingService.saveAutoSelectProfile(activeSeanime, profile)
+                                    .onSuccess { seanimeState.autoSelectProfile = profile }
+                            }
+                        }
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(14.dp))
             AeroCloudDebridCard(
                 accounts = debridAccounts,
@@ -3704,12 +4213,12 @@ private fun DiscoverSourcesTabContent(
             )
             Spacer(modifier = Modifier.height(18.dp))
             Text(
-                text = "Open Providers & Custom Indexers",
+                text = "Catalog Sources",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.ExtraBold
             )
             Text(
-                text = "Auto-Combine deduplicates identical titles across all servers and picks the highest bitrate stream or swarm torrent.",
+                text = "Combined mode merges matching titles across sources and picks the best available quality.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3723,7 +4232,7 @@ private fun DiscoverSourcesTabContent(
             ) {
                 Icon(Icons.Default.TravelExplore, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Explore Authorized Internet Archive API", fontWeight = FontWeight.Bold)
+                Text("Browse Internet Archive", fontWeight = FontWeight.Bold)
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
@@ -3799,14 +4308,14 @@ private fun DiscoverSourcesTabContent(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Custom Torznab & RSS 2.0 Torrent Feeds",
+                            text = "Custom RSS Feeds",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Connect any standard Torznab XML or RSS 2.0 torrent feed URL. Magnets, .torrent links, seeders, and sizes are automatically parsed, deduplicated, ranked, and enriched with Jikan/TVMaze/TMDB posters.",
+                        text = "Add a standard RSS or Torznab feed URL to include its releases in search and discovery.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -3883,7 +4392,7 @@ private fun DiscoverSourcesTabContent(
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add & Auto-Combine Feed", fontWeight = FontWeight.Bold)
+                        Text("Add Source", fontWeight = FontWeight.Bold)
                     }
 
                     if (customPlugins.isNotEmpty()) {

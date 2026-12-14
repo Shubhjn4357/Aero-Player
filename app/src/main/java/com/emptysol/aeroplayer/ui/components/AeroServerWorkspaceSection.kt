@@ -37,7 +37,7 @@ fun AeroMissingEpisodesStrip(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Text(
-            text = "Missing Episodes in Your Anime Library (${missingEntries.sumOf { it.totalMissingCount }})",
+            text = "Missing Episodes (${missingEntries.sumOf { it.totalMissingCount }})",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 16.dp)
@@ -145,7 +145,7 @@ fun AeroAnimeServerDetailSyncPanel(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Aero Server & AniList Sync",
+                        text = "Anime List & Progress",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -190,7 +190,7 @@ fun AeroAnimeServerDetailSyncPanel(
                 Icon(Icons.Default.PlusOne, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Sync Ep ${currentEpisodeProgress + 1} (${selectedStatus.label}) to Server",
+                    text = "Save Ep ${currentEpisodeProgress + 1} (${selectedStatus.label})",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -215,6 +215,8 @@ fun AeroAnimeWorkspaceCard(
     onRefreshWorkspace: () -> Unit,
     onSyncOfflineSnapshot: () -> Unit = {},
     onToggleAutoRule: (SeanimeAutoDownloaderRule, Boolean) -> Unit,
+    onDeleteAutoRule: (SeanimeAutoDownloaderRule) -> Unit = {},
+    onTorrentAction: (SeanimeTorrentItem, String) -> Unit = { _, _ -> },
     onPickLocalAnimeFile: () -> Unit,
     onStageParsedAnimeInOrganizer: (SeanimeParsedAnimeFilename, DiscoverItem?) -> Unit
 ) {
@@ -256,21 +258,21 @@ fun AeroAnimeWorkspaceCard(
                     )
                     Column {
                         Text(
-                            text = "Aero Anime Library Hub",
+                            text = "Anime Hub",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
                             text = if (hasSeanimeServer) {
                                 buildString {
-                                    append("Server synced")
-                                    serverStatus?.aniListUsername?.let { append(" • AniList: $it") }
+                                    append("Connected")
+                                    serverStatus?.aniListUsername?.let { append(" • $it") }
                                     if (missingEpisodes.isNotEmpty()) {
                                         append(" • ${missingEpisodes.sumOf { it.totalMissingCount }} missing")
                                     }
                                 }
                             } else {
-                                "On-device smart anime filename scanner & local library matcher"
+                                "Match local anime files and sync with your server"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -309,7 +311,7 @@ fun AeroAnimeWorkspaceCard(
                     ) {
                         Icon(Icons.Default.ManageSearch, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Scan Anime Library", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Scan Library", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                     FilledTonalButton(
                         onClick = onPickLocalAnimeFile,
@@ -321,7 +323,7 @@ fun AeroAnimeWorkspaceCard(
                     ) {
                         Icon(Icons.Default.VideoFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Scan Device Video", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Pick Local Video", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 OutlinedButton(
@@ -335,13 +337,13 @@ fun AeroAnimeWorkspaceCard(
                 ) {
                     Icon(Icons.Default.OfflinePin, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sync Server Offline Continuity Snapshot", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Sync Offline Library", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
 
                 // Active Server Torrent Transfers
                 if (torrentQueue.isNotEmpty()) {
                     Text(
-                        text = "Active Server Transfers (${torrentQueue.size})",
+                        text = "Active Downloads (${torrentQueue.size})",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -358,7 +360,8 @@ fun AeroAnimeWorkspaceCard(
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = t.name,
@@ -369,7 +372,7 @@ fun AeroAnimeWorkspaceCard(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Text(
-                                        text = "${t.progressPercent}% • ${t.seeds}S",
+                                        text = "${t.progressPercent}% • ${t.seeds} seeds",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
@@ -382,6 +385,24 @@ fun AeroAnimeWorkspaceCard(
                                         .height(4.dp)
                                         .clip(RoundedCornerShape(50))
                                 )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    val isPaused = t.status.contains("pause", ignoreCase = true)
+                                    TextButton(
+                                        onClick = { onTorrentAction(t, if (isPaused) "resume" else "pause") },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(if (isPaused) "Resume" else "Pause", fontSize = 11.sp)
+                                    }
+                                    TextButton(
+                                        onClick = { onTorrentAction(t, "remove") },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Remove", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
                             }
                         }
                     }
@@ -390,7 +411,7 @@ fun AeroAnimeWorkspaceCard(
                 // Auto-Downloader Rules
                 if (autoRules.isNotEmpty()) {
                     Text(
-                        text = "Server Auto-Track Rules (${autoRules.size})",
+                        text = "Auto-Download Rules (${autoRules.size})",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -427,27 +448,40 @@ fun AeroAnimeWorkspaceCard(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Switch(
-                                    checked = rule.enabled,
-                                    onCheckedChange = { checked -> onToggleAutoRule(rule, checked) }
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Switch(
+                                        checked = rule.enabled,
+                                        onCheckedChange = { checked -> onToggleAutoRule(rule, checked) }
+                                    )
+                                    IconButton(
+                                        onClick = { onDeleteAutoRule(rule) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete Rule",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Built-in Aero Smart Anime Filename Matcher (always works on-device, even offline)
+            // Built-in Smart Episode Filename Matcher (always works on-device, even offline)
             HorizontalDivider()
             Text(
-                text = "Smart Anime Filename Matcher",
+                text = "Episode Filename Matcher",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold
             )
             OutlinedTextField(
                 value = sampleFilename,
                 onValueChange = { sampleFilename = it },
-                label = { Text("Anime filename to parse & stage") },
+                label = { Text("Paste an episode filename") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -493,7 +527,7 @@ fun AeroAnimeWorkspaceCard(
                     ) {
                         Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Stage Clean Path in Aero Organizer", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Save to Organizer", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

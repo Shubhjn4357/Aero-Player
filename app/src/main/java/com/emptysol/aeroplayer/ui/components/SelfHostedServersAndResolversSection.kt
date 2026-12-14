@@ -80,12 +80,12 @@ fun SelfHostedServersManagerCard(
                     )
                     Column {
                         Text(
-                            text = "Self-Hosted Media Servers",
+                            text = "Media Servers",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "Jellyfin, Seanime & Jellyseerr • Unified in Discover",
+                            text = "Connect Jellyfin, Seanime, or Jellyseerr",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -403,12 +403,12 @@ fun JsonManifestAddonsCard(
                 )
                 Column {
                     Text(
-                        text = "Declarative JSON Stream Manifests",
+                        text = "Stream Add-ons",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "Connect single manifest.json resolvers or import a Pure-JSON Add-on Directory Index (zero executable code).",
+                        text = "Add a stream add-on link or import a community add-on directory.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -420,13 +420,13 @@ fun JsonManifestAddonsCard(
                 FilterChip(
                     selected = !isRepositoryIndexMode,
                     onClick = { isRepositoryIndexMode = false },
-                    label = { Text("Single manifest.json", fontSize = 12.sp) },
+                    label = { Text("Single Add-on", fontSize = 12.sp) },
                     modifier = Modifier.testTag("json_mode_single_chip")
                 )
                 FilterChip(
                     selected = isRepositoryIndexMode,
                     onClick = { isRepositoryIndexMode = true },
-                    label = { Text("Repository Index JSON", fontSize = 12.sp) },
+                    label = { Text("Add-on Directory", fontSize = 12.sp) },
                     modifier = Modifier.testTag("json_mode_repo_index_chip")
                 )
             }
@@ -437,8 +437,8 @@ fun JsonManifestAddonsCard(
                 onValueChange = { manifestUrl = it },
                 label = {
                     Text(
-                        if (isRepositoryIndexMode) "Repository Index URL (https://.../index.json)"
-                        else "Manifest URL (https://.../manifest.json)"
+                        if (isRepositoryIndexMode) "Directory URL (https://.../index.json)"
+                        else "Add-on URL (https://.../manifest.json)"
                     )
                 },
                 singleLine = true,
@@ -501,14 +501,14 @@ fun JsonManifestAddonsCard(
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        if (isRepositoryIndexMode) "Importing JSON Index..." else "Validating manifest.json...",
+                        if (isRepositoryIndexMode) "Importing directory..." else "Checking add-on...",
                         fontWeight = FontWeight.Bold
                     )
                 } else {
                     Icon(Icons.Default.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        if (isRepositoryIndexMode) "Import Pure-JSON Repository Index" else "Validate & Add JSON Manifest",
+                        if (isRepositoryIndexMode) "Import Add-on Directory" else "Add Stream Source",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -619,7 +619,7 @@ fun ResolvedStreamsSection(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Resolved Stream Providers",
+                        text = "Available Streams",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -635,7 +635,7 @@ fun ResolvedStreamsSection(
                     } else {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Re-resolve Streams",
+                            contentDescription = "Refresh Streams",
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -644,13 +644,13 @@ fun ResolvedStreamsSection(
 
             if (isResolving && streams.isEmpty()) {
                 Text(
-                    text = "Checking Local Library, Self-Hosted Servers & JSON Manifests...",
+                    text = "Finding available streams...",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else if (streams.isEmpty()) {
                 Text(
-                    text = "No matching local, Jellyfin, or JSON manifest streams found. Connect a server or manifest in the Sources tab.",
+                    text = "No streams found yet. Connect a media server or add-on in Sources.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

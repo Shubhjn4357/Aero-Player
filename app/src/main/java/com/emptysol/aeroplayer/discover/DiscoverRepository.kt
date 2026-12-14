@@ -2,7 +2,15 @@ package com.emptysol.aeroplayer.discover
 
 import com.emptysol.aeroplayer.BuildConfig
 import com.emptysol.aeroplayer.core.LayerDispatchers
+import com.emptysol.aeroplayer.data.sources.ExtToDiscoverySource
+import com.emptysol.aeroplayer.data.sources.IndexerTorrentRelease
+import com.emptysol.aeroplayer.data.sources.NyaaRssDiscoverySource
+import com.emptysol.aeroplayer.data.sources.toDiscoverItem
 import com.emptysol.aeroplayer.openscreen.*
+import com.emptysol.aeroplayer.resolver.seanime.MergedTorrentRelease
+import com.emptysol.aeroplayer.resolver.seanime.SeanimeAutoSelectEngine
+import com.emptysol.aeroplayer.resolver.seanime.SeanimeAutoSelectProfile
+import com.emptysol.aeroplayer.resolver.seanime.TorrentLinkMergerEngine
 import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -83,6 +91,9 @@ class DiscoverRepository {
             listOf(provider)
         }
 
+        val nyaaSource = NyaaRssDiscoverySource(client)
+        val extToSource = ExtToDiscoverySource(httpClient = client)
+
         val healthList = mutableListOf<DiscoverServerHealth>()
         val rawItems = mutableListOf<DiscoverItem>()
 
@@ -106,6 +117,21 @@ class DiscoverRepository {
                             DiscoverProviderId.INTERNET_ARCHIVE -> {
                                 val curated = if (safePage == 1) fetchCuratedArchiveCinemaItems(category, normQuery) else emptyList()
                                 curated + fetchInternetArchiveItems(category, normQuery, safePage)
+                            }
+                            DiscoverProviderId.NYAA_SI -> {
+                                val cat = when (category) {
+                                    DiscoverCategory.ANIME, DiscoverCategory.INDIE_ANIMATION -> "1_2"
+                                    DiscoverCategory.WEB_SERIES, DiscoverCategory.MOVIES -> "4_1"
+                                    else -> "0_0"
+                                }
+                                nyaaSource.fetchReleases(normQuery, categoryId = cat, page = safePage)
+                                    .releases
+                                    .map { it.toDiscoverItem(DiscoverProviderId.NYAA_SI) }
+                            }
+                            DiscoverProviderId.EXT_TO -> {
+                                extToSource.fetchReleases(normQuery)
+                                    .releases
+                                    .map { it.toDiscoverItem(DiscoverProviderId.EXT_TO) }
                             }
                             DiscoverProviderId.CUSTOM_TORZNAB_RSS -> {
                                 fetchCustomPluginItems(customPlugins.filter { it.enabled }, category, normQuery, safePage)
@@ -1666,6 +1692,51 @@ class DiscoverRepository {
             out
         } catch (_: Throwable) {
             emptyList()
+        }
+    }
+
+    /**
+     * Queries Nyaa.si, Ext.to (or mirror), and user Torznab feeds concurrently, then deduplicates
+     * by infoHash / normalized title and merges trackers & mirrors via [TorrentLinkMergerEngine].
+     */
+    suspend fun searchMergedIndexerReleases(
+        query: String,
+        category: DiscoverCategory = DiscoverCategory.ANIME,
+        customPlugins: List<CustomDiscoverSourcePlugin> = emptyList(),
+        profile: SeanimeAutoSelectProfile = SeanimeAutoSelectProfile(),
+        extMirrorOverride: String? = null
+    ): List<MergedTorrentRelease> = withContext(LayerDispatchers.discoverNetworkDispatcher) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return@withContext emptyList()
+        val nyaaSource = NyaaRssDiscoverySource(client)
+        val extSource = ExtToDiscoverySource(httpClient = client)
+        val catCode = when (category) {
+            DiscoverCategory.ANIME, DiscoverCategory.INDIE_ANIMATION -> "1_2"
+            DiscoverCategory.WEB_SERIES, DiscoverCategory.MOVIES -> "4_1"
+            else -> "0_0"
+        }
+        supervisorScope {
+            val nyaaDef = async { nyaaSource.fetchReleases(cleanQuery, categoryId = catCode).releases }
+            val extDef = async { extSource.fetchReleases(cleanQuery, mirrorBaseOverride = extMirrorOverride).releases }
+            val torznabDef = async {
+                fetchCustomPluginItems(customPlugins.filter { it.enabled }, category, cleanQuery, 1)
+                    .flatMap { item ->
+                        item.sources.mapNotNull { src ->
+                            val url = src.torrentOrMagnetUrl ?: src.directDownloadUrl ?: return@mapNotNull null
+                            IndexerTorrentRelease(
+                                sourceId = src.provider.name.lowercase(Locale.ROOT),
+                                sourceName = src.serverLabel,
+                                title = item.title,
+                                torrentUrl = if (url.startsWith("magnet:", true)) "" else url,
+                                magnetUrl = if (url.startsWith("magnet:", true)) url else "",
+                                sizeBytes = src.fileSizeBytes,
+                                seeders = src.healthScore
+                            )
+                        }
+                    }
+            }
+            val combined = nyaaDef.await() + extDef.await() + torznabDef.await()
+            TorrentLinkMergerEngine.mergeReleases(combined, profile)
         }
     }
 }

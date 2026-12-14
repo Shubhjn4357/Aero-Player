@@ -620,15 +620,19 @@ fun DiscoverProviderBrandRow(
         items(DiscoverProviderId.entries) { prov ->
             val isSelected = selectedProvider == prov
             val shortTitle = when (prov) {
-                DiscoverProviderId.ALL_SOURCES -> "All Combined"
-                DiscoverProviderId.INTERNET_ARCHIVE -> "Archive Torrents"
+                DiscoverProviderId.ALL_SOURCES -> "All Sources"
+                DiscoverProviderId.INTERNET_ARCHIVE -> "Internet Archive"
                 DiscoverProviderId.BLENDER_STUDIO -> "Blender 4K"
-                DiscoverProviderId.CUSTOM_TORZNAB_RSS -> "Torznab / RSS"
+                DiscoverProviderId.NYAA_SI -> "Nyaa.si"
+                DiscoverProviderId.EXT_TO -> "Ext.to"
+                DiscoverProviderId.CUSTOM_TORZNAB_RSS -> "RSS Feeds"
             }
             val icon = when (prov) {
                 DiscoverProviderId.ALL_SOURCES -> Icons.Default.AutoAwesome
                 DiscoverProviderId.INTERNET_ARCHIVE -> Icons.Default.Hub
                 DiscoverProviderId.BLENDER_STUDIO -> Icons.Default.HighQuality
+                DiscoverProviderId.NYAA_SI -> Icons.Default.TravelExplore
+                DiscoverProviderId.EXT_TO -> Icons.Default.Public
                 DiscoverProviderId.CUSTOM_TORZNAB_RSS -> Icons.Default.RssFeed
             }
 
@@ -686,7 +690,7 @@ fun DiscoverProviderBrandRow(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "+ Custom Indexer",
+                        text = "+ Add Source",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -884,7 +888,7 @@ fun DiscoverRankedPosterCard(
                     text = buildString {
                         item.year?.let { append(it).append(" • ") }
                         append(
-                            if (item.metadataSource == MetadataSourceType.NONE) "No meta"
+                            if (item.metadataSource == MetadataSourceType.NONE) "Video"
                             else item.bestSource?.qualityLabel ?: item.category.label
                         )
                     },
@@ -939,7 +943,7 @@ fun DiscoverNewsHorizontalStrip(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     ) {
                         Text(
-                            text = "LIVE FEEDS",
+                            text = "LIVE",
                             fontSize = 9.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.primary,
@@ -948,7 +952,7 @@ fun DiscoverNewsHorizontalStrip(
                     }
                 }
                 Text(
-                    text = "AniList GraphQL • Jikan/MAL • TVMaze • Blender Studio RSS",
+                    text = "AniList • MAL • TVMaze • Open Studios",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

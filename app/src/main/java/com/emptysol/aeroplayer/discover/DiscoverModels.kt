@@ -46,6 +46,8 @@ enum class DiscoverProviderId(val displayName: String, val subtitle: String) {
     ALL_SOURCES("All Sources (Auto-Combined)", "Merges & picks best mirror or torrent across all servers"),
     INTERNET_ARCHIVE("Internet Archive Torrents", "Public Domain Films, Classic TV, Anime & Official .torrent"),
     BLENDER_STUDIO("Blender Studio 4K", "Open 4K Movies with Direct CDN & Official .torrent"),
+    NYAA_SI("Nyaa.si RSS", "Public Anime, Raw & Manga RSS + InfoHash Magnets"),
+    EXT_TO("Ext.to Index", "HTML / Torznab Mirror Torrent Index"),
     CUSTOM_TORZNAB_RSS("Torznab / RSS Torrent Feeds", "Your custom RSS 2.0 & Torznab XML torrent indexers");
 
     companion object {
