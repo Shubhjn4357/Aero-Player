@@ -440,15 +440,30 @@ private fun IndexerTorrentRelease.releaseMetaLabel(): String {
 
 fun IndexerTorrentRelease.toDiscoverItem(providerId: DiscoverProviderId): DiscoverItem {
     val parsed = SeanimeAnimeFilenameParser.parse(title)
-    val isAnime = sourceId == "nyaa_si" || categoryLabel.contains("anime", true)
+    val isManga = categoryLabel.contains("literature", true) || categoryLabel.contains("manga", true)
+    val isTv = !isManga && (title.contains(Regex("""S\d{1,2}E\d{1,2}""", RegexOption.IGNORE_CASE)))
+    val isAnime = !isManga && !isTv && (sourceId == "nyaa_si" || categoryLabel.contains("anime", true))
+    val cleanCategory = when {
+        isManga -> DiscoverCategory.MANGA
+        isTv -> DiscoverCategory.WEB_SERIES
+        isAnime -> DiscoverCategory.ANIME
+        else -> DiscoverCategory.MOVIES
+    }
+    val metaChip = listOfNotNull(
+        parsed.episodeNumber.takeIf { it > 0 && !isManga }?.let { "Ep $it" },
+        parsed.resolution,
+        parsed.releaseGroup
+    ).joinToString(" • ")
     return DiscoverItem(
         id = "${sourceId}_${infoHash.ifBlank { title.hashCode().toString() }}",
         canonicalKey = parsed.animeTitle.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "_"),
         title = parsed.animeTitle.ifBlank { title },
-        category = if (isAnime) DiscoverCategory.ANIME else DiscoverCategory.MOVIES,
-        isSeries = isAnime || title.contains(Regex("""S\d{1,2}E\d{1,2}""", RegexOption.IGNORE_CASE)),
+        category = cleanCategory,
+        isSeries = isAnime || isTv,
         isAnime = isAnime,
-        synopsis = "${sourceName}: ${formattedSize.ifBlank { "Size unknown" }} • ${seeders} seeders",
+        licenseLabel = "$sourceName • ${formattedSize.ifBlank { "Torrent" }} • ${seeders} seeds",
+        durationLabel = metaChip.ifBlank { formattedSize },
+        synopsis = "Release: $title",
         metadataSource = MetadataSourceType.NATIVE,
         sources = listOf(
             DiscoverStreamSource(

@@ -121,6 +121,7 @@ class DiscoverRepository {
                             DiscoverProviderId.NYAA_SI -> {
                                 val cat = when (category) {
                                     DiscoverCategory.ANIME, DiscoverCategory.INDIE_ANIMATION -> "1_2"
+                                    DiscoverCategory.MANGA -> "3_1"
                                     DiscoverCategory.WEB_SERIES, DiscoverCategory.MOVIES -> "4_1"
                                     else -> "0_0"
                                 }
@@ -187,8 +188,9 @@ class DiscoverRepository {
                         DiscoverCategory.SCIFI_NOIR,
                         DiscoverCategory.BLENDER_4K
                     )
-                    DiscoverCategory.WEB_SERIES -> item.isSeries || item.category == DiscoverCategory.WEB_SERIES
+                    DiscoverCategory.WEB_SERIES -> (item.isSeries && !item.isAnime) || item.category == DiscoverCategory.WEB_SERIES
                     DiscoverCategory.ANIME -> item.isAnime || item.category == DiscoverCategory.ANIME
+                    DiscoverCategory.MANGA -> item.category == DiscoverCategory.MANGA || item.id.startsWith("jikan_manga_")
                     DiscoverCategory.BLENDER_4K -> item.category == DiscoverCategory.BLENDER_4K ||
                         item.sources.any { it.provider == DiscoverProviderId.BLENDER_STUDIO }
                     DiscoverCategory.SCIFI_NOIR -> item.category == DiscoverCategory.SCIFI_NOIR ||
@@ -320,27 +322,27 @@ class DiscoverRepository {
         page: Int
     ): List<DiscoverItem> = coroutineScope {
         if (query.isNotBlank()) {
-            val jobs = when (category) {
-                DiscoverCategory.ANIME -> listOf(
-                    async { openScreenClient.searchMedia(OpenScreenMediaType.ANIME, query) }
-                )
-                DiscoverCategory.MOVIES, DiscoverCategory.SCIFI_NOIR -> listOf(
-                    async { openScreenClient.searchMedia(OpenScreenMediaType.MOVIE, query) }
-                )
-                DiscoverCategory.WEB_SERIES -> listOf(
-                    async { openScreenClient.searchMedia(OpenScreenMediaType.TV, query) }
-                )
-                DiscoverCategory.ALL -> listOf(
-                    async { openScreenClient.searchMedia(OpenScreenMediaType.ANIME, query).take(12) },
-                    async { openScreenClient.searchMedia(OpenScreenMediaType.MOVIE, query).take(12) },
-                    async { openScreenClient.searchMedia(OpenScreenMediaType.TV, query).take(12) }
-                )
-                else -> emptyList()
-            }
-            return@coroutineScope jobs.awaitAll().flatten().map { it.toDiscoverItem() }
+            val animeDef = if (category == DiscoverCategory.ANIME || category == DiscoverCategory.ALL) {
+                async { openScreenClient.searchMedia(OpenScreenMediaType.ANIME, query).map { it.toDiscoverItem() } }
+            } else null
+            val movieDef = if (category == DiscoverCategory.MOVIES || category == DiscoverCategory.SCIFI_NOIR || category == DiscoverCategory.ALL) {
+                async { openScreenClient.searchMedia(OpenScreenMediaType.MOVIE, query).map { it.toDiscoverItem() } }
+            } else null
+            val tvDef = if (category == DiscoverCategory.WEB_SERIES || category == DiscoverCategory.ALL) {
+                async { openScreenClient.searchMedia(OpenScreenMediaType.TV, query).map { it.toDiscoverItem() } }
+            } else null
+            val mangaDef = if (category == DiscoverCategory.MANGA || category == DiscoverCategory.ALL) {
+                async { openScreenClient.searchManga(query, 12) }
+            } else null
+            return@coroutineScope listOfNotNull(animeDef, mangaDef, tvDef, movieDef).awaitAll().flatten()
+        }
+
+        if (category == DiscoverCategory.MANGA) {
+            return@coroutineScope openScreenClient.fetchTopManga(page = page, limit = 20)
         }
 
         val collected = mutableListOf<OpenScreenMediaItem>()
+        val extraDiscoverItems = mutableListOf<DiscoverItem>()
         when (category) {
             DiscoverCategory.ALL -> {
                 val animeDeferred = async {
@@ -361,9 +363,13 @@ class DiscoverRepository {
                 val tvDeferred = async {
                     openScreenClient.fetchTvSection(if (page == 1) "popular" else "top_rated", page)
                 }
+                val mangaDeferred = async {
+                    openScreenClient.fetchTopManga(page = page, limit = 12)
+                }
                 collected += animeDeferred.await()
                 collected += movieDeferred.await()
                 collected += tvDeferred.await()
+                extraDiscoverItems += mangaDeferred.await()
             }
             DiscoverCategory.ANIME -> {
                 if (page == 1) {
@@ -388,7 +394,7 @@ class DiscoverRepository {
             }
             else -> Unit
         }
-        collected.distinctBy { "${it.mediaType.key}:${it.id}" }.map { it.toDiscoverItem() }
+        collected.distinctBy { "${it.mediaType.key}:${it.id}" }.map { it.toDiscoverItem() } + extraDiscoverItems
     }
 
     /**
@@ -591,6 +597,7 @@ class DiscoverRepository {
             "mediatype:(movies) AND (title:(\"$safe\") OR subject:(\"$safe\")) AND format:(MPEG4 OR h.264)"
         } else {
             when (category) {
+                DiscoverCategory.MANGA -> return emptyList()
                 DiscoverCategory.ANIME -> "mediatype:(movies) AND (subject:(anime) OR collection:(classic_cartoons)) AND format:(MPEG4)"
                 DiscoverCategory.WEB_SERIES -> "mediatype:(movies) AND (collection:(classic_tv) OR subject:(television series)) AND format:(MPEG4)"
                 DiscoverCategory.SCIFI_NOIR -> "mediatype:(movies) AND (collection:(sci_fi_horror) OR collection:(Film_Noir)) AND format:(MPEG4)"

@@ -1,6 +1,8 @@
 package com.emptysol.aeroplayer
 
 import android.content.Context
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -22,6 +24,8 @@ import com.emptysol.aeroplayer.discover.DiscoverProviderId
 import com.emptysol.aeroplayer.resolver.seanime.*
 import com.emptysol.aeroplayer.ui.components.DiscoverAppTab
 import com.emptysol.aeroplayer.ui.components.seanime.AeroDiscoverMinimalDrawer
+import com.emptysol.aeroplayer.ui.components.seanime.AeroDiscoverUnifiedTopBar
+import com.emptysol.aeroplayer.ui.components.seanime.AeroOrganizedSearchSections
 import com.emptysol.aeroplayer.ui.components.seanime.AeroSeanimeAnimeStreamToolsPanel
 import com.emptysol.aeroplayer.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.flow.first
@@ -335,13 +339,25 @@ class DiscoverStandaloneAndScrapersTest {
                     hasAnimeServer = false,
                     onlineProviders = emptyList(),
                     onlineEpisodes = emptyList(),
-                    torrentResults = emptyList(),
+                    torrentResults = listOf(
+                        SeanimeScoredCandidate(
+                            candidate = SeanimeTorrentCandidate(
+                                name = "[SubsPlease] Sousou no Frieren - 14 (1080p).mkv",
+                                provider = "Nyaa.si",
+                                resolution = "1080p",
+                                seeders = 90
+                            ),
+                            score = 45,
+                            passedFilters = true
+                        )
+                    ),
                     fillerEpisodes = mapOf(2 to true),
                     isLoadingTools = false,
                     onLoadOnlineProvidersAndEpisodes = { _, _ -> },
                     onPlayOnlineEpisode = { _, _, _ -> },
                     onSearchServerTorrents = { _, _ -> },
                     onStreamTorrentCandidate = {},
+                    onDownloadTorrentCandidate = {},
                     onSmartPlayBestRelease = { _, _ -> }
                 )
             }
@@ -349,5 +365,70 @@ class DiscoverStandaloneAndScrapersTest {
         composeRule.onNodeWithTag("aero_seanime_detail_tools_panel").assertIsDisplayed()
         composeRule.onNodeWithText("Smart Play").assertIsDisplayed()
         composeRule.onNodeWithText("Filler episodes: 2").assertIsDisplayed()
+    }
+
+    @Test
+    fun unifiedTopBarAndOrganizedSearch_groupCategoriesCleanly() {
+        val sampleItems = listOf(
+            DiscoverItem(id = "jikan_1", canonicalKey = "frieren", title = "Frieren", category = DiscoverCategory.ANIME, isAnime = true),
+            DiscoverItem(id = "jikan_manga_1", canonicalKey = "vagabond", title = "Vagabond", category = DiscoverCategory.MANGA),
+            DiscoverItem(id = "tvmaze_1", canonicalKey = "severance", title = "Severance", category = DiscoverCategory.WEB_SERIES, isSeries = true),
+            DiscoverItem(id = "ia_1", canonicalKey = "sintel", title = "Sintel", category = DiscoverCategory.MOVIES)
+        )
+        composeRule.setContent {
+            MyApplicationTheme(darkTheme = true) {
+                androidx.compose.foundation.layout.Column(
+                    modifier = androidx.compose.ui.Modifier.verticalScroll(
+                        rememberScrollState()
+                    )
+                ) {
+                    AeroDiscoverUnifiedTopBar(
+                        activeTab = DiscoverAppTab.EXPLORE,
+                        aniListUsername = "Shubh",
+                        isSearchVisible = true,
+                        searchQuery = "frieren",
+                        onOpenMenuDrawer = {},
+                        onToggleSearch = {},
+                        onSearchQueryChange = {},
+                        onSubmitSearch = {},
+                        onClearSearch = {},
+                        onSwitchToLibrary = {}
+                    )
+                    AeroOrganizedSearchSections(
+                        query = "frieren",
+                        items = sampleItems,
+                        mergedReleases = listOf(
+                            MergedTorrentRelease(
+                                canonicalHash = "ef3e7ad1b12bdd9fc341691d8866cd1fa8374a4b",
+                                title = "[SubsPlease] Frieren - 14 (1080p).mkv",
+                                parsedTitle = "Frieren",
+                                resolution = "1080p",
+                                releaseGroup = "SubsPlease",
+                                episodeNumber = 14,
+                                sizeBytes = 1_400_000_000L,
+                                formattedSize = "1.4 GiB",
+                                sources = listOf("Nyaa.si"),
+                                seederBreakdown = mapOf("Nyaa.si" to 80),
+                                bestSeeders = 80,
+                                bestLeechers = 5,
+                                trusted = true,
+                                mergedMagnetUri = "magnet:?xt=urn:btih:ef3e7ad1b12bdd9fc341691d8866cd1fa8374a4b",
+                                torrentMirrorUrls = emptyList()
+                            )
+                        ),
+                        watchlistKeys = emptySet(),
+                        onOpenDetail = {},
+                        onQuickPlay = {},
+                        onToggleWatchlist = {},
+                        onStreamRelease = {},
+                        onDownloadRelease = {}
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("discover_menu_drawer_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("aero_organized_search_sections").assertIsDisplayed()
+        composeRule.onNodeWithText("Anime").assertIsDisplayed()
+        composeRule.onNodeWithText("Manga").performScrollTo().assertIsDisplayed()
     }
 }

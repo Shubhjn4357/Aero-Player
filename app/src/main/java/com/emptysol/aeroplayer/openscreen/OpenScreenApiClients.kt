@@ -80,6 +80,69 @@ class OpenScreenCatalogClient(
         }
     }
 
+    suspend fun fetchTopManga(page: Int = 1, limit: Int = 20): List<com.emptysol.aeroplayer.discover.DiscoverItem> =
+        OpenScreenApiCache.cachedFetch("os_top_manga_${page}_$limit", OpenScreenApiCache.DEFAULT_TTL_MS) {
+            withContext(Dispatchers.IO) {
+                val url = "https://api.jikan.moe/v4/top/manga?sfw=true&page=${page.coerceAtLeast(1)}&limit=${limit.coerceIn(1, 25)}"
+                val raw = executeValidatedGet(url, ALLOWED_JIKAN_HOSTS) ?: return@withContext emptyList()
+                parseJikanMangaDiscoverItems(raw)
+            }
+        }
+
+    suspend fun searchManga(query: String, limit: Int = 20): List<com.emptysol.aeroplayer.discover.DiscoverItem> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return emptyList()
+        return OpenScreenApiCache.cachedFetch("os_manga_search_${trimmed.lowercase()}_$limit", OpenScreenApiCache.DEFAULT_TTL_MS) {
+            withContext(Dispatchers.IO) {
+                val encoded = URLEncoder.encode(trimmed, "UTF-8")
+                val url = "https://api.jikan.moe/v4/manga?q=$encoded&sfw=true&limit=${limit.coerceIn(1, 25)}"
+                val raw = executeValidatedGet(url, ALLOWED_JIKAN_HOSTS) ?: return@withContext emptyList()
+                parseJikanMangaDiscoverItems(raw)
+            }
+        }
+    }
+
+    private fun parseJikanMangaDiscoverItems(rawJson: String): List<com.emptysol.aeroplayer.discover.DiscoverItem> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val arr = root.optJSONArray("data") ?: return emptyList()
+        val seen = hashSetOf<String>()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optInt("mal_id", 0).takeIf { it > 0 }?.toString() ?: continue
+                if (!seen.add(id)) continue
+                val title = obj.optString("title_english").takeIf { it.isNotBlank() && it != "null" }
+                    ?: obj.optString("title").trim()
+                if (title.isBlank()) continue
+                val jpg = obj.optJSONObject("images")?.optJSONObject("jpg")
+                val img = jpg?.optString("large_image_url").takeUnless { it.isNullOrBlank() }
+                    ?: jpg?.optString("image_url").orEmpty()
+                val score = obj.optDouble("score", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }?.toFloat()
+                val chapters = obj.optInt("chapters", 0).takeIf { it > 0 }
+                val genres = extractNameArray(obj.optJSONArray("genres"))
+                add(
+                    com.emptysol.aeroplayer.discover.DiscoverItem(
+                        id = "jikan_manga_$id",
+                        canonicalKey = com.emptysol.aeroplayer.discover.DiscoverDeduplicatorAndMatcher.normalizeTitle(title),
+                        title = title,
+                        category = com.emptysol.aeroplayer.discover.DiscoverCategory.MANGA,
+                        isSeries = false,
+                        isAnime = false,
+                        licenseLabel = "Jikan v4 • Manga Catalog",
+                        durationLabel = chapters?.let { "$it Ch" } ?: obj.optString("type", "Manga"),
+                        rating = score,
+                        genres = genres,
+                        synopsis = obj.optString("synopsis", "").takeIf { it.isNotBlank() && it != "null" },
+                        posterUrl = img.takeIf { it.isNotBlank() },
+                        backdropUrl = img.takeIf { it.isNotBlank() },
+                        metadataSource = com.emptysol.aeroplayer.discover.MetadataSourceType.JIKAN_MAL,
+                        metadataConfidence = 0.95f
+                    )
+                )
+            }
+        }
+    }
+
     suspend fun fetchAnimeDetails(malId: String): OpenScreenDetail? {
         val safeId = malId.filter { it.isDigit() }
         if (safeId.isBlank()) return null

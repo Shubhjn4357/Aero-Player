@@ -23,9 +23,8 @@ import com.emptysol.aeroplayer.resolver.seanime.*
 /**
  * Detail Sheet Streaming & Smart Releases Panel:
  * - Works 100% standalone across Nyaa.si, Ext.to, Torznab RSS, Debrid, and local Torrent playback
- *   (with zero Seanime server required)
+ * - Shows BOTH Stream and Download buttons on every found release row
  * - Shows direct Jikan filler indicators
- * - Shows optional Seanime Online Stream Providers when a server is connected
  */
 @Composable
 fun AeroSeanimeAnimeStreamToolsPanel(
@@ -40,6 +39,7 @@ fun AeroSeanimeAnimeStreamToolsPanel(
     onPlayOnlineEpisode: (providerId: String, episodeNumber: Int, dubbed: Boolean) -> Unit,
     onSearchServerTorrents: (query: String, episodeNumber: Int) -> Unit,
     onStreamTorrentCandidate: (SeanimeTorrentCandidate) -> Unit,
+    onDownloadTorrentCandidate: ((SeanimeTorrentCandidate) -> Unit)? = null,
     onSmartPlayBestRelease: ((query: String, episodeNumber: Int) -> Unit)? = null
 ) {
     var selectedProvider by remember(onlineProviders) {
@@ -70,12 +70,12 @@ fun AeroSeanimeAnimeStreamToolsPanel(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Streams & Smart Releases",
+                        text = "Streams & Downloads",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Searches Nyaa.si, Ext.to & feeds with Debrid / Torrent playback",
+                        text = "Nyaa.si, Ext.to & feeds • Stream or download offline",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -95,7 +95,7 @@ fun AeroSeanimeAnimeStreamToolsPanel(
                     FilterChip(
                         selected = activeTab == 1,
                         onClick = { activeTab = 1 },
-                        label = { Text("Smart Releases", fontSize = 12.sp) }
+                        label = { Text("Releases & Torrents", fontSize = 12.sp) }
                     )
                 }
             }
@@ -229,17 +229,20 @@ fun AeroSeanimeAnimeStreamToolsPanel(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onStreamTorrentCandidate(c) }
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onStreamTorrentCandidate(c) }
+                            ) {
                                 Text(
                                     text = c.name,
                                     style = MaterialTheme.typography.labelMedium,
@@ -254,13 +257,27 @@ fun AeroSeanimeAnimeStreamToolsPanel(
                                         if (c.formattedSize.isNotBlank()) append(" • ${c.formattedSize}")
                                         if (c.seeders > 0) append(" • ${c.seeders} seeds")
                                         if (c.isInstantDebridCached) append(" • Debrid")
-                                        if (scored.score > 0) append(" • Score ${scored.score}")
                                     }.trimStart(' ', '•'),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Icon(Icons.Default.PlayCircle, contentDescription = "Stream", tint = MaterialTheme.colorScheme.primary)
+                            IconButton(
+                                onClick = { onStreamTorrentCandidate(c) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Default.PlayCircle, contentDescription = "Stream release", tint = MaterialTheme.colorScheme.primary)
+                            }
+                            if (onDownloadTorrentCandidate != null) {
+                                IconButton(
+                                    onClick = { onDownloadTorrentCandidate(c) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = "Download release")
+                                }
+                            }
                         }
                     }
                 }

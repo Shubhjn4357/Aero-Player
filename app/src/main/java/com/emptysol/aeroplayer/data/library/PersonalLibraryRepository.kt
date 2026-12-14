@@ -60,6 +60,11 @@ class PersonalLibraryRepository(
     ): Flow<List<WatchProgressWithMedia>> =
         mediaHubDao.observeContinueWatching(profileId, limit)
 
+    fun observeAllWatchProgress(
+        profileId: String = defaultProfileId
+    ): Flow<List<CatalogueWatchProgressEntity>> =
+        mediaHubDao.observeAllWatchProgress(profileId)
+
     fun observeCustomCollections(profileId: String = defaultProfileId): Flow<List<CustomCollectionWithCount>> =
         mediaHubDao.observeCustomCollectionsWithCounts(profileId)
 

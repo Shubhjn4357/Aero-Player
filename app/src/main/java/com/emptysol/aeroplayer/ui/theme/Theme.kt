@@ -83,11 +83,20 @@ fun MyApplicationTheme(
         else -> isSystemInDarkTheme()
     },
     dynamicColor: Boolean = useDynamicColor,
+    reducedMotion: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
+    val context = LocalContext.current
+    val resolvedReducedMotion = reducedMotion ?: runCatching {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) == 0f
+    }.getOrDefault(false)
+
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
         darkTheme -> DarkColorScheme
@@ -98,6 +107,11 @@ fun MyApplicationTheme(
 
     CompositionLocalProvider(
         LocalAppSpacing provides AppSpacing(),
+        LocalAppRadius provides AppRadius(),
+        LocalAppElevation provides AppElevation(),
+        LocalAppIconSize provides AppIconSize(),
+        LocalAppMotion provides AppMotion(reducedMotion = resolvedReducedMotion),
+        LocalAppMediaGeometry provides AppMediaGeometry(),
         LocalExtendedColors provides extendedColors
     ) {
         MaterialTheme(

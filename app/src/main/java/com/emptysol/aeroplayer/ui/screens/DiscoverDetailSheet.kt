@@ -100,6 +100,7 @@ fun DiscoverDetailBottomSheet(
     onPlaySeanimeOnlineEpisode: (providerId: String, episodeNumber: Int, dubbed: Boolean) -> Unit = { _, _, _ -> },
     onSearchSeanimeTorrents: (query: String, episodeNumber: Int) -> Unit = { _, _ -> },
     onStreamSeanimeTorrent: (SeanimeTorrentCandidate) -> Unit = {},
+    onDownloadSeanimeTorrent: ((SeanimeTorrentCandidate) -> Unit)? = null,
     onSmartPlayBestRelease: ((query: String, episodeNumber: Int) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -664,6 +665,7 @@ fun DiscoverDetailBottomSheet(
                         onPlayOnlineEpisode = onPlaySeanimeOnlineEpisode,
                         onSearchServerTorrents = onSearchSeanimeTorrents,
                         onStreamTorrentCandidate = onStreamSeanimeTorrent,
+                        onDownloadTorrentCandidate = onDownloadSeanimeTorrent,
                         onSmartPlayBestRelease = onSmartPlayBestRelease
                     )
                 }

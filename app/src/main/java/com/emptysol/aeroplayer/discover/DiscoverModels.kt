@@ -9,9 +9,10 @@ package com.emptysol.aeroplayer.discover
 
 enum class DiscoverCategory(val label: String) {
     ALL("All"),
-    MOVIES("Movies"),
-    WEB_SERIES("Web-Series"),
     ANIME("Anime"),
+    MANGA("Manga"),
+    WEB_SERIES("Web-Series"),
+    MOVIES("Movies"),
     NEWS_EVENTS("News"),
     BLENDER_4K("Blender 4K"),
     SCIFI_NOIR("Sci-Fi & Noir"),
