@@ -66,10 +66,18 @@ import com.emptysol.aeroplayer.discover.*
 import com.emptysol.aeroplayer.domain.identity.TitleNormalizer
 import com.emptysol.aeroplayer.domain.model.MediaItem
 import com.emptysol.aeroplayer.domain.model.MediaType
+import com.emptysol.aeroplayer.manga.*
+import com.emptysol.aeroplayer.openscreen.*
+import com.emptysol.aeroplayer.player.StreamHeaderRegistry
+import com.emptysol.aeroplayer.resolver.*
 import com.emptysol.aeroplayer.ui.components.*
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,6 +119,13 @@ fun DiscoverScreen(
     val watchProgressList by persistence.watchProgressList.collectAsStateWithLifecycle()
     val userReviews by persistence.userReviews.collectAsStateWithLifecycle()
     val customPlugins by persistence.customPlugins.collectAsStateWithLifecycle()
+
+    val openScreenStore = remember(context) { OpenScreenStateStore(context) }
+    val osWatchlist by openScreenStore.watchlist.collectAsStateWithLifecycle()
+    val osWatchedMap by openScreenStore.watchedMap.collectAsStateWithLifecycle()
+    var availableGenres by remember { mutableStateOf<List<OpenScreenGenre>>(emptyList()) }
+    var selectedGenre by remember { mutableStateOf<OpenScreenGenre?>(null) }
+    var selectedSubDubForDetail by remember { mutableStateOf<SubDubAvailability?>(null) }
 
     val customCollectionsFlow = remember(personalLibraryRepo) { personalLibraryRepo.observeCustomCollections() }
     val roomLibraryFlow = remember(personalLibraryRepo) { personalLibraryRepo.observeLibrary() }
@@ -195,6 +210,253 @@ fun DiscoverScreen(
     var activeMediaGraph by remember { mutableStateOf<MediaGraphSnapshot?>(null) }
     var isLoadingMediaGraph by remember { mutableStateOf(false) }
 
+    // Decoupled Resolver Layer: Self-Hosted Media Servers (Jellyfin/Seanime), Cloud Debrid & Declarative JSON Manifests
+    val serverAddonStore = remember(context) { ServerAndAddonConfigStore(context) }
+    val debridStore = remember(context) { DebridAccountStore(context) }
+    val debridClient = remember { DebridCloudClient() }
+    val mangaHistoryStore = remember(context) { AeroMangaLocalHistoryStore(context) }
+    val selfHostedClient = remember { SelfHostedServerClient() }
+    val streamResolverManager = remember(serverAddonStore, debridStore, debridClient, selfHostedClient, appDb) {
+        StreamResolverManager(
+            configStore = serverAddonStore,
+            serverClient = selfHostedClient,
+            loadLocalMedia = { appDb.mediaDao().getAllMediaDirect() },
+            debridStore = debridStore,
+            debridClient = debridClient
+        )
+    }
+    val connectedServers by serverAddonStore.servers.collectAsStateWithLifecycle()
+    val jsonManifestAddons by serverAddonStore.addons.collectAsStateWithLifecycle()
+    val debridAccounts by debridStore.accounts.collectAsStateWithLifecycle()
+    val localCbzHistory by mangaHistoryStore.recentEntries.collectAsStateWithLifecycle()
+    val aniFinStore = remember(context) { AniFinQueueStore(context) }
+    val aniFinQueue by aniFinStore.queue.collectAsStateWithLifecycle()
+
+    var isConnectingServer by remember { mutableStateOf(false) }
+    var connectServerError by remember { mutableStateOf<String?>(null) }
+    var isAddingManifest by remember { mutableStateOf(false) }
+    var addManifestError by remember { mutableStateOf<String?>(null) }
+
+    var debridCloudTorrents by remember { mutableStateOf<List<DebridCloudTorrentItem>>(emptyList()) }
+    var isDebridBusy by remember { mutableStateOf(false) }
+    var debridError by remember { mutableStateOf<String?>(null) }
+
+    var showMangaReaderDialog by remember { mutableStateOf(false) }
+    var serverMangaEntries by remember { mutableStateOf<List<AeroMangaEntry>>(emptyList()) }
+    var selectedMangaEntry by remember { mutableStateOf<AeroMangaEntry?>(null) }
+    var mangaChapters by remember { mutableStateOf<List<AeroMangaChapter>>(emptyList()) }
+    var selectedMangaChapter by remember { mutableStateOf<AeroMangaChapter?>(null) }
+    var mangaPages by remember { mutableStateOf<List<AeroMangaPage>>(emptyList()) }
+    var mangaInitialPage by remember { mutableIntStateOf(0) }
+    var isLoadingManga by remember { mutableStateOf(false) }
+    var mangaError by remember { mutableStateOf<String?>(null) }
+
+    var browsingServer by remember { mutableStateOf<SelfHostedServerConfig?>(null) }
+    var browsingServerItems by remember { mutableStateOf<List<DiscoverItem>>(emptyList()) }
+    var browsingServerCategory by remember { mutableStateOf(DiscoverCategory.ALL) }
+    var browsingServerQuery by remember { mutableStateOf("") }
+    var isLoadingServerLibrary by remember { mutableStateOf(false) }
+    var serverLibraryError by remember { mutableStateOf<String?>(null) }
+
+    var jfResumeAndNextUpItems by remember { mutableStateOf<List<DiscoverItem>>(emptyList()) }
+    var jfLibraryHomeItems by remember { mutableStateOf<List<DiscoverItem>>(emptyList()) }
+    var seerrTrendingItems by remember { mutableStateOf<List<DiscoverItem>>(emptyList()) }
+    var isLoadingServersFeed by remember { mutableStateOf(false) }
+
+    var jfActiveSessions by remember { mutableStateOf<List<JellyfinActiveSession>>(emptyList()) }
+    var isLoadingJfSessions by remember { mutableStateOf(false) }
+
+    var seanimeStatus by remember { mutableStateOf<SeanimeServerStatus?>(null) }
+    var seanimeMissingEpisodes by remember { mutableStateOf<List<SeanimeMissingEpisodeEntry>>(emptyList()) }
+    var seanimeTorrentQueue by remember { mutableStateOf<List<SeanimeTorrentItem>>(emptyList()) }
+    var seanimeAutoRules by remember { mutableStateOf<List<SeanimeAutoDownloaderRule>>(emptyList()) }
+    var isLoadingSeanimeHub by remember { mutableStateOf(false) }
+
+    var showQuickConnectDialog by remember { mutableStateOf(false) }
+    var quickConnectTargetUrl by remember { mutableStateOf("") }
+    var quickConnectTargetName by remember { mutableStateOf("") }
+    var quickConnectSession by remember { mutableStateOf<JellyfinQuickConnectSession?>(null) }
+    var isQuickConnectBusy by remember { mutableStateOf(false) }
+    var quickConnectError by remember { mutableStateOf<String?>(null) }
+
+    var detailJfSegments by remember { mutableStateOf<List<JellyfinMediaSegment>>(emptyList()) }
+    var detailJfPlaybackInfo by remember { mutableStateOf<JellyfinPlaybackMediaInfo?>(null) }
+    var isDetailJfPlayed by remember { mutableStateOf(false) }
+
+    var resolvedDetailStreams by remember { mutableStateOf<List<ResolvedStream>>(emptyList()) }
+    var isResolvingDetailStreams by remember { mutableStateOf(false) }
+
+    fun refreshDebridCloudCache() {
+        val activeAcc = debridAccounts.filter { it.enabled }
+        if (activeAcc.isEmpty()) {
+            debridCloudTorrents = emptyList()
+            return
+        }
+        val seanimeSrv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+        scope.launch {
+            isDebridBusy = true
+            debridError = null
+            val list = activeAcc.flatMap { acc ->
+                debridClient.fetchCachedTorrents(acc, seanimeSrv).getOrDefault(emptyList())
+            }
+            debridCloudTorrents = list
+            isDebridBusy = false
+        }
+    }
+
+    fun refreshServerMangaLibrary() {
+        val seanimeSrv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+        if (seanimeSrv == null) {
+            serverMangaEntries = emptyList()
+            return
+        }
+        scope.launch {
+            isLoadingManga = true
+            mangaError = null
+            selfHostedClient.fetchSeanimeMangaCollection(seanimeSrv)
+                .onSuccess { serverMangaEntries = it }
+                .onFailure { err -> mangaError = err.message }
+            isLoadingManga = false
+        }
+    }
+
+    fun refreshSeanimeWorkspace() {
+        val seanimeSrv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+        if (seanimeSrv == null) {
+            seanimeStatus = null
+            seanimeMissingEpisodes = emptyList()
+            seanimeTorrentQueue = emptyList()
+            seanimeAutoRules = emptyList()
+            return
+        }
+        scope.launch {
+            isLoadingSeanimeHub = true
+            supervisorScope {
+                val stDef = async { selfHostedClient.fetchSeanimeStatus(seanimeSrv).getOrNull() }
+                val missDef = async { selfHostedClient.fetchSeanimeMissingEpisodes(seanimeSrv).getOrDefault(emptyList()) }
+                val torDef = async { selfHostedClient.fetchSeanimeTorrentQueue(seanimeSrv).getOrDefault(emptyList()) }
+                val rulesDef = async { selfHostedClient.fetchSeanimeAutoDownloaderRules(seanimeSrv).getOrDefault(emptyList()) }
+                seanimeStatus = stDef.await()
+                seanimeMissingEpisodes = missDef.await()
+                seanimeTorrentQueue = torDef.await()
+                seanimeAutoRules = rulesDef.await()
+            }
+            isLoadingSeanimeHub = false
+        }
+    }
+
+    fun refreshConnectedServersHomeFeed() {
+        val active = connectedServers.filter { it.enabled }
+        if (active.isEmpty()) {
+            jfResumeAndNextUpItems = emptyList()
+            jfLibraryHomeItems = emptyList()
+            seerrTrendingItems = emptyList()
+            seanimeMissingEpisodes = emptyList()
+            return
+        }
+        scope.launch {
+            isLoadingServersFeed = true
+            supervisorScope {
+                val jfServers = active.filter { it.serverType == SelfHostedServerType.JELLYFIN }
+                val mediaServers = active.filter {
+                    it.serverType == SelfHostedServerType.JELLYFIN || it.serverType == SelfHostedServerType.SEANIME
+                }
+                val seerrServers = active.filter { it.serverType == SelfHostedServerType.JELLYSEERR }
+                val seanimeSrv = active.firstOrNull { it.serverType == SelfHostedServerType.SEANIME }
+
+                val nextUpDeferred = async {
+                    jfServers.map { srv ->
+                        async {
+                            val resume = selfHostedClient.fetchJellyfinResumeItems(srv, 10).getOrDefault(emptyList())
+                            val nextUp = selfHostedClient.fetchJellyfinNextUp(srv, 10).getOrDefault(emptyList())
+                            (resume + nextUp).distinctBy { it.id }
+                        }
+                    }.awaitAll().flatten()
+                }
+                val libraryDeferred = async {
+                    mediaServers.map { srv ->
+                        async {
+                            selfHostedClient.fetchServerLibrary(srv, DiscoverCategory.ALL, "", 16).getOrDefault(emptyList())
+                        }
+                    }.awaitAll().flatten()
+                }
+                val seerrDeferred = async {
+                    seerrServers.map { srv ->
+                        async {
+                            selfHostedClient.fetchServerLibrary(srv, DiscoverCategory.ALL, "", 16).getOrDefault(emptyList())
+                        }
+                    }.awaitAll().flatten()
+                }
+                val missingDeferred = async {
+                    seanimeSrv?.let { selfHostedClient.fetchSeanimeMissingEpisodes(it).getOrDefault(emptyList()) } ?: emptyList()
+                }
+
+                jfResumeAndNextUpItems = nextUpDeferred.await()
+                val fetchedLib = libraryDeferred.await()
+                jfLibraryHomeItems = fetchedLib
+                seerrTrendingItems = seerrDeferred.await()
+                seanimeMissingEpisodes = missingDeferred.await()
+                if (fetchedLib.isNotEmpty()) {
+                    aniFinStore.syncAgainstLibraryItems(fetchedLib)
+                }
+            }
+            isLoadingServersFeed = false
+        }
+    }
+
+    LaunchedEffect(connectedServers) {
+        refreshConnectedServersHomeFeed()
+        refreshSeanimeWorkspace()
+    }
+
+    fun refreshJellyfinActiveSessions() {
+        val jfServers = connectedServers.filter { it.enabled && it.serverType == SelfHostedServerType.JELLYFIN }
+        if (jfServers.isEmpty()) {
+            jfActiveSessions = emptyList()
+            return
+        }
+        scope.launch {
+            isLoadingJfSessions = true
+            jfActiveSessions = jfServers.flatMap { srv ->
+                selfHostedClient.fetchJellyfinActiveSessions(srv).getOrDefault(emptyList())
+            }
+            isLoadingJfSessions = false
+        }
+    }
+
+    fun loadSelfHostedServerLibrary(
+        server: SelfHostedServerConfig,
+        category: DiscoverCategory = browsingServerCategory,
+        query: String = browsingServerQuery
+    ) {
+        scope.launch {
+            isLoadingServerLibrary = true
+            serverLibraryError = null
+            val result = selfHostedClient.fetchServerLibrary(
+                config = server,
+                categoryFilter = category,
+                searchQuery = query
+            )
+            result.onSuccess { items ->
+                browsingServerItems = items
+            }.onFailure { err ->
+                serverLibraryError = err.message ?: "Unable to load library from ${server.displayName}"
+            }
+            isLoadingServerLibrary = false
+        }
+    }
+
+    fun resolveStreamsForDetail(item: DiscoverItem) {
+        scope.launch {
+            isResolvingDetailStreams = true
+            val req = StreamResolveRequest.fromDiscoverItem(item)
+            resolvedDetailStreams = runCatching {
+                streamResolverManager.resolveAll(req, fallbackItem = item)
+            }.getOrDefault(emptyList())
+            isResolvingDetailStreams = false
+        }
+    }
+
     var offlineSyncProgress by remember { mutableStateOf(OfflineSyncQueueProgress()) }
     var offlineCacheStats by remember { mutableStateOf(persistence.getOfflineCacheStats()) }
 
@@ -231,20 +493,64 @@ fun DiscoverScreen(
         refreshWeeklySchedule(force = false)
     }
 
-    // Load Media Graph (franchise relations, cast & studio credits) when detail sheet opens
+    // Load Media Graph (franchise relations, cast & studio credits), Jellyfin MediaSegments/PlaybackInfo & StreamResolverManager
     LaunchedEffect(selectedItemForSheet?.id) {
         val current = selectedItemForSheet
         if (current == null) {
             activeMediaGraph = null
             isLoadingMediaGraph = false
+            resolvedDetailStreams = emptyList()
+            isResolvingDetailStreams = false
+            selectedSubDubForDetail = null
+            detailJfSegments = emptyList()
+            detailJfPlaybackInfo = null
+            isDetailJfPlayed = false
         } else {
             activeMediaGraph = null
             isLoadingMediaGraph = true
+            selectedSubDubForDetail = null
+            detailJfSegments = emptyList()
+            detailJfPlaybackInfo = null
+            isDetailJfPlayed = false
+            resolveStreamsForDetail(current)
+            val jfIds = SelfHostedServerClient.extractJellyfinIds(current.id)
+            if (jfIds != null) {
+                connectedServers.firstOrNull { it.id == jfIds.first }?.let { srv ->
+                    launch {
+                        val segs = selfHostedClient.fetchJellyfinMediaSegments(srv, jfIds.second).getOrDefault(emptyList())
+                        val pInfo = selfHostedClient.fetchJellyfinPlaybackInfo(srv, jfIds.second).getOrNull()
+                        detailJfSegments = segs
+                        detailJfPlaybackInfo = pInfo
+                        current.bestStreamUrl?.let { url ->
+                            JellyfinPlaybackSessionRegistry.register(
+                                url,
+                                JellyfinPlaybackSessionContext(
+                                    server = srv,
+                                    itemId = jfIds.second,
+                                    playSessionId = pInfo?.playSessionId.orEmpty(),
+                                    segments = segs,
+                                    trickplay = pInfo?.trickplay
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            if (current.isAnime || current.category == DiscoverCategory.ANIME) {
+                launch {
+                    selectedSubDubForDetail = repository.fetchAnimeSubDubAvailability(current)
+                }
+            }
             activeMediaGraph = runCatching {
                 mediaGraphRepo.loadGraphForItem(current, loadedItems)
             }.getOrNull()
             isLoadingMediaGraph = false
         }
+    }
+
+    LaunchedEffect(selectedCategory) {
+        selectedGenre = null
+        availableGenres = repository.loadGenresForCategory(selectedCategory)
     }
 
     var newsArticles by remember { mutableStateOf(repository.defaultOpenSourceNewsSeeds()) }
@@ -317,6 +623,62 @@ fun DiscoverScreen(
         }
     }
 
+    // SAF Local CBZ / ZIP Comic & Manga Archive Launcher (zero broad storage permissions)
+    val openLocalCbzLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            scope.launch {
+                isLoadingManga = true
+                mangaError = null
+                val displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Local Manga.cbz"
+                LocalCbzReaderEngine.inspectLocalCbz(context, uri, displayName)
+                    .onSuccess { (entry, parsedPages) ->
+                        mangaHistoryStore.saveEntry(entry)
+                        selectedMangaEntry = entry
+                        mangaChapters = emptyList()
+                        selectedMangaChapter = null
+                        mangaInitialPage = mangaHistoryStore.getLastPage(entry.id, "local_cbz")
+                        mangaPages = parsedPages
+                        showMangaReaderDialog = true
+                    }
+                    .onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Unable to read CBZ archive", Toast.LENGTH_LONG).show()
+                    }
+                isLoadingManga = false
+            }
+        }
+    }
+
+    // SAF AniFin Jellyfin Folder & NFO Manifest Export Launcher
+    val exportAniFinManifestLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val json = aniFinStore.exportManifestJson()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                    aniFinQueue.forEach { qItem ->
+                        aniFinStore.updateStatus(qItem.id, AniFinQueueStatus.EXPORTED)
+                    }
+                }.onSuccess {
+                    Toast.makeText(context, "AniFin Jellyfin organizer manifest exported", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    Toast.makeText(context, "Export failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     // Dynamic debounced search: updates results smoothly as user types
     LaunchedEffect(searchQuery) {
         val trimmed = searchQuery.trim()
@@ -339,34 +701,43 @@ fun DiscoverScreen(
     }
 
     // Initial & filter-triggered load (Page 1)
-    LaunchedEffect(selectedCategory, selectedProvider, activeSearchQuery, customPlugins) {
+    LaunchedEffect(selectedCategory, selectedProvider, activeSearchQuery, selectedGenre, customPlugins) {
         isLoading = true
         errorMessage = null
         currentPage = 1
         hasMorePages = true
-        val res = repository.loadFeed(
-            category = selectedCategory,
-            provider = selectedProvider,
-            searchQuery = activeSearchQuery,
-            page = 1,
-            customPlugins = customPlugins
-        )
-        loadedItems = res.items
-        serverStatuses = res.serverStatuses
-        tmdbActive = res.tmdbActive
-        errorMessage = res.errorMessage
-        hasMorePages = res.items.isNotEmpty()
-        isLoading = false
+        val activeGenre = selectedGenre
+        if (activeGenre != null && activeSearchQuery.isBlank()) {
+            val genreItems = repository.loadItemsByGenre(selectedCategory, activeGenre, page = 1)
+            loadedItems = genreItems
+            hasMorePages = genreItems.isNotEmpty()
+            errorMessage = if (genreItems.isEmpty()) "No titles found for ${activeGenre.name}." else null
+            isLoading = false
+        } else {
+            val res = repository.loadFeed(
+                category = selectedCategory,
+                provider = selectedProvider,
+                searchQuery = activeSearchQuery,
+                page = 1,
+                customPlugins = customPlugins
+            )
+            loadedItems = res.items
+            serverStatuses = res.serverStatuses
+            tmdbActive = res.tmdbActive
+            errorMessage = res.errorMessage
+            hasMorePages = res.items.isNotEmpty()
+            isLoading = false
 
-        // Proactively prefetch adjacent categories only after UI settles and Battery Saver is off
-        if (activeSearchQuery.isBlank() &&
-            res.items.isNotEmpty() &&
-            !com.emptysol.aeroplayer.core.BatterySaverPolicy.isEnabledFlow.value
-        ) {
-            delay(2000L)
-            val nextCats = DiscoverCategory.entries.filter { it != selectedCategory }.take(2)
-            repository.prefetchCategories(nextCats, selectedProvider)
-            res.items.firstOrNull()?.let { repository.prefetchItemDetails(it) }
+            // Proactively prefetch adjacent categories only after UI settles and Battery Saver is off
+            if (activeSearchQuery.isBlank() &&
+                res.items.isNotEmpty() &&
+                !com.emptysol.aeroplayer.core.BatterySaverPolicy.isEnabledFlow.value
+            ) {
+                delay(2000L)
+                val nextCats = DiscoverCategory.entries.filter { it != selectedCategory }.take(2)
+                repository.prefetchCategories(nextCats, selectedProvider)
+                res.items.firstOrNull()?.let { repository.prefetchItemDetails(it) }
+            }
         }
     }
 
@@ -376,22 +747,35 @@ fun DiscoverScreen(
         val nextPage = currentPage + 1
         isLoadingMore = true
         scope.launch {
-            val res = repository.loadFeed(
-                category = selectedCategory,
-                provider = selectedProvider,
-                searchQuery = activeSearchQuery,
-                page = nextPage,
-                customPlugins = customPlugins
-            )
-            if (res.items.isEmpty()) {
-                hasMorePages = false
-            } else {
-                val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + res.items)
-                if (combined.size <= loadedItems.size && nextPage >= 3) {
+            val activeGenre = selectedGenre
+            if (activeGenre != null && activeSearchQuery.isBlank()) {
+                val moreGenre = repository.loadItemsByGenre(selectedCategory, activeGenre, page = nextPage)
+                if (moreGenre.isEmpty()) {
                     hasMorePages = false
+                } else {
+                    val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + moreGenre)
+                    if (combined.size <= loadedItems.size && nextPage >= 3) hasMorePages = false
+                    loadedItems = combined
+                    currentPage = nextPage
                 }
-                loadedItems = combined
-                currentPage = nextPage
+            } else {
+                val res = repository.loadFeed(
+                    category = selectedCategory,
+                    provider = selectedProvider,
+                    searchQuery = activeSearchQuery,
+                    page = nextPage,
+                    customPlugins = customPlugins
+                )
+                if (res.items.isEmpty()) {
+                    hasMorePages = false
+                } else {
+                    val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + res.items)
+                    if (combined.size <= loadedItems.size && nextPage >= 3) {
+                        hasMorePages = false
+                    }
+                    loadedItems = combined
+                    currentPage = nextPage
+                }
             }
             isLoadingMore = false
         }
@@ -401,7 +785,21 @@ fun DiscoverScreen(
         selectedItemForSheet = item
         isFetchingDetail = true
         scope.launch {
-            val enriched = repository.enrichItemDetails(item)
+            val jfIds = SelfHostedServerClient.extractJellyfinIds(item.id)
+            val enriched = if (jfIds != null && item.isSeries && item.seasons.isEmpty()) {
+                val srv = connectedServers.firstOrNull { it.id == jfIds.first }
+                if (srv != null) {
+                    val seasons = selfHostedClient.fetchJellyfinSeasonsAndEpisodes(srv, jfIds.second)
+                        .getOrDefault(emptyList())
+                    item.copy(seasons = seasons, isDetailEnriched = true)
+                } else {
+                    item
+                }
+            } else if (jfIds != null || item.id.startsWith("seanime:")) {
+                item
+            } else {
+                repository.enrichItemDetails(item)
+            }
             persistence.cacheItemMetadataOffline(enriched)
             if (selectedItemForSheet?.canonicalKey == item.canonicalKey || selectedItemForSheet?.id == item.id) {
                 selectedItemForSheet = enriched
@@ -410,11 +808,37 @@ fun DiscoverScreen(
         }
     }
 
-    fun playItemWithTracking(item: DiscoverItem, title: String, streamUrl: String, subtitleUrl: String?) {
-        val policy = PlaybackSourcePolicy.validatePlaybackUri(streamUrl)
+    fun playItemWithTracking(
+        item: DiscoverItem,
+        title: String,
+        streamUrl: String,
+        subtitleUrl: String?,
+        allowSelfHostedLan: Boolean = false
+    ) {
+        val isSelfHosted = allowSelfHostedLan || item.id.startsWith("jellyfin:") || item.id.startsWith("seanime:")
+        val policy = PlaybackSourcePolicy.validatePlaybackUri(
+            rawUri = streamUrl,
+            allowSelfHostedLan = isSelfHosted
+        )
         if (!policy.allowed) {
             Toast.makeText(context, policy.reason ?: "Blocked unsafe media source", Toast.LENGTH_SHORT).show()
             return
+        }
+        val jfIds = SelfHostedServerClient.extractJellyfinIds(item.id)
+        if (jfIds != null) {
+            connectedServers.firstOrNull { it.id == jfIds.first }?.let { srv ->
+                StreamHeaderRegistry.registerHeaders(streamUrl, SelfHostedServerClient.buildJellyfinHeaders(srv))
+                JellyfinPlaybackSessionRegistry.register(
+                    streamUrl,
+                    JellyfinPlaybackSessionContext(
+                        server = srv,
+                        itemId = jfIds.second,
+                        playSessionId = detailJfPlaybackInfo?.playSessionId.orEmpty(),
+                        segments = detailJfSegments,
+                        trickplay = detailJfPlaybackInfo?.trickplay
+                    )
+                )
+            }
         }
         scope.launch {
             persistence.recordWatchProgress(
@@ -433,6 +857,51 @@ fun DiscoverScreen(
             }
         }
         onPlayStream(title, streamUrl, subtitleUrl)
+    }
+
+    fun playResolvedStream(item: DiscoverItem, resolved: ResolvedStream) {
+        val policy = streamResolverManager.prepareStreamForPlayback(resolved)
+        if (!policy.allowed) {
+            Toast.makeText(context, policy.reason ?: "Blocked unsafe resolved stream", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (resolved.jellyfinServerId != null && resolved.jellyfinItemId != null) {
+            connectedServers.firstOrNull { it.id == resolved.jellyfinServerId }?.let { srv ->
+                scope.launch {
+                    val segs = selfHostedClient.fetchJellyfinMediaSegments(srv, resolved.jellyfinItemId).getOrDefault(emptyList())
+                    val pInfo = selfHostedClient.fetchJellyfinPlaybackInfo(srv, resolved.jellyfinItemId).getOrNull()
+                    JellyfinPlaybackSessionRegistry.register(
+                        resolved.streamUrl,
+                        JellyfinPlaybackSessionContext(
+                            server = srv,
+                            itemId = resolved.jellyfinItemId,
+                            playSessionId = pInfo?.playSessionId.orEmpty(),
+                            segments = segs,
+                            trickplay = pInfo?.trickplay
+                        )
+                    )
+                }
+            }
+        }
+        if (resolved.seanimeServerId != null && resolved.seanimeMediaId != null) {
+            connectedServers.firstOrNull { it.id == resolved.seanimeServerId }?.let { srv ->
+                SeanimePlaybackSessionRegistry.register(
+                    resolved.streamUrl,
+                    SeanimePlaybackContext(
+                        server = srv,
+                        mediaId = resolved.seanimeMediaId,
+                        episodeNumber = resolved.seanimeEpisodeNumber ?: 1
+                    )
+                )
+            }
+        }
+        playItemWithTracking(
+            item = item,
+            title = resolved.label.ifBlank { item.title },
+            streamUrl = resolved.streamUrl,
+            subtitleUrl = resolved.subtitles.firstOrNull()?.url,
+            allowSelfHostedLan = resolved.isSelfHostedLan
+        )
     }
 
     fun triggerManualCatalogSync() {
@@ -505,14 +974,44 @@ fun DiscoverScreen(
         ) {
             when (activeTab) {
                 DiscoverAppTab.HOME -> {
+                    val unifiedHomeItems = remember(loadedItems, jfLibraryHomeItems, seerrTrendingItems, activeSearchQuery) {
+                        if (activeSearchQuery.isBlank()) {
+                            loadedItems
+                        } else {
+                            val srvMatches = (jfLibraryHomeItems + seerrTrendingItems).filter {
+                                it.title.contains(activeSearchQuery, ignoreCase = true) ||
+                                    it.genres.any { g -> g.contains(activeSearchQuery, ignoreCase = true) }
+                            }
+                            DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(srvMatches + loadedItems)
+                        }
+                    }
                     DiscoverHomeTabContent(
-                        allItems = loadedItems,
+                        allItems = unifiedHomeItems,
                         newsArticles = newsArticles,
                         airingSlots = airingSlots,
                         trackedAiringKeys = trackedAiringKeys,
                         selectedNewsSubCategory = selectedNewsSubCategory,
                         watchProgressList = watchProgressList,
                         watchlistKeys = watchlistKeys,
+                        connectedServers = connectedServers,
+                        jfResumeAndNextUpItems = jfResumeAndNextUpItems,
+                        jfLibraryHomeItems = jfLibraryHomeItems,
+                        seerrTrendingItems = seerrTrendingItems,
+                        seanimeMissingEpisodes = seanimeMissingEpisodes,
+                        isLoadingServersFeed = isLoadingServersFeed,
+                        onRefreshServersFeed = { refreshConnectedServersHomeFeed() },
+                        onBrowseSelfHostedServer = { srv ->
+                            browsingServer = srv
+                            browsingServerCategory = DiscoverCategory.ALL
+                            browsingServerQuery = ""
+                            browsingServerItems = emptyList()
+                            loadSelfHostedServerLibrary(srv, DiscoverCategory.ALL, "")
+                        },
+                        onSelectMissingSeriesTitle = { title ->
+                            searchQuery = title
+                            activeSearchQuery = title
+                            activeTab = DiscoverAppTab.EXPLORE
+                        },
                         selectedCategory = selectedCategory,
                         selectedProvider = selectedProvider,
                         isSearchExpanded = isSearchExpanded,
@@ -564,6 +1063,10 @@ fun DiscoverScreen(
                         },
                         onSwitchToLibrary = onSwitchToLibrary,
                         onOpenTorrents = onOpenTorrents,
+                        onOpenMangaReader = {
+                            refreshServerMangaLibrary()
+                            showMangaReaderDialog = true
+                        },
                         onOpenSourcesTab = { activeTab = DiscoverAppTab.SOURCES },
                         onOpenExploreCategory = { cat ->
                             selectedCategory = cat
@@ -626,11 +1129,24 @@ fun DiscoverScreen(
                 }
 
                 DiscoverAppTab.EXPLORE -> {
+                    val unifiedExploreItems = remember(loadedItems, jfLibraryHomeItems, seerrTrendingItems, activeSearchQuery, selectedCategory) {
+                        val extraPool = (jfLibraryHomeItems + seerrTrendingItems).filter { extra ->
+                            val catOk = selectedCategory == DiscoverCategory.ALL || extra.category == selectedCategory
+                            val queryOk = activeSearchQuery.isBlank() ||
+                                extra.title.contains(activeSearchQuery, ignoreCase = true) ||
+                                extra.genres.any { g -> g.contains(activeSearchQuery, ignoreCase = true) }
+                            catOk && queryOk
+                        }
+                        if (extraPool.isEmpty()) loadedItems
+                        else DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(extraPool + loadedItems)
+                    }
                     DiscoverExploreTabContent(
-                        allItems = loadedItems,
+                        allItems = unifiedExploreItems,
                         watchlistKeys = watchlistKeys,
                         selectedCategory = selectedCategory,
                         selectedProvider = selectedProvider,
+                        availableGenres = availableGenres,
+                        selectedGenre = selectedGenre,
                         advancedFilter = advancedFilter,
                         searchQuery = searchQuery,
                         activeSearchQuery = activeSearchQuery,
@@ -639,6 +1155,7 @@ fun DiscoverScreen(
                         hasMorePages = hasMorePages,
                         onSelectCategory = { selectedCategory = it },
                         onSelectProvider = { selectedProvider = it },
+                        onSelectGenre = { genre -> selectedGenre = genre },
                         onUpdateSortMode = { mode -> advancedFilter = advancedFilter.copy(sortMode = mode) },
                         onOpenFilterSheet = { showFilterSheet = true },
                         onSearchQueryChange = { searchQuery = it },
@@ -682,6 +1199,7 @@ fun DiscoverScreen(
                 DiscoverAppTab.WATCHLIST -> {
                     DiscoverWatchlistTabContent(
                         watchlistItems = watchlistItems,
+                        osWatchlist = osWatchlist,
                         watchProgressList = watchProgressList,
                         userReviews = userReviews,
                         customCollections = customCollections,
@@ -691,6 +1209,48 @@ fun DiscoverScreen(
                         offlineSyncProgress = offlineSyncProgress,
                         cachedItemCount = offlineCacheStats.first,
                         cachedSizeKb = offlineCacheStats.second / 1024L,
+                        aniFinQueue = aniFinQueue,
+                        onSyncAniFinLibrary = {
+                            val synced = aniFinStore.syncAgainstLibraryItems(jfLibraryHomeItems)
+                            Toast.makeText(context, "Matched $synced items with connected Jellyfin/Seanime libraries", Toast.LENGTH_SHORT).show()
+                        },
+                        onExportAniFinManifest = {
+                            exportAniFinManifestLauncher.launch("anifin_jellyfin_organizer.json")
+                        },
+                        onClearAniFinCompleted = { aniFinStore.clearCompletedOrExported() },
+                        onRemoveAniFinItem = { aniFinStore.removeItem(it) },
+                        onDownloadAniFinItem = { qItem ->
+                            val u = qItem.sourceUrl
+                            if (!u.isNullOrBlank()) {
+                                if (u.startsWith("magnet:", true) || u.endsWith(".torrent", true)) {
+                                    onDownloadTorrent(qItem.compliantFilename, u)
+                                } else {
+                                    onDownloadDirect(qItem.compliantFilename, u)
+                                }
+                            }
+                        },
+                        onUpdateOsWatchStatus = { osItem, status ->
+                            openScreenStore.updateWatchlistStatus(osItem.id, osItem.mediaType, status)
+                        },
+                        onUpdateOsWatchProgress = { osItem, nextEp ->
+                            openScreenStore.updateWatchlistProgress(osItem.id, osItem.mediaType, nextEp)
+                        },
+                        onRemoveOsWatchItem = { osItem ->
+                            openScreenStore.removeFromWatchlist(osItem.id, osItem.mediaType)
+                        },
+                        onOpenOsWatchItemDetail = { osItem ->
+                            val discoverMapped = OpenScreenMediaItem(
+                                id = osItem.id,
+                                title = osItem.title,
+                                subtitle = osItem.subtitle,
+                                imageUrl = osItem.imageUrl,
+                                score = osItem.score,
+                                typeLabel = osItem.typeLabel,
+                                mediaType = osItem.mediaType,
+                                totalEpisodes = osItem.totalEps
+                            ).toDiscoverItem()
+                            openDetailSheet(discoverMapped)
+                        },
                         onRunOfflinePreCache = {
                             if (!offlineSyncProgress.isRunning) {
                                 scope.launch {
@@ -809,6 +1369,229 @@ fun DiscoverScreen(
                         persistence = persistence,
                         recentSyncRuns = recentSyncRuns,
                         isSyncingNow = isSyncingCatalog,
+                        connectedServers = connectedServers,
+                        isConnectingServer = isConnectingServer,
+                        connectServerError = connectServerError,
+                        jfActiveSessions = jfActiveSessions,
+                        isLoadingJfSessions = isLoadingJfSessions,
+                        onRefreshJfSessions = { refreshJellyfinActiveSessions() },
+                        aniFinQueue = aniFinQueue,
+                        onSyncAniFinLibrary = {
+                            val synced = aniFinStore.syncAgainstLibraryItems(jfLibraryHomeItems)
+                            Toast.makeText(context, "Matched $synced items with connected libraries", Toast.LENGTH_SHORT).show()
+                        },
+                        onExportAniFinManifest = {
+                            exportAniFinManifestLauncher.launch("anifin_jellyfin_organizer.json")
+                        },
+                        onClearAniFinCompleted = { aniFinStore.clearCompletedOrExported() },
+                        onRemoveAniFinItem = { aniFinStore.removeItem(it) },
+                        onDownloadAniFinItem = { qItem ->
+                            val u = qItem.sourceUrl
+                            if (!u.isNullOrBlank()) {
+                                if (u.startsWith("magnet:", true) || u.endsWith(".torrent", true)) {
+                                    onDownloadTorrent(qItem.compliantFilename, u)
+                                } else {
+                                    onDownloadDirect(qItem.compliantFilename, u)
+                                }
+                            }
+                        },
+                        onOpenQuickConnect = { baseUrl, dName ->
+                            quickConnectTargetUrl = baseUrl
+                            quickConnectTargetName = dName
+                            quickConnectSession = null
+                            quickConnectError = null
+                            showQuickConnectDialog = true
+                        },
+                        seanimeStatus = seanimeStatus,
+                        seanimeMissingEpisodes = seanimeMissingEpisodes,
+                        seanimeTorrentQueue = seanimeTorrentQueue,
+                        seanimeAutoRules = seanimeAutoRules,
+                        isLoadingSeanimeHub = isLoadingSeanimeHub,
+                        catalogItemsForMatcher = loadedItems,
+                        onTriggerSeanimeScan = {
+                            val srv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+                            if (srv != null) {
+                                scope.launch {
+                                    isLoadingSeanimeHub = true
+                                    selfHostedClient.triggerSeanimeLibraryScan(srv)
+                                        .onSuccess {
+                                            Toast.makeText(context, "Anime library scan triggered on ${srv.displayName}", Toast.LENGTH_SHORT).show()
+                                            refreshConnectedServersHomeFeed()
+                                            refreshSeanimeWorkspace()
+                                        }
+                                        .onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "Scan failed", Toast.LENGTH_SHORT).show()
+                                            isLoadingSeanimeHub = false
+                                        }
+                                }
+                            }
+                        },
+                        onRefreshSeanimeWorkspace = { refreshSeanimeWorkspace() },
+                        onSyncSeanimeOfflineSnapshot = {
+                            val srv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+                            if (srv != null) {
+                                scope.launch {
+                                    selfHostedClient.fetchSeanimeOfflineSnapshot(srv)
+                                        .onSuccess { cnt ->
+                                            Toast.makeText(context, "Offline continuity snapshot synced ($cnt entries)", Toast.LENGTH_SHORT).show()
+                                            refreshConnectedServersHomeFeed()
+                                        }
+                                        .onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "Offline snapshot sync failed", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            }
+                        },
+                        onToggleSeanimeAutoRule = { rule, enabled ->
+                            val srv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+                            if (srv != null) {
+                                scope.launch {
+                                    selfHostedClient.toggleSeanimeAutoDownloaderRule(srv, rule, enabled)
+                                        .onSuccess { refreshSeanimeWorkspace() }
+                                        .onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "Could not update rule", Toast.LENGTH_SHORT).show()
+                                        }
+                                }
+                            }
+                        },
+                        onPickLocalAnimeFile = { importLocalVideosLauncher.launch(arrayOf("video/*")) },
+                        onStageParsedAnimeInOrganizer = { parsed, matchedCatalog ->
+                            val staged = AniFinOrganizerEngine.buildQueueItem(
+                                animeTitle = matchedCatalog?.title ?: parsed.animeTitle,
+                                year = matchedCatalog?.year,
+                                seasonNumber = parsed.seasonNumber,
+                                episodeNumber = parsed.episodeNumber,
+                                episodeTitle = "Episode ${parsed.episodeNumber}",
+                                synopsis = matchedCatalog?.synopsis,
+                                streamType = parsed.resolution ?: "SUB"
+                            )
+                            aniFinStore.enqueueItem(staged)
+                            Toast.makeText(context, "Staged ${staged.compliantFilename}", Toast.LENGTH_SHORT).show()
+                        },
+                        jsonManifestAddons = jsonManifestAddons,
+                        isAddingManifest = isAddingManifest,
+                        addManifestError = addManifestError,
+                        onConnectSelfHostedServer = { type, baseUrl, displayName, apiKey, username, password ->
+                            scope.launch {
+                                isConnectingServer = true
+                                connectServerError = null
+                                val res = selfHostedClient.connectAndAuthenticate(
+                                    serverType = type,
+                                    rawBaseUrl = baseUrl,
+                                    displayName = displayName,
+                                    apiKey = apiKey,
+                                    username = username,
+                                    password = password
+                                )
+                                res.onSuccess { cfg ->
+                                    serverAddonStore.upsertServer(cfg)
+                                    Toast.makeText(context, "Connected to ${cfg.displayName}", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    connectServerError = err.message ?: "Connection failed"
+                                }
+                                isConnectingServer = false
+                            }
+                        },
+                        onBrowseSelfHostedServer = { srv ->
+                            browsingServer = srv
+                            browsingServerCategory = DiscoverCategory.ALL
+                            browsingServerQuery = ""
+                            browsingServerItems = emptyList()
+                            loadSelfHostedServerLibrary(srv, DiscoverCategory.ALL, "")
+                        },
+                        onToggleSelfHostedServerEnabled = { id, enabled ->
+                            serverAddonStore.toggleServerEnabled(id, enabled)
+                        },
+                        onRemoveSelfHostedServer = { id ->
+                            serverAddonStore.removeServer(id)
+                        },
+                        onAddJsonManifest = { rawUrl, allowLan ->
+                            scope.launch {
+                                isAddingManifest = true
+                                addManifestError = null
+                                val res = JsonManifestStreamProvider.fetchAndValidateManifest(
+                                    rawManifestUrl = rawUrl,
+                                    allowSelfHostedLan = allowLan
+                                )
+                                res.onSuccess { addon ->
+                                    serverAddonStore.upsertAddon(addon)
+                                    Toast.makeText(context, "Added JSON Manifest: ${addon.name}", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    addManifestError = err.message ?: "Could not load manifest.json"
+                                }
+                                isAddingManifest = false
+                            }
+                        },
+                        onImportJsonRepositoryIndex = { indexUrl ->
+                            scope.launch {
+                                isAddingManifest = true
+                                addManifestError = null
+                                debridClient.fetchJsonRepositoryIndex(indexUrl)
+                                    .onSuccess { parseRes ->
+                                        parseRes.acceptedEntries.forEach { entry ->
+                                            JsonManifestStreamProvider.fetchAndValidateManifest(entry.manifestUrl)
+                                                .onSuccess { serverAddonStore.upsertAddon(it) }
+                                        }
+                                        val msg = buildString {
+                                            append("Imported ${parseRes.acceptedEntries.size} JSON manifest(s)")
+                                            if (parseRes.rejectedScriptCount > 0) {
+                                                append(" • ${parseRes.rejectedScriptCount} script/DCL entries skipped")
+                                            }
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                    .onFailure { err ->
+                                        addManifestError = err.message ?: "Could not load JSON repository index"
+                                    }
+                                isAddingManifest = false
+                            }
+                        },
+                        debridAccounts = debridAccounts,
+                        debridCloudTorrents = debridCloudTorrents,
+                        isDebridBusy = isDebridBusy,
+                        debridError = debridError,
+                        onConnectDebrid = { provider, token, label ->
+                            val seanimeSrv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+                            scope.launch {
+                                isDebridBusy = true
+                                debridError = null
+                                debridClient.authenticateAccount(provider, token, label, seanimeSrv)
+                                    .onSuccess { acc ->
+                                        debridStore.upsertAccount(acc)
+                                        Toast.makeText(context, "Connected ${acc.displayName} (${acc.username})", Toast.LENGTH_SHORT).show()
+                                        refreshDebridCloudCache()
+                                    }
+                                    .onFailure { err ->
+                                        debridError = err.message ?: "Debrid connection failed"
+                                        isDebridBusy = false
+                                    }
+                            }
+                        },
+                        onToggleDebridEnabled = { id, en -> debridStore.toggleEnabled(id, en) },
+                        onRemoveDebridAccount = { id -> debridStore.removeAccount(id) },
+                        onRefreshDebridCloud = { refreshDebridCloudCache() },
+                        onPlayDebridFile = { acc, file ->
+                            val seanimeSrv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+                            scope.launch {
+                                debridClient.resolveDirectStreamUrl(acc, file, seanimeSrv)
+                                    .onSuccess { streamUrl ->
+                                        onPlayStream(file.fileName, streamUrl, null)
+                                    }
+                                    .onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "Unable to unrestrict stream", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                        },
+                        onOpenMangaReader = {
+                            refreshServerMangaLibrary()
+                            showMangaReaderDialog = true
+                        },
+                        onToggleJsonManifestEnabled = { id, enabled ->
+                            serverAddonStore.toggleAddonEnabled(id, enabled)
+                        },
+                        onRemoveJsonManifest = { id ->
+                            serverAddonStore.removeAddon(id)
+                        },
                         onTriggerManualSync = { triggerManualCatalogSync() },
                         onOpenArchiveExplorer = { showArchiveExplorerSheet = true },
                         onSelectProvider = {
@@ -850,9 +1633,19 @@ fun DiscoverScreen(
         }
     }
 
-    // Detail Bottom Sheet (Refs 5 & 6)
+    // Detail Bottom Sheet (Refs 5 & 6 + Unified OpenScreen Tracking & Sub/Dub)
     selectedItemForSheet?.let { detailItem ->
-        val isSaved = watchlistKeys.contains(detailItem.id) || watchlistKeys.contains(detailItem.canonicalKey)
+        val osMedia = remember(detailItem) { detailItem.toOpenScreenMediaItem() }
+        val osWatchEntry = remember(osWatchlist, osMedia.id, osMedia.mediaType) {
+            osWatchlist.firstOrNull { it.id == osMedia.id && it.mediaType == osMedia.mediaType }
+        }
+        val watchedEpKeys = remember(osWatchedMap, osMedia.id, osMedia.mediaType) {
+            val compositeKey = OpenScreenStateStore.mediaCompositeKey(osMedia.mediaType, osMedia.id)
+            osWatchedMap[compositeKey]?.filterValues { it > 0 }?.keys ?: emptySet()
+        }
+        val isSaved = watchlistKeys.contains(detailItem.id) ||
+            watchlistKeys.contains(detailItem.canonicalKey) ||
+            osWatchEntry != null
         val existingRev = userReviews[detailItem.id] ?: userReviews[detailItem.canonicalKey]
         DiscoverDetailBottomSheet(
             item = detailItem,
@@ -862,6 +1655,11 @@ fun DiscoverScreen(
             onDismiss = { selectedItemForSheet = null },
             onToggleWatchlist = {
                 scope.launch { persistence.toggleWatchlist(detailItem) }
+                if (osWatchEntry == null) {
+                    openScreenStore.addOrUpdateWatchlist(osMedia, OpenScreenWatchStatus.PLAN_TO_WATCH)
+                } else {
+                    openScreenStore.removeFromWatchlist(osMedia.id, osMedia.mediaType)
+                }
             },
             onSaveReview = { rating, moods, notes ->
                 scope.launch {
@@ -881,7 +1679,19 @@ fun DiscoverScreen(
             },
             onStreamEpisodeQueue = { _, selectedEp, seasonEpisodes ->
                 selectedItemForSheet = null
-                val playableEpisodes = seasonEpisodes.filter { !it.streamUrl.isNullOrBlank() }
+                val isSelfHosted = detailItem.id.startsWith("jellyfin:") || detailItem.id.startsWith("seanime:")
+                val jfHeaders = SelfHostedServerClient.extractJellyfinIds(detailItem.id)?.let { (srvId, _) ->
+                    connectedServers.firstOrNull { it.id == srvId }?.let { SelfHostedServerClient.buildJellyfinHeaders(it) }
+                }
+                val playableEpisodes = seasonEpisodes.filter { ep ->
+                    val url = ep.streamUrl
+                    !url.isNullOrBlank() && PlaybackSourcePolicy.validatePlaybackUri(url, allowSelfHostedLan = isSelfHosted).allowed
+                }
+                if (!jfHeaders.isNullOrEmpty()) {
+                    playableEpisodes.forEach { ep ->
+                        ep.streamUrl?.let { StreamHeaderRegistry.registerHeaders(it, jfHeaders) }
+                    }
+                }
                 val queuePairs = playableEpisodes.map { ep ->
                     "${detailItem.title} - S${ep.seasonNumber}E${ep.episodeNumber} ${ep.title}" to ep.streamUrl.orEmpty()
                 }
@@ -889,6 +1699,12 @@ fun DiscoverScreen(
                     it.episodeNumber == selectedEp.episodeNumber && it.title == selectedEp.title
                 }.coerceAtLeast(0)
 
+                openScreenStore.saveContinueWatching(
+                    item = osMedia,
+                    seasonNumber = selectedEp.seasonNumber,
+                    epNumber = selectedEp.episodeNumber,
+                    epTitle = selectedEp.title
+                )
                 scope.launch {
                     persistence.recordWatchProgress(
                         item = detailItem,
@@ -902,7 +1718,13 @@ fun DiscoverScreen(
                 if (queuePairs.isNotEmpty()) {
                     onPlayStreamQueue(selectedIdx, queuePairs)
                 } else if (!selectedEp.streamUrl.isNullOrBlank()) {
-                    onPlayStream("${detailItem.title} - ${selectedEp.title}", selectedEp.streamUrl, null)
+                    playItemWithTracking(
+                        item = detailItem,
+                        title = "${detailItem.title} - ${selectedEp.title}",
+                        streamUrl = selectedEp.streamUrl,
+                        subtitleUrl = selectedEp.subtitles.firstOrNull()?.url,
+                        allowSelfHostedLan = isSelfHosted
+                    )
                 }
             },
             onStreamTorrentSequential = { title, magnetOrTorrent ->
@@ -925,6 +1747,80 @@ fun DiscoverScreen(
             },
             mediaGraph = activeMediaGraph,
             isLoadingMediaGraph = isLoadingMediaGraph,
+            resolvedStreams = resolvedDetailStreams,
+            isResolvingStreams = isResolvingDetailStreams,
+            onRefreshResolvedStreams = { resolveStreamsForDetail(detailItem) },
+            onPlayResolvedStream = { resolved ->
+                selectedItemForSheet = null
+                playResolvedStream(detailItem, resolved)
+            },
+            openScreenWatchStatus = osWatchEntry?.status,
+            watchedEpisodeKeys = watchedEpKeys,
+            subDubAvailability = selectedSubDubForDetail,
+            onSelectOpenScreenWatchStatus = { status ->
+                if (status == null) {
+                    openScreenStore.removeFromWatchlist(osMedia.id, osMedia.mediaType)
+                    Toast.makeText(context, "Removed from tracking status", Toast.LENGTH_SHORT).show()
+                } else {
+                    openScreenStore.addOrUpdateWatchlist(osMedia, status)
+                    if (!watchlistKeys.contains(detailItem.id) && !watchlistKeys.contains(detailItem.canonicalKey)) {
+                        scope.launch { persistence.toggleWatchlist(detailItem) }
+                    }
+                    Toast.makeText(context, "Marked as ${status.label}", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onToggleEpisodeWatched = { sNum, epNum ->
+                val nowWatched = openScreenStore.toggleEpisodeWatched(osMedia.id, osMedia.mediaType, sNum, epNum)
+                if (nowWatched) {
+                    openScreenStore.syncWatchlistProgress(osMedia, epNum)
+                }
+            },
+            onSelectTvSeason = { seasonNum ->
+                scope.launch {
+                    val fetchedEps = repository.fetchTvSeasonEpisodes(detailItem, seasonNum)
+                    if (fetchedEps.isNotEmpty() && selectedItemForSheet?.id == detailItem.id) {
+                        val currentSheetItem = selectedItemForSheet ?: return@launch
+                        val updatedSeasons = currentSheetItem.seasons.map { s ->
+                            if (s.seasonNumber == seasonNum) s.copy(episodes = fetchedEps) else s
+                        }
+                        selectedItemForSheet = currentSheetItem.copy(seasons = updatedSeasons)
+                    }
+                }
+            },
+            onResolveEpisodeStream = { ep ->
+                scope.launch {
+                    Toast.makeText(
+                        context,
+                        "Resolving S${ep.seasonNumber}E${ep.episodeNumber} across connected servers & add-ons...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    val epReq = StreamResolveRequest.fromDiscoverItem(
+                        item = detailItem,
+                        seasonNumber = ep.seasonNumber,
+                        episodeNumber = ep.episodeNumber
+                    )
+                    val resolved = runCatching {
+                        streamResolverManager.resolveAll(epReq, fallbackItem = detailItem)
+                    }.getOrDefault(emptyList())
+                    if (resolved.isNotEmpty()) {
+                        resolvedDetailStreams = resolved
+                        openScreenStore.saveContinueWatching(
+                            item = osMedia,
+                            seasonNumber = ep.seasonNumber,
+                            epNumber = ep.episodeNumber,
+                            epTitle = ep.title
+                        )
+                        selectedItemForSheet = null
+                        playResolvedStream(detailItem, resolved.first())
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "No playable stream matched S${ep.seasonNumber}E${ep.episodeNumber}. Add a Jellyfin/Seanime server or JSON stream manifest in Sources.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            },
             onSelectStudioOrGenre = { tag ->
                 selectedItemForSheet = null
                 searchQuery = tag
@@ -943,7 +1839,151 @@ fun DiscoverScreen(
                     personalLibraryRepo.addMediaToCollection(colId, detailItem.toDomainMediaItem())
                     Toast.makeText(context, "Added \"${detailItem.title}\" to list", Toast.LENGTH_SHORT).show()
                 }
+            },
+            jellyfinSegments = detailJfSegments,
+            jellyfinPlaybackInfo = detailJfPlaybackInfo,
+            isJellyfinPlayed = isDetailJfPlayed,
+            hasJellyseerrServer = connectedServers.any { it.enabled && it.serverType == SelfHostedServerType.JELLYSEERR },
+            onToggleJellyfinPlayed = {
+                val jfIds = SelfHostedServerClient.extractJellyfinIds(detailItem.id)
+                val srv = jfIds?.let { pair -> connectedServers.firstOrNull { it.id == pair.first } }
+                if (jfIds != null && srv != null) {
+                    val nextState = !isDetailJfPlayed
+                    scope.launch {
+                        selfHostedClient.markJellyfinItemPlayed(srv, jfIds.second, nextState)
+                            .onSuccess {
+                                isDetailJfPlayed = it
+                                Toast.makeText(context, if (it) "Marked watched on Jellyfin" else "Marked unwatched on Jellyfin", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Unable to sync watched status", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                }
+            },
+            onQueueAniFinItem = {
+                val queued = aniFinStore.enqueueFromDiscoverItem(
+                    item = detailItem,
+                    streamType = if (selectedSubDubForDetail?.hasDub == true) "SUB/DUB" else "SUB"
+                )
+                Toast.makeText(
+                    context,
+                    "Queued ${queued.size} episode(s) in AniFin (${queued.firstOrNull()?.relativeFolderPath})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onQueueAniFinEpisode = { ep ->
+                val built = aniFinStore.enqueueFromDiscoverEpisode(
+                    item = detailItem,
+                    episode = ep,
+                    streamType = if (selectedSubDubForDetail?.isDubAvailable(ep.episodeNumber) == true) "DUB" else "SUB"
+                )
+                Toast.makeText(
+                    context,
+                    "AniFin staged: ${built.compliantFilename}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onRequestJellyseerr = {
+                val seerrSrv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.JELLYSEERR }
+                val tmdbId = Regex("(?:tmdb[:_-]|seerr:[^:]+:(?:movie|tv):)(\\d+)").find(detailItem.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (seerrSrv == null) {
+                    Toast.makeText(context, "Connect a Jellyseerr server in Sources first", Toast.LENGTH_SHORT).show()
+                } else if (tmdbId == null) {
+                    Toast.makeText(context, "This catalog item has no TMDB ID to request on Jellyseerr", Toast.LENGTH_SHORT).show()
+                } else {
+                    val mType = if (detailItem.isSeries) "tv" else "movie"
+                    scope.launch {
+                        selfHostedClient.submitSeerrRequest(seerrSrv, mType, tmdbId)
+                            .onSuccess { res ->
+                                Toast.makeText(context, "Jellyseerr request submitted (${res.statusLabel})", Toast.LENGTH_SHORT).show()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Jellyseerr request failed", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                }
+            },
+            hasAnimeServer = connectedServers.any { it.enabled && it.serverType == SelfHostedServerType.SEANIME },
+            seanimeMissingEntry = seanimeMissingEpisodes.firstOrNull { miss ->
+                val seanimeId = SelfHostedServerClient.extractSeanimeIds(detailItem.id)?.second
+                (seanimeId != null && miss.mediaId == seanimeId) ||
+                    TitleNormalizer.normalize(miss.seriesTitle) == TitleNormalizer.normalize(detailItem.title)
+            },
+            seanimeCurrentProgress = osWatchEntry?.progressEp ?: 0,
+            onSyncSeanimeAniList = { status, nextEp ->
+                val srv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+                val explicitId = SelfHostedServerClient.extractSeanimeIds(detailItem.id)?.second
+                    ?: Regex("anilist[_:](\\d+)").find(detailItem.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: jfLibraryHomeItems.firstOrNull {
+                        it.id.startsWith("seanime:") &&
+                            TitleNormalizer.normalize(it.title) == TitleNormalizer.normalize(detailItem.title)
+                    }?.let { SelfHostedServerClient.extractSeanimeIds(it.id)?.second }
+
+                val mappedLocalStatus = when (status) {
+                    SeanimeAniListStatus.CURRENT -> OpenScreenWatchStatus.WATCHING
+                    SeanimeAniListStatus.PLANNING -> OpenScreenWatchStatus.PLAN_TO_WATCH
+                    SeanimeAniListStatus.COMPLETED -> OpenScreenWatchStatus.COMPLETED
+                    SeanimeAniListStatus.PAUSED -> OpenScreenWatchStatus.ON_HOLD
+                    SeanimeAniListStatus.DROPPED -> OpenScreenWatchStatus.DROPPED
+                }
+                openScreenStore.addOrUpdateWatchlist(osMedia, mappedLocalStatus)
+                if (nextEp > 0) openScreenStore.updateWatchlistProgress(osMedia.id, osMedia.mediaType, nextEp)
+
+                if (srv == null || explicitId == null) {
+                    Toast.makeText(context, "Updated local Aero tracking (${status.label} • Ep $nextEp)", Toast.LENGTH_SHORT).show()
+                } else {
+                    scope.launch {
+                        selfHostedClient.updateSeanimeAniListEntry(srv, explicitId, status, progress = nextEp)
+                            .onSuccess {
+                                Toast.makeText(context, "Synced ${status.label} (Ep $nextEp) to server & AniList", Toast.LENGTH_SHORT).show()
+                                refreshConnectedServersHomeFeed()
+                            }
+                            .onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Server AniList sync failed", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                }
             }
+        )
+    }
+
+    if (showQuickConnectDialog) {
+        JellyfinQuickConnectDialog(
+            serverUrl = quickConnectTargetUrl,
+            session = quickConnectSession,
+            isBusy = isQuickConnectBusy,
+            errorMessage = quickConnectError,
+            onInitiate = {
+                scope.launch {
+                    isQuickConnectBusy = true
+                    quickConnectError = null
+                    selfHostedClient.initiateQuickConnect(quickConnectTargetUrl)
+                        .onSuccess { sess -> quickConnectSession = sess }
+                        .onFailure { err -> quickConnectError = err.message ?: "Quick Connect failed" }
+                    isQuickConnectBusy = false
+                }
+            },
+            onCompletePairing = {
+                val secret = quickConnectSession?.secret ?: return@JellyfinQuickConnectDialog
+                scope.launch {
+                    isQuickConnectBusy = true
+                    quickConnectError = null
+                    selfHostedClient.completeQuickConnectSignIn(
+                        rawBaseUrl = quickConnectTargetUrl,
+                        secret = secret,
+                        displayName = quickConnectTargetName
+                    ).onSuccess { cfg ->
+                        serverAddonStore.upsertServer(cfg)
+                        showQuickConnectDialog = false
+                        Toast.makeText(context, "Paired ${cfg.displayName} via Quick Connect", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        quickConnectError = err.message ?: "Approve code on Jellyfin server first"
+                    }
+                    isQuickConnectBusy = false
+                }
+            },
+            onDismiss = { showQuickConnectDialog = false }
         )
     }
 
@@ -980,6 +2020,34 @@ fun DiscoverScreen(
                 onDownloadDirect(title, url)
             },
             onDismiss = { showArchiveExplorerSheet = false }
+        )
+    }
+
+    // Self-Hosted Media Server Library Browser Sheet (Jellyfin & Seanime)
+    browsingServer?.let { activeSrv ->
+        SelfHostedLibraryBrowserSheet(
+            server = activeSrv,
+            items = browsingServerItems,
+            selectedCategory = browsingServerCategory,
+            searchQuery = browsingServerQuery,
+            isLoading = isLoadingServerLibrary,
+            errorMessage = serverLibraryError,
+            onSelectCategory = { cat ->
+                browsingServerCategory = cat
+                loadSelfHostedServerLibrary(activeSrv, cat, browsingServerQuery)
+            },
+            onSearchQueryChange = { q ->
+                browsingServerQuery = q
+                loadSelfHostedServerLibrary(activeSrv, browsingServerCategory, q)
+            },
+            onRefresh = {
+                loadSelfHostedServerLibrary(activeSrv, browsingServerCategory, browsingServerQuery)
+            },
+            onSelectItem = { srvItem ->
+                browsingServer = null
+                openDetailSheet(srvItem)
+            },
+            onDismiss = { browsingServer = null }
         )
     }
 
@@ -1061,6 +2129,123 @@ fun DiscoverScreen(
             }
         )
     }
+
+    // Unified Native Aero Manga Reader Dialog (Connected Manga Server + SAF Local CBZ/ZIP)
+    if (showMangaReaderDialog) {
+        val seanimeSrv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+        AeroMangaReaderDialog(
+            serverMangaEntries = serverMangaEntries,
+            localCbzEntries = localCbzHistory,
+            selectedManga = selectedMangaEntry,
+            chapters = mangaChapters,
+            selectedChapter = selectedMangaChapter,
+            pages = mangaPages,
+            isLoading = isLoadingManga,
+            errorMessage = mangaError,
+            hasMangaServer = seanimeSrv != null,
+            onRefreshServerManga = { refreshServerMangaLibrary() },
+            onPickLocalCbz = {
+                openLocalCbzLauncher.launch(
+                    arrayOf(
+                        "application/vnd.comicbook+zip",
+                        "application/x-cbz",
+                        "application/zip",
+                        "application/octet-stream"
+                    )
+                )
+            },
+            onSelectManga = { entry ->
+                selectedMangaEntry = entry
+                selectedMangaChapter = null
+                mangaPages = emptyList()
+                mangaChapters = emptyList()
+                mangaError = null
+                if (entry.sourceMode == AeroMangaSourceMode.LOCAL_CBZ && !entry.localUriString.isNullOrBlank()) {
+                    val uri = runCatching { android.net.Uri.parse(entry.localUriString) }.getOrNull()
+                    if (uri != null) {
+                        scope.launch {
+                            isLoadingManga = true
+                            LocalCbzReaderEngine.inspectLocalCbz(context, uri, entry.title)
+                                .onSuccess { (_, parsedPages) ->
+                                    mangaInitialPage = mangaHistoryStore.getLastPage(entry.id, "local_cbz")
+                                    mangaPages = parsedPages
+                                }
+                                .onFailure { err ->
+                                    mangaError = err.message ?: "Unable to re-open local CBZ file"
+                                }
+                            isLoadingManga = false
+                        }
+                    }
+                } else if (seanimeSrv != null && entry.mediaId > 0) {
+                    scope.launch {
+                        isLoadingManga = true
+                        selfHostedClient.fetchSeanimeMangaChapters(seanimeSrv, entry.mediaId, entry.providerId.orEmpty())
+                            .onSuccess { mangaChapters = it }
+                            .onFailure { err -> mangaError = err.message ?: "Failed to load chapters" }
+                        isLoadingManga = false
+                    }
+                }
+            },
+            onBackToMangaList = {
+                selectedMangaEntry = null
+                selectedMangaChapter = null
+                mangaChapters = emptyList()
+                mangaPages = emptyList()
+                mangaError = null
+            },
+            onSelectChapter = { ch ->
+                val activeManga = selectedMangaEntry ?: return@AeroMangaReaderDialog
+                selectedMangaChapter = ch
+                mangaPages = emptyList()
+                mangaError = null
+                if (seanimeSrv != null && activeManga.mediaId > 0) {
+                    scope.launch {
+                        isLoadingManga = true
+                        selfHostedClient.fetchSeanimeMangaPages(
+                            config = seanimeSrv,
+                            mediaId = activeManga.mediaId,
+                            chapterId = ch.id,
+                            providerId = ch.providerId.ifBlank { activeManga.providerId.orEmpty() }
+                        ).onSuccess { loaded ->
+                            mangaInitialPage = mangaHistoryStore.getLastPage(activeManga.id, ch.id)
+                            mangaPages = loaded
+                        }.onFailure { err ->
+                            mangaError = err.message ?: "Failed to load chapter pages"
+                        }
+                        isLoadingManga = false
+                    }
+                }
+            },
+            onCloseReaderView = {
+                if (selectedMangaEntry?.sourceMode == AeroMangaSourceMode.LOCAL_CBZ) {
+                    selectedMangaEntry = null
+                }
+                selectedMangaChapter = null
+                mangaPages = emptyList()
+            },
+            onMarkChapterRead = { entry, ch ->
+                if (seanimeSrv != null && entry.mediaId > 0) {
+                    scope.launch {
+                        selfHostedClient.updateSeanimeMangaProgress(
+                            config = seanimeSrv,
+                            mediaId = entry.mediaId,
+                            chapterNumber = ch.chapterNumber.toInt().coerceAtLeast(1)
+                        ).onSuccess {
+                            Toast.makeText(context, "Synced Ch ${ch.numberLabel} to Server & AniList", Toast.LENGTH_SHORT).show()
+                            refreshServerMangaLibrary()
+                        }.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "Manga sync failed", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onSavePageProgress = { mId, cId, pIdx ->
+                mangaHistoryStore.saveLastPage(mId, cId, pIdx)
+            },
+            initialPageIndex = mangaInitialPage,
+            onDismiss = { showMangaReaderDialog = false }
+        )
+    }
 }
 
 /**
@@ -1075,6 +2260,15 @@ private fun DiscoverHomeTabContent(
     selectedNewsSubCategory: DiscoverNewsCategory,
     watchProgressList: List<DiscoverWatchProgress>,
     watchlistKeys: Set<String>,
+    connectedServers: List<SelfHostedServerConfig>,
+    jfResumeAndNextUpItems: List<DiscoverItem>,
+    jfLibraryHomeItems: List<DiscoverItem>,
+    seerrTrendingItems: List<DiscoverItem>,
+    seanimeMissingEpisodes: List<SeanimeMissingEpisodeEntry>,
+    isLoadingServersFeed: Boolean,
+    onRefreshServersFeed: () -> Unit,
+    onBrowseSelfHostedServer: (SelfHostedServerConfig) -> Unit,
+    onSelectMissingSeriesTitle: (String) -> Unit,
     selectedCategory: DiscoverCategory,
     selectedProvider: DiscoverProviderId,
     isSearchExpanded: Boolean,
@@ -1099,6 +2293,7 @@ private fun DiscoverHomeTabContent(
     onClearSearch: () -> Unit,
     onSwitchToLibrary: () -> Unit,
     onOpenTorrents: () -> Unit,
+    onOpenMangaReader: () -> Unit = {},
     onOpenSourcesTab: () -> Unit,
     onOpenExploreCategory: (DiscoverCategory) -> Unit,
     onOpenDetail: (DiscoverItem) -> Unit,
@@ -1209,6 +2404,25 @@ private fun DiscoverHomeTabContent(
                         inputTestTag = "discover_search_input",
                         modifier = Modifier.weight(1f)
                     )
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.68f),
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenMangaReader)
+                            .testTag("discover_open_manga_reader")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                contentDescription = "Aero Manga Reader",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
 
                     Surface(
                         shape = CircleShape,
@@ -1364,6 +2578,27 @@ private fun DiscoverHomeTabContent(
                 }
             }
 
+            // Connected Media Server Discovery Section (integrated natively in Discover Home)
+            if (connectedServers.any { it.enabled } && activeSearchQuery.isBlank() && selectedCategory == DiscoverCategory.ALL) {
+                item {
+                    JellyfinDiscoverHomeSection(
+                        connectedServers = connectedServers,
+                        resumeAndNextUpItems = jfResumeAndNextUpItems,
+                        serverLibraryItems = jfLibraryHomeItems,
+                        seerrTrendingItems = seerrTrendingItems,
+                        seanimeMissingEpisodes = seanimeMissingEpisodes,
+                        isLoadingServersFeed = isLoadingServersFeed,
+                        watchlistKeys = watchlistKeys,
+                        onRefreshServersFeed = onRefreshServersFeed,
+                        onBrowseServer = onBrowseSelfHostedServer,
+                        onSelectMissingSeriesTitle = onSelectMissingSeriesTitle,
+                        onOpenDetail = onOpenDetail,
+                        onQuickPlay = onQuickPlay,
+                        onToggleWatchlist = onToggleWatchlist
+                    )
+                }
+            }
+
             // Continue Watching Carousel (Ref 5)
             if (watchProgressList.isNotEmpty() && activeSearchQuery.isBlank()) {
                 item {
@@ -1444,8 +2679,8 @@ private fun DiscoverHomeTabContent(
                 if (movieItems.isNotEmpty()) {
                     item {
                         DiscoverHorizontalCarousel(
-                            title = "Public-Domain Feature Films & Sci-Fi Noir",
-                            subtitle = "Restored classics with direct HTTP & Swarm Torrent mirrors",
+                            title = "Movies & Open Cinema",
+                            subtitle = "Trending & classic features with verified metadata & mirrors",
                             items = movieItems,
                             watchlistKeys = watchlistKeys,
                             onSeeAll = { onOpenExploreCategory(DiscoverCategory.MOVIES) },
@@ -1459,8 +2694,8 @@ private fun DiscoverHomeTabContent(
                 if (seriesItems.isNotEmpty()) {
                     item {
                         DiscoverHorizontalCarousel(
-                            title = "Web-Series & Multi-Episode Packs",
-                            subtitle = "Complete Season → Episode trees with in-player queue",
+                            title = "Web-Series & TV Shows",
+                            subtitle = "Season & episode tracking via TVMaze / TMDB + server resolvers",
                             items = seriesItems,
                             watchlistKeys = watchlistKeys,
                             onSeeAll = { onOpenExploreCategory(DiscoverCategory.WEB_SERIES) },
@@ -1474,8 +2709,8 @@ private fun DiscoverHomeTabContent(
                 if (animeItems.isNotEmpty()) {
                     item {
                         DiscoverHorizontalCarousel(
-                            title = "Open Anime & Indie Animation",
-                            subtitle = "Enriched with Jikan / MyAnimeList metadata & screenshots",
+                            title = "Top Airing & Popular Anime",
+                            subtitle = "Live Jikan v4 catalog, AniList Sub/Dub status & open animation",
                             items = animeItems,
                             watchlistKeys = watchlistKeys,
                             onSeeAll = { onOpenExploreCategory(DiscoverCategory.ANIME) },
@@ -1544,6 +2779,8 @@ private fun DiscoverExploreTabContent(
     watchlistKeys: Set<String>,
     selectedCategory: DiscoverCategory,
     selectedProvider: DiscoverProviderId,
+    availableGenres: List<OpenScreenGenre>,
+    selectedGenre: OpenScreenGenre?,
     advancedFilter: DiscoverAdvancedFilterState,
     searchQuery: String,
     activeSearchQuery: String,
@@ -1552,6 +2789,7 @@ private fun DiscoverExploreTabContent(
     hasMorePages: Boolean,
     onSelectCategory: (DiscoverCategory) -> Unit,
     onSelectProvider: (DiscoverProviderId) -> Unit,
+    onSelectGenre: (OpenScreenGenre?) -> Unit,
     onUpdateSortMode: (String) -> Unit,
     onOpenFilterSheet: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -1682,6 +2920,36 @@ private fun DiscoverExploreTabContent(
             }
         }
 
+        // Integrated Genre Chips (Jikan Anime, TMDB/TVMaze Movies & Web-Series)
+        if (availableGenres.isNotEmpty() && activeSearchQuery.isBlank()) {
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = selectedGenre == null,
+                            onClick = { onSelectGenre(null) },
+                            label = { Text("All Genres", fontSize = 11.sp) }
+                        )
+                    }
+                    items(availableGenres, key = { "${it.id}_${it.name}" }) { genre ->
+                        FilterChip(
+                            selected = selectedGenre?.id == genre.id && selectedGenre.name == genre.name,
+                            onClick = {
+                                onSelectGenre(
+                                    if (selectedGenre?.id == genre.id && selectedGenre.name == genre.name) null else genre
+                                )
+                            },
+                            label = { Text(genre.name, fontSize = 11.sp) },
+                            modifier = Modifier.testTag("discover_explore_genre_${genre.id}")
+                        )
+                    }
+                }
+            }
+        }
+
         // Sort pills
         item {
             Row(
@@ -1772,6 +3040,7 @@ private fun DiscoverExploreTabContent(
 @Composable
 private fun DiscoverWatchlistTabContent(
     watchlistItems: List<DiscoverItem>,
+    osWatchlist: List<OpenScreenWatchlistItem>,
     watchProgressList: List<DiscoverWatchProgress>,
     userReviews: Map<String, DiscoverUserReview>,
     customCollections: List<CustomCollectionWithCount>,
@@ -1781,6 +3050,16 @@ private fun DiscoverWatchlistTabContent(
     offlineSyncProgress: OfflineSyncQueueProgress,
     cachedItemCount: Int,
     cachedSizeKb: Long,
+    aniFinQueue: List<AniFinOrganizationQueueItem>,
+    onSyncAniFinLibrary: () -> Unit,
+    onExportAniFinManifest: () -> Unit,
+    onClearAniFinCompleted: () -> Unit,
+    onRemoveAniFinItem: (String) -> Unit,
+    onDownloadAniFinItem: (AniFinOrganizationQueueItem) -> Unit,
+    onUpdateOsWatchStatus: (OpenScreenWatchlistItem, OpenScreenWatchStatus) -> Unit,
+    onUpdateOsWatchProgress: (OpenScreenWatchlistItem, Int) -> Unit,
+    onRemoveOsWatchItem: (OpenScreenWatchlistItem) -> Unit,
+    onOpenOsWatchItemDetail: (OpenScreenWatchlistItem) -> Unit,
     onRunOfflinePreCache: () -> Unit,
     onOpenDetail: (DiscoverItem) -> Unit,
     onPlayRoomLibraryItem: (LibraryItemWithMedia) -> Unit,
@@ -1797,10 +3076,19 @@ private fun DiscoverWatchlistTabContent(
     onImportBackup: (String) -> Unit
 ) {
     var filterMode by remember { mutableStateOf("ALL") }
+    var osStatusFilter by remember { mutableStateOf<OpenScreenWatchStatus?>(null) }
+    var osTypeFilter by remember { mutableStateOf<OpenScreenMediaType?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
     var importJsonInput by remember { mutableStateOf("") }
 
     val watchlistKeys = remember(watchlistItems) { watchlistItems.map { it.canonicalKey }.toSet() }
+
+    val filteredOsTracker = remember(osWatchlist, osStatusFilter, osTypeFilter) {
+        osWatchlist.filter { entry ->
+            (osStatusFilter == null || entry.status == osStatusFilter) &&
+                (osTypeFilter == null || entry.mediaType == osTypeFilter)
+        }
+    }
 
     val filteredList = remember(watchlistItems, userReviews, filterMode) {
         when (filterMode) {
@@ -1836,7 +3124,7 @@ private fun DiscoverWatchlistTabContent(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "${watchlistItems.size} saved titles • ${watchProgressList.size} in progress",
+                            text = "${watchlistItems.size} saved titles • ${osWatchlist.size} tracked • ${watchProgressList.size} in progress",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1893,6 +3181,171 @@ private fun DiscoverWatchlistTabContent(
                         }
                     }
                 }
+            }
+        }
+
+        // Integrated 5-Status Episode Progress Tracker Deck (Watching / Plan to Watch / Completed / On Hold / Dropped)
+        if (osWatchlist.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Status & Episode Progress Tracker",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = osTypeFilter == null,
+                                onClick = { osTypeFilter = null },
+                                label = { Text("All Types", fontSize = 11.sp) }
+                            )
+                        }
+                        items(OpenScreenMediaType.entries) { mType ->
+                            FilterChip(
+                                selected = osTypeFilter == mType,
+                                onClick = { osTypeFilter = if (osTypeFilter == mType) null else mType },
+                                label = { Text(mType.displayName, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = osStatusFilter == null,
+                                onClick = { osStatusFilter = null },
+                                label = { Text("All (${osWatchlist.size})", fontSize = 11.sp) }
+                            )
+                        }
+                        items(OpenScreenWatchStatus.entries) { st ->
+                            val count = osWatchlist.count { it.status == st && (osTypeFilter == null || it.mediaType == osTypeFilter) }
+                            FilterChip(
+                                selected = osStatusFilter == st,
+                                onClick = { osStatusFilter = if (osStatusFilter == st) null else st },
+                                label = { Text("${st.shortLabel} ($count)", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(filteredOsTracker, key = { "os_wl_${it.mediaType.key}_${it.id}" }) { osEntry ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onOpenOsWatchItemDetail(osEntry) }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                var statusMenuOpen by remember { mutableStateOf(false) }
+                                Text(
+                                    text = osEntry.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box {
+                                    Text(
+                                        text = "${osEntry.mediaType.displayName} • ${osEntry.status.label} ▾",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.clickable { statusMenuOpen = true }
+                                    )
+                                    DropdownMenu(
+                                        expanded = statusMenuOpen,
+                                        onDismissRequest = { statusMenuOpen = false }
+                                    ) {
+                                        OpenScreenWatchStatus.entries.forEach { option ->
+                                            DropdownMenuItem(
+                                                text = { Text(option.label) },
+                                                onClick = {
+                                                    statusMenuOpen = false
+                                                    onUpdateOsWatchStatus(osEntry, option)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onUpdateOsWatchProgress(osEntry, (osEntry.progressEp - 1).coerceAtLeast(0)) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("-1", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = if (osEntry.totalEps != null) "${osEntry.progressEp}/${osEntry.totalEps} Ep" else "${osEntry.progressEp} Ep",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                FilledTonalButton(
+                                    onClick = { onUpdateOsWatchProgress(osEntry, osEntry.progressEp + 1) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("+1 Ep", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                IconButton(
+                                    onClick = { onRemoveOsWatchItem(osEntry) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove ${osEntry.title}",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        osEntry.totalEps?.takeIf { it > 0 }?.let { total ->
+                            LinearProgressIndicator(
+                                progress = { (osEntry.progressEp.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(50))
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // AniFin Anime-to-Jellyfin Naming & Organization Queue
+        item {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                AniFinOrganizerQueueCard(
+                    queueItems = aniFinQueue,
+                    onSyncWithLibrary = onSyncAniFinLibrary,
+                    onExportManifest = onExportAniFinManifest,
+                    onClearCompleted = onClearAniFinCompleted,
+                    onRemoveItem = onRemoveAniFinItem,
+                    onDownloadOrOpenSource = onDownloadAniFinItem
+                )
             }
         }
 
@@ -2099,6 +3552,52 @@ private fun DiscoverSourcesTabContent(
     persistence: DiscoverPersistenceManager,
     recentSyncRuns: List<CatalogueSourceSyncRunEntity>,
     isSyncingNow: Boolean,
+    connectedServers: List<SelfHostedServerConfig>,
+    isConnectingServer: Boolean,
+    connectServerError: String?,
+    jfActiveSessions: List<JellyfinActiveSession>,
+    isLoadingJfSessions: Boolean,
+    onRefreshJfSessions: () -> Unit,
+    aniFinQueue: List<AniFinOrganizationQueueItem>,
+    onSyncAniFinLibrary: () -> Unit,
+    onExportAniFinManifest: () -> Unit,
+    onClearAniFinCompleted: () -> Unit,
+    onRemoveAniFinItem: (String) -> Unit,
+    onDownloadAniFinItem: (AniFinOrganizationQueueItem) -> Unit,
+    onOpenQuickConnect: (String, String) -> Unit,
+    seanimeStatus: SeanimeServerStatus?,
+    seanimeMissingEpisodes: List<SeanimeMissingEpisodeEntry>,
+    seanimeTorrentQueue: List<SeanimeTorrentItem>,
+    seanimeAutoRules: List<SeanimeAutoDownloaderRule>,
+    isLoadingSeanimeHub: Boolean,
+    catalogItemsForMatcher: List<DiscoverItem>,
+    onTriggerSeanimeScan: () -> Unit,
+    onRefreshSeanimeWorkspace: () -> Unit,
+    onSyncSeanimeOfflineSnapshot: () -> Unit = {},
+    onToggleSeanimeAutoRule: (SeanimeAutoDownloaderRule, Boolean) -> Unit,
+    onPickLocalAnimeFile: () -> Unit,
+    onStageParsedAnimeInOrganizer: (SeanimeParsedAnimeFilename, DiscoverItem?) -> Unit,
+    jsonManifestAddons: List<JsonManifestAddonConfig>,
+    isAddingManifest: Boolean,
+    addManifestError: String?,
+    onConnectSelfHostedServer: (SelfHostedServerType, String, String, String, String, String) -> Unit,
+    onBrowseSelfHostedServer: (SelfHostedServerConfig) -> Unit,
+    onToggleSelfHostedServerEnabled: (String, Boolean) -> Unit,
+    onRemoveSelfHostedServer: (String) -> Unit,
+    onAddJsonManifest: (String, Boolean) -> Unit,
+    onImportJsonRepositoryIndex: (String) -> Unit = {},
+    debridAccounts: List<DebridAccountConfig> = emptyList(),
+    debridCloudTorrents: List<DebridCloudTorrentItem> = emptyList(),
+    isDebridBusy: Boolean = false,
+    debridError: String? = null,
+    onConnectDebrid: (DebridProviderType, String, String) -> Unit = { _, _, _ -> },
+    onToggleDebridEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveDebridAccount: (String) -> Unit = {},
+    onRefreshDebridCloud: () -> Unit = {},
+    onPlayDebridFile: (DebridAccountConfig, DebridCloudFile) -> Unit = { _, _ -> },
+    onOpenMangaReader: () -> Unit = {},
+    onToggleJsonManifestEnabled: (String, Boolean) -> Unit,
+    onRemoveJsonManifest: (String) -> Unit,
     onTriggerManualSync: () -> Unit,
     onOpenArchiveExplorer: () -> Unit,
     onSelectProvider: (DiscoverProviderId) -> Unit,
@@ -2110,6 +3609,12 @@ private fun DiscoverSourcesTabContent(
     var pluginUrl by remember { mutableStateOf("") }
     var pluginType by remember { mutableStateOf("TORZNAB_RSS") }
     var cacheStats by remember { mutableStateOf(persistence.getOfflineCacheStats()) }
+    val hasJellyfinServer = remember(connectedServers) {
+        connectedServers.any { it.enabled && it.serverType == SelfHostedServerType.JELLYFIN }
+    }
+    val hasSeanimeServer = remember(connectedServers) {
+        connectedServers.any { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -2119,8 +3624,88 @@ private fun DiscoverSourcesTabContent(
     ) {
         item {
             Text(
-                text = "Open Providers & Custom Indexers",
+                text = "Personal Media Servers & Resolvers",
                 style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text = "Connect Jellyfin, Seanime, or Jellyseerr servers, scan anime libraries, organize clean episode paths in Aero, or add JSON stream manifests.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            SelfHostedServersManagerCard(
+                servers = connectedServers,
+                isConnecting = isConnectingServer,
+                statusError = connectServerError,
+                onConnectServer = onConnectSelfHostedServer,
+                onOpenQuickConnect = onOpenQuickConnect,
+                onBrowseServer = onBrowseSelfHostedServer,
+                onToggleServerEnabled = onToggleSelfHostedServerEnabled,
+                onRemoveServer = onRemoveSelfHostedServer
+            )
+            if (hasJellyfinServer) {
+                Spacer(modifier = Modifier.height(14.dp))
+                JellyfinActiveSessionsCard(
+                    hasJellyfinServer = hasJellyfinServer,
+                    sessions = jfActiveSessions,
+                    isLoading = isLoadingJfSessions,
+                    onRefreshSessions = onRefreshJfSessions
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            AeroAnimeWorkspaceCard(
+                hasSeanimeServer = hasSeanimeServer,
+                serverStatus = seanimeStatus,
+                missingEpisodes = seanimeMissingEpisodes,
+                torrentQueue = seanimeTorrentQueue,
+                autoRules = seanimeAutoRules,
+                isBusy = isLoadingSeanimeHub,
+                catalogItems = catalogItemsForMatcher,
+                onTriggerLibraryScan = onTriggerSeanimeScan,
+                onRefreshWorkspace = onRefreshSeanimeWorkspace,
+                onSyncOfflineSnapshot = onSyncSeanimeOfflineSnapshot,
+                onToggleAutoRule = onToggleSeanimeAutoRule,
+                onPickLocalAnimeFile = onPickLocalAnimeFile,
+                onStageParsedAnimeInOrganizer = onStageParsedAnimeInOrganizer
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            AeroCloudDebridCard(
+                accounts = debridAccounts,
+                cloudTorrents = debridCloudTorrents,
+                isBusy = isDebridBusy,
+                statusError = debridError,
+                hasSeanimeServer = hasSeanimeServer,
+                onConnectAccount = onConnectDebrid,
+                onToggleAccountEnabled = onToggleDebridEnabled,
+                onRemoveAccount = onRemoveDebridAccount,
+                onRefreshCloudFiles = onRefreshDebridCloud,
+                onPlayDebridFile = onPlayDebridFile,
+                onOpenMangaReader = onOpenMangaReader
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            AniFinOrganizerQueueCard(
+                queueItems = aniFinQueue,
+                onSyncWithLibrary = onSyncAniFinLibrary,
+                onExportManifest = onExportAniFinManifest,
+                onClearCompleted = onClearAniFinCompleted,
+                onRemoveItem = onRemoveAniFinItem,
+                onDownloadOrOpenSource = onDownloadAniFinItem
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            JsonManifestAddonsCard(
+                addons = jsonManifestAddons,
+                isAdding = isAddingManifest,
+                statusError = addManifestError,
+                onAddManifest = onAddJsonManifest,
+                onImportJsonRepositoryIndex = onImportJsonRepositoryIndex,
+                onToggleAddonEnabled = onToggleJsonManifestEnabled,
+                onRemoveAddon = onRemoveJsonManifest
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                text = "Open Providers & Custom Indexers",
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.ExtraBold
             )
             Text(

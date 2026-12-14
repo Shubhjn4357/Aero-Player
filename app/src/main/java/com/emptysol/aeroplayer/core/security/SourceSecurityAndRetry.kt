@@ -82,6 +82,56 @@ object SourceUrlValidator {
         return ValidationResult(isValid = true, normalizedUrl = uri.normalize().toString())
     }
 
+    /**
+     * Validation specifically for user-configured self-hosted media servers (e.g. Jellyfin, Seanime).
+     * Allows user's LAN RFC1918 addresses and custom ports (such as :8096 or :43211),
+     * while still strictly blocking cloud metadata hosts (169.254.169.254, metadata.google.internal),
+     * wildcard 0.0.0.0, embedded URL credentials, and non-HTTP schemes.
+     */
+    fun validateSelfHostedServerUrl(rawUrl: String): ValidationResult {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isBlank()) {
+            return ValidationResult(false, reason = "Server URL cannot be empty")
+        }
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+            ?: return ValidationResult(false, reason = "Malformed server URL syntax")
+
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme != "http" && scheme != "https") {
+            return ValidationResult(false, reason = "Server URL must start with http:// or https://")
+        }
+        if (!uri.userInfo.isNullOrBlank()) {
+            return ValidationResult(false, reason = "Do not embed credentials inside the URL")
+        }
+        val host = uri.host?.lowercase(Locale.ROOT)?.trim()?.trimEnd('.')
+        if (host.isNullOrBlank()) {
+            return ValidationResult(false, reason = "Server URL must include a valid host or LAN IP")
+        }
+        if (uri.port != -1 && uri.port !in 1..65535) {
+            return ValidationResult(false, reason = "Invalid port number")
+        }
+        if (isCloudMetadataOrWildcardHost(host)) {
+            return ValidationResult(false, reason = "Blocked metadata or invalid host: $host")
+        }
+        return ValidationResult(isValid = true, normalizedUrl = uri.normalize().toString().trimEnd('/'))
+    }
+
+    fun isCloudMetadataOrWildcardHost(host: String): Boolean {
+        val clean = host.lowercase(Locale.ROOT).removeSurrounding("[", "]")
+        if (clean == "metadata.google.internal" || clean == "metadata" || clean == "0.0.0.0" || clean == "::") {
+            return true
+        }
+        val ipv4Parts = clean.split('.')
+        if (ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull() in 0..255 }) {
+            val a = ipv4Parts[0].toInt()
+            val b = ipv4Parts[1].toInt()
+            if (a == 0) return true
+            if (a == 169 && b == 254) return true
+        }
+        if (clean.startsWith("fe80:")) return true
+        return false
+    }
+
     fun isPrivateOrLocalHost(host: String): Boolean {
         val clean = host.lowercase(Locale.ROOT).removeSurrounding("[", "]")
         if (clean in BLOCKED_HOSTNAMES || clean.endsWith(".local") || clean.endsWith(".internal")) {
@@ -123,7 +173,7 @@ object PlaybackSourcePolicy {
         val reason: String? = null
     )
 
-    fun validatePlaybackUri(rawUri: String): PlaybackValidation {
+    fun validatePlaybackUri(rawUri: String, allowSelfHostedLan: Boolean = false): PlaybackValidation {
         val trimmed = rawUri.trim()
         if (trimmed.isBlank()) return PlaybackValidation(false, "Empty playback URI")
 
@@ -145,13 +195,17 @@ object PlaybackSourcePolicy {
             return PlaybackValidation(true)
         }
 
-        // Remote streams: validate host & block loopback/private metadata endpoints
-        val remoteCheck = SourceUrlValidator.validateRemoteSourceUrl(
-            rawUrl = trimmed,
-            allowedHosts = null,
-            requireHttps = false,
-            requireStandardPort = false
-        )
+        // Remote streams: validate host & block metadata endpoints
+        val remoteCheck = if (allowSelfHostedLan) {
+            SourceUrlValidator.validateSelfHostedServerUrl(trimmed)
+        } else {
+            SourceUrlValidator.validateRemoteSourceUrl(
+                rawUrl = trimmed,
+                allowedHosts = null,
+                requireHttps = false,
+                requireStandardPort = false
+            )
+        }
         return if (remoteCheck.isValid) {
             PlaybackValidation(true)
         } else {

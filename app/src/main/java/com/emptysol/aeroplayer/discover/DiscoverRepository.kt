@@ -2,6 +2,7 @@ package com.emptysol.aeroplayer.discover
 
 import com.emptysol.aeroplayer.BuildConfig
 import com.emptysol.aeroplayer.core.LayerDispatchers
+import com.emptysol.aeroplayer.openscreen.*
 import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,6 +20,8 @@ import java.util.concurrent.TimeUnit
  * local Library scanning, Settings saves, or video playback.
  */
 class DiscoverRepository {
+
+    private val openScreenClient = OpenScreenCatalogClient()
 
     private val client = OkHttpClient.Builder()
         .dispatcher(okhttp3.Dispatcher().apply {
@@ -84,6 +87,16 @@ class DiscoverRepository {
         val rawItems = mutableListOf<DiscoverItem>()
 
         supervisorScope {
+            val openScreenJob = if (provider == DiscoverProviderId.ALL_SOURCES &&
+                category != DiscoverCategory.BLENDER_4K &&
+                category != DiscoverCategory.NEWS_EVENTS
+            ) {
+                async<List<DiscoverItem>>(LayerDispatchers.discoverNetworkDispatcher) {
+                    runCatching { fetchOpenScreenUnifiedCatalog(category, normQuery, safePage) }
+                        .getOrDefault(emptyList())
+                }
+            } else null
+
             val jobs = activeProviders.map { prov ->
                 async(LayerDispatchers.discoverNetworkDispatcher) {
                     val startMs = System.currentTimeMillis()
@@ -127,6 +140,9 @@ class DiscoverRepository {
                 }
             }
 
+            openScreenJob?.await()?.let { osItems ->
+                rawItems.addAll(osItems)
+            }
             jobs.awaitAll().forEach { (items, health) ->
                 rawItems.addAll(items)
                 healthList.add(health)
@@ -156,7 +172,11 @@ class DiscoverRepository {
                         DiscoverCategory.BLENDER_4K
                     ) || item.genres.any { it.contains("animation", true) }
                 }
+                val isApiSearchMatch = item.id.startsWith("jikan_") ||
+                    item.id.startsWith("tmdb_") ||
+                    item.id.startsWith("tvmaze_")
                 val matchesQuery = normQuery.isBlank() ||
+                    isApiSearchMatch ||
                     item.title.contains(normQuery, ignoreCase = true) ||
                     item.genres.any { it.contains(normQuery, ignoreCase = true) } ||
                     (item.synopsis?.contains(normQuery, ignoreCase = true) == true)
@@ -165,7 +185,7 @@ class DiscoverRepository {
         }
 
         val anyFailed = healthList.any { !it.isOnline }
-        val allFailed = healthList.isNotEmpty() && healthList.all { !it.isOnline }
+        val allFailed = healthList.isNotEmpty() && healthList.all { !it.isOnline } && filtered.isEmpty()
         val errorBanner = when {
             allFailed -> "All selected servers are offline. Check your connection or switch servers."
             anyFailed && filtered.isEmpty() -> "No matching titles found; some servers did not respond."
@@ -180,7 +200,7 @@ class DiscoverRepository {
             errorMessage = errorBanner
         )
 
-        if (!allFailed) {
+        if (!allFailed && filtered.isNotEmpty()) {
             feedCache[cacheKey] = CachedFeed(System.currentTimeMillis(), result)
         }
         result
@@ -216,6 +236,135 @@ class DiscoverRepository {
         }
     }
 
+    suspend fun loadGenresForCategory(category: DiscoverCategory): List<OpenScreenGenre> =
+        withContext(LayerDispatchers.discoverNetworkDispatcher) {
+            when (category) {
+                DiscoverCategory.ANIME -> openScreenClient.fetchGenres(OpenScreenMediaType.ANIME)
+                DiscoverCategory.WEB_SERIES -> openScreenClient.fetchGenres(OpenScreenMediaType.TV)
+                DiscoverCategory.MOVIES, DiscoverCategory.SCIFI_NOIR -> openScreenClient.fetchGenres(OpenScreenMediaType.MOVIE)
+                DiscoverCategory.ALL -> OpenScreenCatalogClient.ANIME_GENRES.take(6) + OpenScreenCatalogClient.DEFAULT_MOVIE_GENRES.take(6)
+                else -> emptyList()
+            }
+        }
+
+    suspend fun loadItemsByGenre(
+        category: DiscoverCategory,
+        genre: OpenScreenGenre,
+        page: Int = 1
+    ): List<DiscoverItem> = withContext(LayerDispatchers.discoverNetworkDispatcher) {
+        val mediaType = when (category) {
+            DiscoverCategory.ANIME -> OpenScreenMediaType.ANIME
+            DiscoverCategory.WEB_SERIES -> OpenScreenMediaType.TV
+            DiscoverCategory.MOVIES, DiscoverCategory.SCIFI_NOIR -> OpenScreenMediaType.MOVIE
+            else -> if (OpenScreenCatalogClient.ANIME_GENRES.any { it.id == genre.id && it.name == genre.name }) {
+                OpenScreenMediaType.ANIME
+            } else {
+                OpenScreenMediaType.MOVIE
+            }
+        }
+        openScreenClient.fetchByGenre(mediaType, genre, page.coerceAtLeast(1)).map { it.toDiscoverItem() }
+    }
+
+    suspend fun fetchTvSeasonEpisodes(item: DiscoverItem, seasonNumber: Int): List<DiscoverEpisode> =
+        withContext(LayerDispatchers.discoverNetworkDispatcher) {
+            val osItem = item.toOpenScreenMediaItem()
+            openScreenClient.fetchTvSeasonEpisodes(osItem, seasonNumber).map { ep ->
+                DiscoverEpisode(
+                    episodeNumber = ep.episodeNumber,
+                    seasonNumber = ep.seasonNumber,
+                    title = ep.title,
+                    synopsis = ep.overview.takeIf { it.isNotBlank() },
+                    durationLabel = ep.runtimeMinutes?.let { "${it}m" }.orEmpty(),
+                    thumbnailUrl = ep.stillUrl.takeIf { it.isNotBlank() } ?: item.posterUrl
+                )
+            }
+        }
+
+    suspend fun fetchAnimeSubDubAvailability(item: DiscoverItem): SubDubAvailability? =
+        withContext(LayerDispatchers.discoverNetworkDispatcher) {
+            if (!item.isAnime && item.category != DiscoverCategory.ANIME) return@withContext null
+            val numericId = item.id.removePrefix("jikan_").filter { it.isDigit() }
+            if (numericId.isBlank()) return@withContext null
+            runCatching { openScreenClient.fetchAnimeSubDubAvailability(numericId) }.getOrNull()
+        }
+
+    private suspend fun fetchOpenScreenUnifiedCatalog(
+        category: DiscoverCategory,
+        query: String,
+        page: Int
+    ): List<DiscoverItem> = coroutineScope {
+        if (query.isNotBlank()) {
+            val jobs = when (category) {
+                DiscoverCategory.ANIME -> listOf(
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.ANIME, query) }
+                )
+                DiscoverCategory.MOVIES, DiscoverCategory.SCIFI_NOIR -> listOf(
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.MOVIE, query) }
+                )
+                DiscoverCategory.WEB_SERIES -> listOf(
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.TV, query) }
+                )
+                DiscoverCategory.ALL -> listOf(
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.ANIME, query).take(12) },
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.MOVIE, query).take(12) },
+                    async { openScreenClient.searchMedia(OpenScreenMediaType.TV, query).take(12) }
+                )
+                else -> emptyList()
+            }
+            return@coroutineScope jobs.awaitAll().flatten().map { it.toDiscoverItem() }
+        }
+
+        val collected = mutableListOf<OpenScreenMediaItem>()
+        when (category) {
+            DiscoverCategory.ALL -> {
+                val animeDeferred = async {
+                    if (page == 1) {
+                        val airing = openScreenClient.fetchAnimeRanking("airing", 12)
+                        val popular = openScreenClient.fetchAnimeRanking("bypopularity", 12)
+                        (airing + popular).distinctBy { it.id }
+                    } else {
+                        val genre = OpenScreenCatalogClient.ANIME_GENRES[(page - 1) % OpenScreenCatalogClient.ANIME_GENRES.size]
+                        openScreenClient.fetchAnimeByGenre(genre.id, page = page, limit = 16)
+                    }
+                }
+                val movieDeferred = async {
+                    if (openScreenClient.isTmdbConfigured() || page == 1) {
+                        openScreenClient.fetchMovieSection(if (page == 1) "trending" else "popular", page)
+                    } else emptyList()
+                }
+                val tvDeferred = async {
+                    openScreenClient.fetchTvSection(if (page == 1) "popular" else "top_rated", page)
+                }
+                collected += animeDeferred.await()
+                collected += movieDeferred.await()
+                collected += tvDeferred.await()
+            }
+            DiscoverCategory.ANIME -> {
+                if (page == 1) {
+                    collected += openScreenClient.fetchAnimeRanking("airing", 15)
+                    collected += openScreenClient.fetchAnimeRanking("bypopularity", 15)
+                } else {
+                    val genre = OpenScreenCatalogClient.ANIME_GENRES[(page - 2) % OpenScreenCatalogClient.ANIME_GENRES.size]
+                    collected += openScreenClient.fetchAnimeByGenre(genre.id, page = page, limit = 20)
+                }
+            }
+            DiscoverCategory.MOVIES, DiscoverCategory.SCIFI_NOIR -> {
+                collected += openScreenClient.fetchMovieSection(if (page == 1) "trending" else "popular", page)
+                if (page == 1 && openScreenClient.isTmdbConfigured()) {
+                    collected += openScreenClient.fetchMovieSection("top_rated", 1)
+                }
+            }
+            DiscoverCategory.WEB_SERIES -> {
+                collected += openScreenClient.fetchTvSection("popular", page)
+                if (page == 1) {
+                    collected += openScreenClient.fetchTvSection("on_the_air", 1)
+                }
+            }
+            else -> Unit
+        }
+        collected.distinctBy { "${it.mediaType.key}:${it.id}" }.map { it.toDiscoverItem() }
+    }
+
     /**
      * Resolves full direct stream URLs, official torrents, subtitles, screenshots, Season/Episode
      * hierarchies, and strict confidence-gated external metadata (Jikan, TVMaze, optional TMDB).
@@ -226,17 +375,29 @@ class DiscoverRepository {
 
             var current = item
 
+            // 0. Direct OpenScreen catalog enrichment for Jikan / TMDB / TVMaze items
+            val isDirectCatalogItem = current.id.startsWith("jikan_") ||
+                current.id.startsWith("tmdb_movie_") ||
+                current.id.startsWith("tmdb_tv_") ||
+                current.id.startsWith("tvmaze_")
+
+            if (isDirectCatalogItem) {
+                current = enrichFromOpenScreenCatalog(current)
+            }
+
             // 1. Resolve native playable files, subtitles, screenshots & multi-episode packs from Internet Archive
             if (!current.archiveIdentifier.isNullOrBlank()) {
                 current = enrichFromInternetArchiveMetadata(current, current.archiveIdentifier!!)
             }
 
             // 2. Confidence-gated external metadata enrichment (Jikan -> TVMaze -> Optional TMDB)
-            val needsMetadata = current.synopsis.isNullOrBlank() ||
-                current.posterUrl.isNullOrBlank() ||
-                current.screenshots.size < 2 ||
-                (current.isSeries && current.seasons.isEmpty()) ||
-                current.metadataSource == MetadataSourceType.NONE
+            val needsMetadata = !isDirectCatalogItem && (
+                current.synopsis.isNullOrBlank() ||
+                    current.posterUrl.isNullOrBlank() ||
+                    current.screenshots.size < 2 ||
+                    (current.isSeries && current.seasons.isEmpty()) ||
+                    current.metadataSource == MetadataSourceType.NONE
+                )
 
             if (needsMetadata) {
                 current = when {
@@ -270,6 +431,110 @@ class DiscoverRepository {
             detailCache[item.id] = finalized
             finalized
         }
+
+    private suspend fun enrichFromOpenScreenCatalog(item: DiscoverItem): DiscoverItem {
+        val osItem = item.toOpenScreenMediaItem()
+        val detail = runCatching { openScreenClient.fetchItemDetail(osItem) }.getOrNull()
+        val updatedItem = detail?.item ?: osItem
+
+        val builtSeasons: List<DiscoverSeason> = when (osItem.mediaType) {
+            OpenScreenMediaType.ANIME -> {
+                val rawEps = runCatching { openScreenClient.fetchAnimeEpisodes(osItem.id, 1) }.getOrDefault(emptyList())
+                val epCount = maxOf(rawEps.size, detail?.totalEpisodes ?: 0)
+                val eps = if (rawEps.isNotEmpty()) {
+                    rawEps.map { ep ->
+                        DiscoverEpisode(
+                            episodeNumber = ep.episodeNumber,
+                            seasonNumber = 1,
+                            title = ep.title,
+                            synopsis = ep.airDate.takeIf { it.isNotBlank() }?.let { "Aired $it" },
+                            durationLabel = detail?.runtimeMinutes?.let { "${it}m" }.orEmpty(),
+                            thumbnailUrl = updatedItem.imageUrl.ifBlank { item.posterUrl }
+                        )
+                    }
+                } else if (epCount > 0) {
+                    (1..minOf(epCount, 24)).map { num ->
+                        DiscoverEpisode(
+                            episodeNumber = num,
+                            seasonNumber = 1,
+                            title = "Episode $num",
+                            durationLabel = detail?.runtimeMinutes?.let { "${it}m" }.orEmpty(),
+                            thumbnailUrl = updatedItem.imageUrl.ifBlank { item.posterUrl }
+                        )
+                    }
+                } else emptyList()
+
+                if (eps.isNotEmpty()) {
+                    listOf(DiscoverSeason(seasonNumber = 1, title = "Season 1", episodes = eps))
+                } else item.seasons
+            }
+            OpenScreenMediaType.TV -> {
+                val seasonsSummary = detail?.seasons.orEmpty()
+                if (seasonsSummary.isNotEmpty()) {
+                    val firstNum = seasonsSummary.first().seasonNumber
+                    val firstEps = runCatching { openScreenClient.fetchTvSeasonEpisodes(osItem, firstNum) }.getOrDefault(emptyList())
+                    seasonsSummary.map { sum ->
+                        val eps = if (sum.seasonNumber == firstNum) {
+                            firstEps.map { ep ->
+                                DiscoverEpisode(
+                                    episodeNumber = ep.episodeNumber,
+                                    seasonNumber = ep.seasonNumber,
+                                    title = ep.title,
+                                    synopsis = ep.overview.takeIf { it.isNotBlank() },
+                                    durationLabel = ep.runtimeMinutes?.let { "${it}m" }.orEmpty(),
+                                    thumbnailUrl = ep.stillUrl.takeIf { it.isNotBlank() }
+                                        ?: sum.posterUrl.takeIf { it.isNotBlank() }
+                                        ?: item.posterUrl
+                                )
+                            }
+                        } else {
+                            (1..sum.episodeCount.coerceIn(0, 24)).map { n ->
+                                DiscoverEpisode(
+                                    episodeNumber = n,
+                                    seasonNumber = sum.seasonNumber,
+                                    title = "Episode $n",
+                                    thumbnailUrl = sum.posterUrl.takeIf { it.isNotBlank() } ?: item.posterUrl
+                                )
+                            }
+                        }
+                        DiscoverSeason(
+                            seasonNumber = sum.seasonNumber,
+                            title = sum.name,
+                            episodes = eps
+                        )
+                    }
+                } else item.seasons
+            }
+            OpenScreenMediaType.MOVIE -> item.seasons
+        }
+
+        val related = buildList {
+            detail?.relations?.forEach { add(it.title) }
+            detail?.recommendations?.forEach { add(it.title) }
+        }.ifEmpty { item.relatedFranchiseTitles }.distinct().take(10)
+
+        val runtimeText = detail?.runtimeMinutes?.let { "${it}m" }
+            ?: detail?.totalEpisodes?.let { "$it Eps" }
+            ?: item.durationLabel
+
+        return item.copy(
+            title = updatedItem.title.ifBlank { item.title },
+            year = updatedItem.year ?: item.year,
+            rating = updatedItem.score?.toFloat() ?: item.rating,
+            durationLabel = runtimeText,
+            genres = updatedItem.genres.ifEmpty { item.genres },
+            synopsis = detail?.synopsis?.takeIf { it.isNotBlank() } ?: item.synopsis,
+            posterUrl = updatedItem.imageUrl.takeIf { it.isNotBlank() } ?: item.posterUrl,
+            backdropUrl = updatedItem.backdropUrl.takeIf { it.isNotBlank() } ?: item.backdropUrl,
+            screenshots = listOfNotNull(
+                updatedItem.backdropUrl.takeIf { it.isNotBlank() },
+                updatedItem.imageUrl.takeIf { it.isNotBlank() }
+            ).plus(item.screenshots).distinct().take(8),
+            seasons = builtSeasons,
+            relatedFranchiseTitles = related,
+            metadataConfidence = 0.98f
+        )
+    }
 
     // -------------------------------------------------------------------------
     // Source Fetchers (100% Open-Source / Public-Domain / Creative Commons)

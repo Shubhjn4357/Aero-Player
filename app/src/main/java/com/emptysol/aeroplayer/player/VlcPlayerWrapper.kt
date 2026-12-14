@@ -1252,6 +1252,15 @@ class VlcPlayerWrapper(private val context: Context) {
             media.addOption(":file-caching=${bufferProfile.vlcFileCachingMs}")
             media.addOption(":network-caching=${bufferProfile.vlcNetworkCachingMs}")
             media.addOption(":http-reconnect=true")
+            if (isRemote) {
+                val customHeaders = StreamHeaderRegistry.getHeadersForUrl(uriString)
+                StreamHeaderRegistry.findHeaderIgnoreCase(customHeaders, "Referer")?.let { ref ->
+                    media.addOption(":http-referrer=$ref")
+                }
+                StreamHeaderRegistry.findHeaderIgnoreCase(customHeaders, "User-Agent")?.let { ua ->
+                    media.addOption(":http-user-agent=$ua")
+                }
+            }
             media.addOption(":video-fast-seek")
             media.addOption(":no-sub-autodetect-file")
             if (initialSubtitleTrackId == -1) {

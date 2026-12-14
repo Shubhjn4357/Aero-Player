@@ -188,6 +188,13 @@ fun PlayerScreen(
     var needsPostWakeFrameFlush by remember { mutableStateOf(false) }
     var wakeRecoveryGeneration by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val latestEffectiveEngine by rememberUpdatedState(effectiveEngine)
+    val jfPlaybackContext = remember(activeMediaItem.uriString) {
+        com.emptysol.aeroplayer.resolver.JellyfinPlaybackSessionRegistry.getForUrl(activeMediaItem.uriString)
+    }
+    val seanimePlaybackContext = remember(activeMediaItem.uriString) {
+        com.emptysol.aeroplayer.resolver.SeanimePlaybackSessionRegistry.getForUrl(activeMediaItem.uriString)
+    }
+    val selfHostedReportClient = remember { com.emptysol.aeroplayer.resolver.SelfHostedServerClient() }
     val latestActiveMediaItem by rememberUpdatedState(activeMediaItem)
     val latestPrefs by rememberUpdatedState(prefs)
     val latestIsInPipMode by rememberUpdatedState(isInPipMode)
@@ -2544,6 +2551,90 @@ fun PlayerScreen(
         }
     }
 
+    // Automatic Jellyfin /Sessions/Playing progress & stop reporting when streaming from a connected server
+    val latestPositionForJf by rememberUpdatedState(currentPosition)
+    val latestIsPlayingForJf by rememberUpdatedState(isPlaying)
+    LaunchedEffect(activeMediaItem.uriString, jfPlaybackContext) {
+        val ctx = jfPlaybackContext ?: return@LaunchedEffect
+        selfHostedReportClient.reportJellyfinPlayback(
+            config = ctx.server,
+            itemId = ctx.itemId,
+            playSessionId = ctx.playSessionId,
+            positionMs = latestPositionForJf.coerceAtLeast(0L),
+            isPaused = !latestIsPlayingForJf,
+            event = "start"
+        )
+        while (true) {
+            delay(10_000L)
+            selfHostedReportClient.reportJellyfinPlayback(
+                config = ctx.server,
+                itemId = ctx.itemId,
+                playSessionId = ctx.playSessionId,
+                positionMs = latestPositionForJf.coerceAtLeast(0L),
+                isPaused = !latestIsPlayingForJf,
+                event = "progress"
+            )
+        }
+    }
+    DisposableEffect(activeMediaItem.uriString, jfPlaybackContext) {
+        onDispose {
+            val ctx = jfPlaybackContext ?: return@onDispose
+            val finalPos = latestPositionForJf.coerceAtLeast(0L)
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching {
+                    selfHostedReportClient.reportJellyfinPlayback(
+                        config = ctx.server,
+                        itemId = ctx.itemId,
+                        playSessionId = ctx.playSessionId,
+                        positionMs = finalPos,
+                        isPaused = true,
+                        event = "stopped"
+                    )
+                }
+            }
+        }
+    }
+
+    // Automatic Seanime /api/v1/continuity/item progress reporting when streaming from a Seanime server
+    val latestDurationForSeanime by rememberUpdatedState(duration)
+    LaunchedEffect(activeMediaItem.uriString, seanimePlaybackContext) {
+        val ctx = seanimePlaybackContext ?: return@LaunchedEffect
+        while (true) {
+            delay(15_000L)
+            val posSec = (latestPositionForJf / 1000L).toInt().coerceAtLeast(0)
+            val durSec = (latestDurationForSeanime / 1000L).toInt().coerceAtLeast(0)
+            if (posSec > 0) {
+                selfHostedReportClient.reportSeanimeContinuityProgress(
+                    config = ctx.server,
+                    mediaId = ctx.mediaId,
+                    episodeNumber = ctx.episodeNumber,
+                    currentTimeSec = posSec,
+                    durationSec = durSec
+                )
+            }
+        }
+    }
+    DisposableEffect(activeMediaItem.uriString, seanimePlaybackContext) {
+        onDispose {
+            val ctx = seanimePlaybackContext ?: return@onDispose
+            val posSec = (latestPositionForJf / 1000L).toInt().coerceAtLeast(0)
+            val durSec = (latestDurationForSeanime / 1000L).toInt().coerceAtLeast(0)
+            if (posSec > 0) {
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    runCatching {
+                        selfHostedReportClient.reportSeanimeContinuityProgress(
+                            config = ctx.server,
+                            mediaId = ctx.mediaId,
+                            episodeNumber = ctx.episodeNumber,
+                            currentTimeSec = posSec,
+                            durationSec = durSec
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     // Cinema Pro Interactive A-B Loop Monitor
     LaunchedEffect(
         currentPosition,
@@ -4581,6 +4672,53 @@ fun PlayerScreen(
                                                             fontSize = 11.sp,
                                                             fontWeight = FontWeight.Black,
                                                             color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Jellyfin / IntroSkipper MediaSegment Skip Pill (Intro / Outro / Recap)
+                                        val activeJellyfinSegment = remember(jfPlaybackContext, displayPosition) {
+                                            jfPlaybackContext?.segments?.firstOrNull { seg ->
+                                                seg.endMs > seg.startMs && displayPosition in seg.startMs until seg.endMs
+                                            }
+                                        }
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = activeMediaItem.isVideo && !playAsAudioOnly && activeJellyfinSegment != null,
+                                            enter = fadeIn(animationSpec = tween(220)) + expandHorizontally(),
+                                            exit = fadeOut(animationSpec = tween(180)) + shrinkHorizontally()
+                                        ) {
+                                            activeJellyfinSegment?.let { seg ->
+                                                val skipLabel = "Skip ${seg.type.label}"
+                                                Surface(
+                                                    onClick = {
+                                                        hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                                        val targetMs = (seg.endMs + 100L).coerceAtMost(duration.coerceAtLeast(seg.endMs + 100L))
+                                                        performSeek(targetMs)
+                                                        android.widget.Toast.makeText(context, "$skipLabel (${formatPlayerDuration(targetMs)})", android.widget.Toast.LENGTH_SHORT).show()
+                                                    },
+                                                    shape = RoundedCornerShape(18.dp),
+                                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+                                                    shadowElevation = 6.dp,
+                                                    modifier = Modifier.testTag("jellyfin_segment_skip_pill")
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.FastForward,
+                                                            contentDescription = skipLabel,
+                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                        Text(
+                                                            text = skipLabel,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Black,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer
                                                         )
                                                     }
                                                 }

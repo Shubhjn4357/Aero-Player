@@ -27,7 +27,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.emptysol.aeroplayer.data.database.catalogue.CustomCollectionWithCount
 import com.emptysol.aeroplayer.discover.*
+import com.emptysol.aeroplayer.openscreen.OpenScreenStateStore
+import com.emptysol.aeroplayer.openscreen.OpenScreenWatchStatus
+import com.emptysol.aeroplayer.openscreen.SubDubAvailability
+import com.emptysol.aeroplayer.resolver.JellyfinMediaSegment
+import com.emptysol.aeroplayer.resolver.JellyfinPlaybackMediaInfo
+import com.emptysol.aeroplayer.resolver.ResolvedStream
+import com.emptysol.aeroplayer.resolver.SeanimeAniListStatus
+import com.emptysol.aeroplayer.resolver.SeanimeMissingEpisodeEntry
+import com.emptysol.aeroplayer.ui.components.AeroAnimeServerDetailSyncPanel
 import com.emptysol.aeroplayer.ui.components.DiscoverAsyncImage
+import com.emptysol.aeroplayer.ui.components.JellyfinDetailInsightsPanel
+import com.emptysol.aeroplayer.ui.components.ResolvedStreamsSection
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,7 +62,30 @@ fun DiscoverDetailBottomSheet(
     availableCollections: List<CustomCollectionWithCount> = emptyList(),
     onOpenReleaseComparison: () -> Unit = {},
     onOpenMetadataReview: () -> Unit = {},
-    onAddToCollection: (collectionId: String) -> Unit = {}
+    onAddToCollection: (collectionId: String) -> Unit = {},
+    resolvedStreams: List<ResolvedStream> = emptyList(),
+    isResolvingStreams: Boolean = false,
+    onRefreshResolvedStreams: () -> Unit = {},
+    onPlayResolvedStream: (ResolvedStream) -> Unit = {},
+    openScreenWatchStatus: OpenScreenWatchStatus? = null,
+    watchedEpisodeKeys: Set<String> = emptySet(),
+    subDubAvailability: SubDubAvailability? = null,
+    onSelectOpenScreenWatchStatus: (OpenScreenWatchStatus?) -> Unit = {},
+    onToggleEpisodeWatched: (seasonNumber: Int, episodeNumber: Int) -> Unit = { _, _ -> },
+    onSelectTvSeason: (seasonNumber: Int) -> Unit = {},
+    onResolveEpisodeStream: (DiscoverEpisode) -> Unit = {},
+    jellyfinSegments: List<JellyfinMediaSegment> = emptyList(),
+    jellyfinPlaybackInfo: JellyfinPlaybackMediaInfo? = null,
+    isJellyfinPlayed: Boolean = false,
+    hasJellyseerrServer: Boolean = false,
+    onToggleJellyfinPlayed: () -> Unit = {},
+    onQueueAniFinItem: () -> Unit = {},
+    onQueueAniFinEpisode: (DiscoverEpisode) -> Unit = {},
+    onRequestJellyseerr: () -> Unit = {},
+    hasAnimeServer: Boolean = false,
+    seanimeMissingEntry: SeanimeMissingEpisodeEntry? = null,
+    seanimeCurrentProgress: Int = 0,
+    onSyncSeanimeAniList: (SeanimeAniListStatus, Int) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedSourceIdx by remember(item.id, item.sources.size) { mutableIntStateOf(0) }
@@ -258,6 +292,37 @@ fun DiscoverDetailBottomSheet(
                                         color = metaTextColor,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
+                                }
+
+                                subDubAvailability?.let { sd ->
+                                    if (sd.hasSub) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(0xFF059669).copy(alpha = 0.20f)
+                                        ) {
+                                            Text(
+                                                text = "SUB",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color(0xFF34D399),
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    if (sd.hasDub) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Text(
+                                                text = "DUB Available",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
                                 }
 
                                 existingReview?.let { rev ->
@@ -503,7 +568,71 @@ fun DiscoverDetailBottomSheet(
                                     .testTag("discover_detail_add_to_collection_btn")
                             )
                         }
+
+                        // 5-Status Watchlist Tracking Bar (Watching, Plan to Watch, Completed, On Hold, Dropped)
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(OpenScreenWatchStatus.entries) { statusOption ->
+                                val isCurrentStatus = openScreenWatchStatus == statusOption
+                                FilterChip(
+                                    selected = isCurrentStatus,
+                                    onClick = {
+                                        onSelectOpenScreenWatchStatus(
+                                            if (isCurrentStatus) null else statusOption
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = statusOption.label,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isCurrentStatus) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("discover_detail_status_${statusOption.name}")
+                                )
+                            }
+                        }
                     }
+                }
+
+                // Decoupled StreamProvider Resolver Section (Local Library, Jellyfin, Seanime & JSON Manifests)
+                if (resolvedStreams.isNotEmpty() || isResolvingStreams) {
+                    item {
+                        ResolvedStreamsSection(
+                            streams = resolvedStreams,
+                            isResolving = isResolvingStreams,
+                            onRefreshResolve = onRefreshResolvedStreams,
+                            onPlayResolvedStream = onPlayResolvedStream
+                        )
+                    }
+                }
+
+                // Aero Media Server, Skip Segments & Library Path Tools
+                item {
+                    JellyfinDetailInsightsPanel(
+                        item = item,
+                        isJellyfinItem = item.id.startsWith("jellyfin:"),
+                        segments = jellyfinSegments,
+                        playbackInfo = jellyfinPlaybackInfo,
+                        isMarkedPlayed = isJellyfinPlayed,
+                        hasJellyseerrServer = hasJellyseerrServer,
+                        onTogglePlayedOnJellyfin = onToggleJellyfinPlayed,
+                        onQueueInAniFin = onQueueAniFinItem,
+                        onRequestOnJellyseerr = onRequestJellyseerr
+                    )
+                }
+
+                // Aero Anime Server & AniList Progress Sync
+                item {
+                    AeroAnimeServerDetailSyncPanel(
+                        item = item,
+                        hasAnimeServer = hasAnimeServer,
+                        missingEntry = seanimeMissingEntry,
+                        currentEpisodeProgress = seanimeCurrentProgress,
+                        onSyncStatusAndProgress = onSyncSeanimeAniList
+                    )
                 }
 
                 // Merged Server / Quality / Mirror Picker (Intelligent Best Pick First)
@@ -792,6 +921,7 @@ fun DiscoverDetailBottomSheet(
                                             onClick = {
                                                 selectedSeasonIdx = idx
                                                 seasonDropdownExpanded = false
+                                                onSelectTvSeason(season.seasonNumber)
                                             }
                                         )
                                     }
@@ -802,13 +932,22 @@ fun DiscoverDetailBottomSheet(
 
                     selectedSeason?.let { season ->
                         items(season.episodes, key = { "${season.seasonNumber}_${it.episodeNumber}_${it.title}" }) { ep ->
+                            val epKey = OpenScreenStateStore.episodeCompositeKey(ep.seasonNumber, ep.episodeNumber)
+                            val isEpWatched = watchedEpisodeKeys.contains(epKey)
                             Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                                 DiscoverEpisodeRow(
                                     seriesTitle = item.title,
                                     episode = ep,
                                     fallbackThumb = fallbackThumb,
+                                    isWatched = isEpWatched,
+                                    onToggleWatched = {
+                                        onToggleEpisodeWatched(ep.seasonNumber, ep.episodeNumber)
+                                    },
                                     onStreamInQueue = {
                                         onStreamEpisodeQueue(season.title, ep, season.episodes)
+                                    },
+                                    onResolveStream = {
+                                        onResolveEpisodeStream(ep)
                                     },
                                     onDirectDl = { url ->
                                         onDownloadDirect(
@@ -818,6 +957,9 @@ fun DiscoverDetailBottomSheet(
                                     },
                                     onTorrent = { url ->
                                         onDownloadTorrent("${item.title} - ${ep.title}", url)
+                                    },
+                                    onQueueAniFin = {
+                                        onQueueAniFinEpisode(ep)
                                     }
                                 )
                             }
@@ -1012,17 +1154,27 @@ private fun DiscoverEpisodeRow(
     seriesTitle: String,
     episode: DiscoverEpisode,
     fallbackThumb: String?,
+    isWatched: Boolean = false,
+    onToggleWatched: () -> Unit = {},
     onStreamInQueue: () -> Unit,
+    onResolveStream: () -> Unit = {},
     onDirectDl: (String) -> Unit,
-    onTorrent: (String) -> Unit
+    onTorrent: (String) -> Unit,
+    onQueueAniFin: () -> Unit = {}
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = !episode.streamUrl.isNullOrBlank()) { onStreamInQueue() },
+            .clickable {
+                if (!episode.streamUrl.isNullOrBlank()) onStreamInQueue() else onResolveStream()
+            },
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+        color = if (isWatched) {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        }
     ) {
         Row(
             modifier = Modifier
@@ -1070,13 +1222,17 @@ private fun DiscoverEpisodeRow(
                     text = "E${episode.episodeNumber.toString().padStart(2, '0')} • ${episode.title}",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (isWatched) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (episode.durationLabel.isNotBlank()) {
                     Text(
-                        text = "${episode.durationLabel} • Auto-Queue Next Episode",
+                        text = if (!episode.streamUrl.isNullOrBlank()) {
+                            "${episode.durationLabel} • Auto-Queue Next Episode"
+                        } else {
+                            "${episode.durationLabel} • Tap to Resolve Source"
+                        },
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium
@@ -1094,14 +1250,50 @@ private fun DiscoverEpisodeRow(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onQueueAniFin,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("discover_ep_anifin_s${episode.seasonNumber}_e${episode.episodeNumber}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CreateNewFolder,
+                        contentDescription = "Queue episode ${episode.episodeNumber} in AniFin",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onToggleWatched,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("discover_ep_watched_s${episode.seasonNumber}_e${episode.episodeNumber}")
+                ) {
+                    Icon(
+                        imageVector = if (isWatched) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = if (isWatched) "Mark episode ${episode.episodeNumber} unwatched" else "Mark episode ${episode.episodeNumber} watched",
+                        tint = if (isWatched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (!episode.streamUrl.isNullOrBlank()) {
                     IconButton(
                         onClick = onStreamInQueue,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayCircle,
                             contentDescription = "Stream $seriesTitle episode ${episode.episodeNumber}",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = onResolveStream,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.TravelExplore,
+                            contentDescription = "Find stream for $seriesTitle episode ${episode.episodeNumber}",
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -1110,7 +1302,7 @@ private fun DiscoverEpisodeRow(
                 if (!dl.isNullOrBlank()) {
                     IconButton(
                         onClick = { onDirectDl(dl) },
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Download,
@@ -1121,7 +1313,7 @@ private fun DiscoverEpisodeRow(
                 } else if (!episode.torrentOrMagnetUrl.isNullOrBlank()) {
                     IconButton(
                         onClick = { onTorrent(episode.torrentOrMagnetUrl) },
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudDownload,

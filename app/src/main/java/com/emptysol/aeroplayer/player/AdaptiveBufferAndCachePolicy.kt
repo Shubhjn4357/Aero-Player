@@ -192,14 +192,31 @@ object ExoStreamCacheHolder {
 
     fun buildDataSourceFactory(context: Context): DataSource.Factory {
         val appContext = context.applicationContext
-        val httpFactory = DefaultHttpDataSource.Factory()
+        val baseHttpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(18_000)
             .setUserAgent(
                 "Mozilla/5.0 (Linux; Android 14; AeroPlayer/${BuildConfig.VERSION_NAME}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
             )
-        val upstreamFactory = DefaultDataSource.Factory(appContext, httpFactory)
+        val headerAwareHttpFactory = DataSource.Factory {
+            val delegate = baseHttpFactory.createDataSource()
+            object : DataSource by delegate {
+                override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    val customHeaders = StreamHeaderRegistry.getHeadersForUrl(dataSpec.uri.toString())
+                    if (customHeaders.isEmpty()) {
+                        return delegate.open(dataSpec)
+                    }
+                    val merged = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders)
+                    customHeaders.forEach { (k, v) -> merged[k] = v }
+                    val updatedSpec = dataSpec.buildUpon()
+                        .setHttpRequestHeaders(merged)
+                        .build()
+                    return delegate.open(updatedSpec)
+                }
+            }
+        }
+        val upstreamFactory = DefaultDataSource.Factory(appContext, headerAwareHttpFactory)
         val cache = getOrNull(appContext) ?: return upstreamFactory
         return CacheDataSource.Factory()
             .setCache(cache)
