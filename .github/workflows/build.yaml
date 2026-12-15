@@ -31,7 +31,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Remove deprecated legacy source files
+      - name: Sync workspace sources & remove stale legacy files
         run: |
           set -euo pipefail
           LEGACY_PATHS=(
@@ -44,6 +44,7 @@ jobs:
             "app/src/main/java/com/emptysol/aeroplayer/ui/navigation/AeroStreamingNav.kt"
             "app/src/main/java/com/emptysol/aeroplayer/ui/player"
             "app/src/main/java/com/emptysol/aeroplayer/ui/screens/streaming"
+            "app/src/main/java/com/emptysol/aeroplayer/ui/viewmodel/StreamingCatalogMappers.kt"
             "app/src/main/java/com/emptysol/aeroplayer/ui/viewmodel/StreamingHubViewModel.kt"
           )
           for p in "${LEGACY_PATHS[@]}"; do
@@ -52,6 +53,24 @@ jobs:
               rm -rf "$p"
             fi
           done
+
+          MANIFEST=".github/allowed-main-sources.txt"
+          if [ -s "$MANIFEST" ]; then
+            CLEAN_MANIFEST="$(mktemp)"
+            tr -d '\r' < "$MANIFEST" > "$CLEAN_MANIFEST"
+            PRUNED_COUNT=0
+            while IFS= read -r -d '' src_file; do
+              clean_path="${src_file#./}"
+              if ! grep -Fxq "$clean_path" "$CLEAN_MANIFEST"; then
+                echo "Removing stale orphaned source not in workspace manifest: $clean_path"
+                rm -f "$clean_path"
+                PRUNED_COUNT=$((PRUNED_COUNT + 1))
+              fi
+            done < <(find app/src/main/java -type f \( -name '*.kt' -o -name '*.java' \) -print0)
+            rm -f "$CLEAN_MANIFEST"
+            find app/src/main/java -type d -empty -delete
+            echo "Workspace source sync complete (pruned ${PRUNED_COUNT} stale source file(s))."
+          fi
 
       - name: Resolve & Upgrade App Version
         id: version
