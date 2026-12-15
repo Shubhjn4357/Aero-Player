@@ -496,7 +496,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } catch (e: Throwable) {
-                e.printStackTrace()
+                android.util.Log.w("MainViewModel", "Toggle play/pause failed: ${e.message}")
             }
         }
         PlayerControlBridge.onPlayListener = {
@@ -509,7 +509,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _isPlaying.value = true
             } catch (e: Throwable) {
-                e.printStackTrace()
+                android.util.Log.w("MainViewModel", "Play listener failed: ${e.message}")
             }
         }
         PlayerControlBridge.onPauseListener = {
@@ -522,7 +522,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _isPlaying.value = false
             } catch (e: Throwable) {
-                e.printStackTrace()
+                android.util.Log.w("MainViewModel", "Pause listener failed: ${e.message}")
             }
         }
         PlayerControlBridge.onNextListener = {
@@ -546,7 +546,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 scanLocalMedia()
             } catch (e: Throwable) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Initial local media scan failed: ${e.message}")
             }
         }
     }
@@ -684,7 +685,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mediaRepository.scanMedia(getApplication())
                 } while (pendingRescan)
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Local media scan failed: ${e.message}")
             } finally {
                 if (shouldIndicate) {
                     val elapsed = System.currentTimeMillis() - startTime
@@ -708,7 +710,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mediaRepository.scanMedia(getApplication())
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Media refresh failed: ${e.message}")
             } finally {
                 val elapsed = System.currentTimeMillis() - startTime
                 if (elapsed < 900) {
@@ -1051,7 +1054,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     progressMs = progressMs
                 )
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Failed to record playback history: ${e.message}")
             }
         }
     }
@@ -1061,7 +1065,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 historyRepository.clearHistory()
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Failed to clear playback history: ${e.message}")
             }
         }
     }
@@ -1075,7 +1080,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 historyRepository.deleteHistory(uriString)
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Failed to delete history item: ${e.message}")
             }
         }
     }
@@ -1399,7 +1405,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Rename media failed: ${e.message}")
             }
         }
     }
@@ -1534,7 +1541,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 json.put(uriString, videoObj)
                 preferenceRepository.updatePreferences(current.copy(perVideoSettingsJson = json.toString()))
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Update per-video audio failed: ${e.message}")
             }
         }
     }
@@ -1551,7 +1559,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 json.put(uriString, videoObj)
                 preferenceRepository.updatePreferences(current.copy(perVideoSettingsJson = json.toString()))
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Update per-video subtitle failed: ${e.message}")
             }
         }
     }
@@ -1880,12 +1889,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             _exoPlayerInstance?.release()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("MainViewModel", "ExoPlayer release skipped: ${e.message}")
         }
         try {
             _vlcPlayerInstance?.release()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("MainViewModel", "VlcPlayer release skipped: ${e.message}")
         }
     }
 }

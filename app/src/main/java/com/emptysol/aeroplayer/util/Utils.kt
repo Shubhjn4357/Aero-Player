@@ -264,7 +264,8 @@ object StreamPlaylistParser {
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("Utils", "Playlist parse skipped: ${e.message}")
         } finally {
             try {
                 connection?.disconnect()

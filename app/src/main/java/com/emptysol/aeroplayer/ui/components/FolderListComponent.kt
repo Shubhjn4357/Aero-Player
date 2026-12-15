@@ -37,6 +37,7 @@ import com.emptysol.aeroplayer.data.database.displayArtist
 import com.emptysol.aeroplayer.ui.screens.FolderThumbnail
 import com.emptysol.aeroplayer.ui.screens.MediaGridCard
 import com.emptysol.aeroplayer.ui.screens.MediaListRow
+import com.emptysol.aeroplayer.ui.screens.MediaThumbnail
 import com.emptysol.aeroplayer.ui.screens.formatMediaFileSize
 import com.emptysol.aeroplayer.ui.viewmodel.MainViewModel
 
@@ -201,6 +202,7 @@ fun FolderListComponent(
                                 val totalSize = folderVideos.sumOf { it.size }
                                 val sizeStr = formatMediaFileSize(totalSize)
                                 val subtext = if (sizeStr.isNotEmpty()) "${folderVideos.size} files • $sizeStr" else "${folderVideos.size} files"
+                                val previewMedia = remember(folderVideos) { folderVideos.firstOrNull { it.isVideo } }
 
                                 AeroExplorerFolderGridCard(
                                     title = folderName,
@@ -209,6 +211,9 @@ fun FolderListComponent(
                                     badgeText = folderVideos.size.toString(),
                                     iconTint = accentColor,
                                     isSelected = isFolderSelected,
+                                    leadingThumbnail = if (prefs.showVideoThumbnails && previewMedia != null) {
+                                        { MediaThumbnail(item = previewMedia, modifier = Modifier.fillMaxSize()) }
+                                    } else null,
                                     onClick = {
                                         if (isSelectModeActive) {
                                             if (isFolderSelected) {
@@ -249,6 +254,7 @@ fun FolderListComponent(
                                 val totalSize = folderVideos.sumOf { it.size }
                                 val sizeStr = formatMediaFileSize(totalSize)
                                 val subtext = if (sizeStr.isNotEmpty()) "${folderVideos.size} items • $sizeStr" else "${folderVideos.size} items"
+                                val previewMedia = remember(folderVideos) { folderVideos.firstOrNull { it.isVideo } }
 
                                 AeroExplorerFolderListRow(
                                     title = folderName,
@@ -256,6 +262,9 @@ fun FolderListComponent(
                                     icon = groupIcon,
                                     iconTint = accentColor,
                                     isSelected = isFolderSelected,
+                                    leadingThumbnail = if (prefs.showVideoThumbnails && previewMedia != null) {
+                                        { MediaThumbnail(item = previewMedia, modifier = Modifier.fillMaxSize()) }
+                                    } else null,
                                     onClick = {
                                         if (isSelectModeActive) {
                                             if (isFolderSelected) {

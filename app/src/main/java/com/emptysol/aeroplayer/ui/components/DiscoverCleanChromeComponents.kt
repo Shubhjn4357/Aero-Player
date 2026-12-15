@@ -51,6 +51,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
@@ -105,6 +106,7 @@ fun DiscoverCleanTopBar(
     onClearSearch: (() -> Unit)? = null,
     searchPlaceholder: String = "Search movies, series, anime...",
     searchInputTestTag: String = "discover_search_input",
+    isSearchLoading: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -213,17 +215,31 @@ fun DiscoverCleanTopBar(
             exit = shrinkVertically() + fadeOut()
         ) {
             if (onSearchQueryChange != null && onSubmitSearch != null && onClearSearch != null) {
-                AeroDynamicSearchBar(
-                    query = searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    onSubmit = onSubmitSearch,
-                    onClear = onClearSearch,
-                    placeholder = searchPlaceholder,
-                    inputTestTag = searchInputTestTag,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AeroDynamicSearchBar(
+                        query = searchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        onSubmit = onSubmitSearch,
+                        onClear = onClearSearch,
+                        placeholder = searchPlaceholder,
+                        inputTestTag = searchInputTestTag,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                    )
+                    if (isSearchLoading) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(50))
+                                .testTag("discover_search_progress_bar"),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                        )
+                    }
+                }
             }
         }
     }

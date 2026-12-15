@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emptysol.aeroplayer.data.database.MediaEntity
 import com.emptysol.aeroplayer.ui.components.AeroExplorerEmptyState
 import com.emptysol.aeroplayer.ui.components.AeroExplorerFolderGridCard
@@ -41,17 +42,17 @@ fun FolderTabContent(
     onPlayItem: (MediaEntity) -> Unit,
     onFolderLongClick: (String, List<MediaEntity>) -> Unit
 ) {
-    val mediaList by viewModel.filteredMediaList.collectAsState()
-    val prefs by viewModel.preferencesState.collectAsState()
-    val selectionState by viewModel.selectionState.collectAsState()
-    val historyList by viewModel.historyState.collectAsState()
-    val activeItem by viewModel.currentPlayingItem.collectAsState()
+    val mediaList by viewModel.filteredMediaList.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val selectionState by viewModel.selectionState.collectAsStateWithLifecycle()
+    val historyList by viewModel.historyState.collectAsStateWithLifecycle()
+    val activeItem by viewModel.currentPlayingItem.collectAsStateWithLifecycle()
     val historyProgressMap = remember(historyList) {
         historyList.associate {
             it.uriString to (it.progressMs.toFloat() / it.duration.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
         }
     }
-    val currentPathSegments by viewModel.folderPathSegments.collectAsState()
+    val currentPathSegments by viewModel.folderPathSegments.collectAsStateWithLifecycle()
     var folderMenuExpanded by remember { mutableStateOf(false) }
     val accentOrange = MaterialTheme.colorScheme.primary
     val context = LocalContext.current
@@ -338,107 +339,62 @@ fun FolderTabContent(
                 }
             }
 
-            // Quick Actions Strip (consistent tonal chips across explorer)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = { viewModel.playAll(allFilesInFolderAndSubfolders) },
-                    enabled = allFilesInFolderAndSubfolders.isNotEmpty(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.height(34.dp)
+            // Contextual Selection Bar: shown only when selection mode is active (zero clutter during normal browsing)
+            if (selectionState.isInSelectionMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Play All (${allFilesInFolderAndSubfolders.size})", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                }
-
-                FilledTonalButton(
-                    onClick = {
-                        val count = allFilesInFolderAndSubfolders.size
-                        viewModel.addToQueue(allFilesInFolderAndSubfolders)
-                        android.widget.Toast.makeText(context, "Queued $count files", android.widget.Toast.LENGTH_SHORT).show()
-                    },
-                    enabled = allFilesInFolderAndSubfolders.isNotEmpty(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Queue", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                FilledTonalButton(
-                    onClick = {
-                        if (isAllFoldersSelected) {
-                            subDirectories.forEach { dir ->
-                                if (selectionState.selectedFolderPaths.contains(dir)) {
-                                    viewModel.toggleFolderSelection(dir)
+                    FilledTonalButton(
+                        onClick = {
+                            if (isAllFoldersSelected) {
+                                subDirectories.forEach { dir ->
+                                    if (selectionState.selectedFolderPaths.contains(dir)) {
+                                        viewModel.toggleFolderSelection(dir)
+                                    }
+                                }
+                            } else {
+                                subDirectories.forEach { dir ->
+                                    if (!selectionState.selectedFolderPaths.contains(dir)) {
+                                        viewModel.toggleFolderSelection(dir)
+                                    }
                                 }
                             }
-                        } else {
-                            subDirectories.forEach { dir ->
-                                if (!selectionState.selectedFolderPaths.contains(dir)) {
-                                    viewModel.toggleFolderSelection(dir)
-                                }
-                            }
-                        }
-                    },
-                    enabled = subDirectories.isNotEmpty(),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = if (isAllFoldersSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isAllFoldersSelected) Icons.Default.Folder else Icons.Default.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (isAllFoldersSelected) "Deselect Folders" else "Folders (${subDirectories.size})",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                        },
+                        enabled = subDirectories.isNotEmpty(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(
+                            text = if (isAllFoldersSelected) "Deselect Folders" else "Select All Folders",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
 
-                FilledTonalButton(
-                    onClick = {
-                        if (isAllFolderItemsSelected) {
-                            viewModel.clearSelection()
-                        } else {
-                            viewModel.selectAllFoldersAndFiles(subDirectories, files.map { it.uriString })
-                        }
-                    },
-                    enabled = subDirectories.isNotEmpty() || files.isNotEmpty(),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = if (isAllFolderItemsSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isAllFolderItemsSelected) Icons.Default.CheckCircle else Icons.Default.SelectAll,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (isAllFolderItemsSelected) "Clear" else "Select All",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    FilledTonalButton(
+                        onClick = {
+                            if (isAllFolderItemsSelected) {
+                                viewModel.clearSelection()
+                            } else {
+                                viewModel.selectAllFoldersAndFiles(subDirectories, files.map { it.uriString })
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(
+                            text = if (isAllFolderItemsSelected) "Clear" else "Select All",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 

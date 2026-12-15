@@ -1679,12 +1679,12 @@ fun DiscoverPaginationFooterLoader(
     ) {
         when {
             isLoadingMore -> {
-                Text(
-                    text = "Loading page ${currentPage + 1}...",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("discover_loading_more_indicator")
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .testTag("discover_loading_more_indicator"),
+                    strokeWidth = 2.5.dp,
+                    color = MaterialTheme.colorScheme.primary
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1715,7 +1715,7 @@ fun DiscoverPaginationFooterLoader(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Retry loading next page",
+                            contentDescription = "Retry loading more",
                             tint = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.size(16.dp)
                         )
@@ -1745,12 +1745,12 @@ fun DiscoverPaginationFooterLoader(
                     ) {
                         Icon(
                             imageVector = Icons.Default.ExpandMore,
-                            contentDescription = "Load next page",
+                            contentDescription = "Load more",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Load Page ${currentPage + 1}",
+                            text = "Load more",
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.primary

@@ -19,14 +19,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -221,12 +226,15 @@ fun DiscoverScreen(
     var serverStatuses by remember { mutableStateOf<List<DiscoverServerStatus>>(emptyList()) }
     var tmdbActive by remember { mutableStateOf(repository.isTmdbConfigured()) }
     var isLoading by remember { mutableStateOf(loadedItems.isEmpty()) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    var feedRefreshNonce by remember { mutableIntStateOf(0) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var currentPage by remember { mutableIntStateOf(1) }
     var hasMorePages by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var feedGeneration by remember { mutableIntStateOf(0) }
+    val haptic = LocalHapticFeedback.current
 
     var selectedItemForSheet by remember { mutableStateOf(sessionState.selectedDetailItem) }
     var activeDetailTransitionKey by remember { mutableStateOf<String?>(null) }
@@ -716,14 +724,14 @@ fun DiscoverScreen(
         }
     }
 
-    // Dynamic debounced search: updates results smoothly as user types
+    // Responsive debounced search: fast 120ms remote trigger + instant frame-0 local filtering
     LaunchedEffect(searchQuery) {
         val trimmed = searchQuery.trim()
         if (trimmed == activeSearchQuery) return@LaunchedEffect
         if (trimmed.isEmpty()) {
             activeSearchQuery = ""
         } else {
-            delay(320L)
+            delay(120L)
             activeSearchQuery = trimmed
         }
     }
@@ -738,35 +746,41 @@ fun DiscoverScreen(
     }
 
     // Initial & filter-triggered load (Page 1) with instant local/cache hydration
-    LaunchedEffect(selectedCategory, selectedProvider, activeSearchQuery, selectedGenre, customPlugins) {
+    LaunchedEffect(selectedCategory, selectedProvider, activeSearchQuery, selectedGenre, customPlugins, feedRefreshNonce) {
         val gen = ++feedGeneration
         errorMessage = null
         loadMoreError = null
         currentPage = 1
         hasMorePages = true
         isLoadingMore = false
+        val forcePullRefresh = isPullRefreshing
 
         val activeGenre = selectedGenre
         if (activeGenre != null && activeSearchQuery.isBlank()) {
-            isLoading = true
+            if (!forcePullRefresh) isLoading = true
             val genreItems = repository.loadItemsByGenre(selectedCategory, activeGenre, page = 1)
             if (gen != feedGeneration) return@LaunchedEffect
             loadedItems = genreItems
             hasMorePages = genreItems.isNotEmpty()
             errorMessage = if (genreItems.isEmpty()) "No titles found for ${activeGenre.name}." else null
             isLoading = false
+            isPullRefreshing = false
         } else {
             // Instant zero-latency frame-0 seed or cached feed so users never stare at a blank skeleton
-            val instant = repository.getInstantInitialItems(
+            val instant = if (forcePullRefresh) emptyList() else repository.getInstantInitialItems(
                 category = selectedCategory,
                 provider = selectedProvider,
                 searchQuery = activeSearchQuery,
                 customPlugins = customPlugins
             )
-            if (instant.isNotEmpty()) {
+            if (activeSearchQuery.isNotBlank()) {
+                // Immediately replace stale catalog items with instant matches (or empty) and show active search loading
+                loadedItems = instant
+                isLoading = true
+            } else if (instant.isNotEmpty()) {
                 loadedItems = instant
                 isLoading = false
-            } else {
+            } else if (!forcePullRefresh) {
                 isLoading = true
             }
 
@@ -775,7 +789,8 @@ fun DiscoverScreen(
                 provider = selectedProvider,
                 searchQuery = activeSearchQuery,
                 page = 1,
-                customPlugins = customPlugins
+                customPlugins = customPlugins,
+                forceRefresh = forcePullRefresh
             )
             if (gen != feedGeneration) return@LaunchedEffect
             if (res.items.isNotEmpty() || instant.isEmpty()) {
@@ -791,6 +806,7 @@ fun DiscoverScreen(
             errorMessage = if (loadedItems.isEmpty()) res.errorMessage else null
             hasMorePages = loadedItems.isNotEmpty() && selectedCategory != DiscoverCategory.BLENDER_4K
             isLoading = false
+            isPullRefreshing = false
 
             // Gently pre-warm Page 2 of the active feed so scrolling down loads Page 2 instantly
             if (activeSearchQuery.isBlank() &&
@@ -826,7 +842,7 @@ fun DiscoverScreen(
                     if (requestGen != feedGeneration) return@launch
                     if (moreGenre.isEmpty()) {
                         if (nextPage <= 3) {
-                            loadMoreError = "Couldn't load page $nextPage"
+                            loadMoreError = "Couldn't load more"
                         } else {
                             hasMorePages = false
                         }
@@ -877,11 +893,11 @@ fun DiscoverScreen(
                     if (res.items.isEmpty()) {
                         // Never permanently kill pagination on Page 2/3 due to a transient timeout or rate limit
                         if (targetPage <= 3) {
-                            loadMoreError = "Couldn't load page $nextPage"
+                            loadMoreError = "Couldn't load more"
                         } else {
                             val allOffline = res.serverStatuses.isNotEmpty() && res.serverStatuses.all { !it.isOnline }
                             if (allOffline) {
-                                loadMoreError = "Couldn't load page $nextPage"
+                                loadMoreError = "Couldn't load more"
                             } else {
                                 hasMorePages = false
                             }
@@ -894,9 +910,10 @@ fun DiscoverScreen(
                         }
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 if (requestGen == feedGeneration) {
-                    loadMoreError = "Couldn't load page $nextPage"
+                    loadMoreError = "Couldn't load more"
                 }
             } finally {
                 if (requestGen == feedGeneration) {
@@ -1405,6 +1422,12 @@ fun DiscoverScreen(
                             scope.launch { persistence.toggleWatchlist(item) }
                         },
                         activeFilterCount = activeFilterCount,
+                        isRefreshing = isPullRefreshing,
+                        onRefresh = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            isPullRefreshing = true
+                            feedRefreshNonce++
+                        },
                         onOpenMenuDrawer = openMenuDrawer,
                         onOpenFilterSheet = { showFilterSheet = true },
                         onLoadMore = { loadNextPage() }
@@ -1512,6 +1535,12 @@ fun DiscoverScreen(
                             }
                         },
                         activeFilterCount = activeFilterCount,
+                        isRefreshing = isPullRefreshing,
+                        onRefresh = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            isPullRefreshing = true
+                            feedRefreshNonce++
+                        },
                         onOpenMenuDrawer = openMenuDrawer,
                         onClearAllFilters = {
                             selectedCategory = DiscoverCategory.ALL
@@ -2956,6 +2985,7 @@ fun DiscoverScreen(
 /**
  * 1. HOME TAB (Tight, Gap-Free Layout Blending Ref 2, Ref 3, Ref 4 & Open-Source News/Events)
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DiscoverHomeTabContent(
     allItems: List<DiscoverItem>,
@@ -3008,13 +3038,28 @@ private fun DiscoverHomeTabContent(
     onResumeWatchProgress: (DiscoverWatchProgress) -> Unit,
     onToggleWatchlist: (DiscoverItem) -> Unit,
     activeFilterCount: Int = 0,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     onOpenMenuDrawer: () -> Unit = {},
     onOpenFilterSheet: () -> Unit = {},
     onLoadMore: () -> Unit
 ) {
     val listState = rememberLazyListState()
     val latestOnLoadMore by rememberUpdatedState(onLoadMore)
-    val uniqueItems = remember(allItems) { allItems.distinctBy { it.id } }
+    val effectiveSearchQuery = searchQuery.trim().ifEmpty { activeSearchQuery }
+    val isSearchPending = searchQuery.trim().isNotEmpty() && searchQuery.trim() != activeSearchQuery
+    val uniqueItems = remember(allItems, effectiveSearchQuery, isSearchPending) {
+        val deduped = allItems.distinctBy { it.id }
+        if (isSearchPending && effectiveSearchQuery.isNotBlank()) {
+            deduped.filter { item ->
+                item.title.contains(effectiveSearchQuery, ignoreCase = true) ||
+                    item.genres.any { it.contains(effectiveSearchQuery, ignoreCase = true) } ||
+                    (item.synopsis?.contains(effectiveSearchQuery, ignoreCase = true) == true)
+            }
+        } else {
+            deduped
+        }
+    }
 
     // Reliable snapshotFlow infinite-scroll trigger: automatically re-arms after each page & handles tall screens
     LaunchedEffect(
@@ -3063,8 +3108,8 @@ private fun DiscoverHomeTabContent(
         uniqueItems.filter { it.category == DiscoverCategory.ANIME || it.category == DiscoverCategory.INDIE_ANIMATION }.take(14)
     }
     val safeColumns = gridColumns.coerceIn(2, 4)
-    val browseMoreRows = remember(uniqueItems, heroItem, topRankedHits, selectedCategory, activeSearchQuery, safeColumns) {
-        val gridItems = if (selectedCategory == DiscoverCategory.ALL && activeSearchQuery.isBlank()) {
+    val browseMoreRows = remember(uniqueItems, heroItem, topRankedHits, selectedCategory, effectiveSearchQuery, safeColumns) {
+        val gridItems = if (selectedCategory == DiscoverCategory.ALL && effectiveSearchQuery.isBlank()) {
             val featuredIds = buildSet {
                 heroItem?.id?.let { add(it) }
                 topRankedHits.forEach { add(it.id) }
@@ -3076,6 +3121,22 @@ private fun DiscoverHomeTabContent(
         gridItems.chunked(safeColumns)
     }
 
+    val homePullRefreshState = rememberPullToRefreshState()
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        state = homePullRefreshState,
+        modifier = Modifier.fillMaxSize(),
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = homePullRefreshState,
+                isRefreshing = isRefreshing,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
+    ) {
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -3113,7 +3174,8 @@ private fun DiscoverHomeTabContent(
                 onSubmitSearch = onSubmitSearch,
                 onClearSearch = onClearSearch,
                 searchPlaceholder = "Search movies, series, anime...",
-                searchInputTestTag = "discover_search_input"
+                searchInputTestTag = "discover_search_input",
+                isSearchLoading = (isLoading || isSearchPending) && effectiveSearchQuery.isNotBlank()
             )
         }
 
@@ -3205,9 +3267,44 @@ private fun DiscoverHomeTabContent(
                     }
                 )
             }
-        } else if (isLoading && uniqueItems.isEmpty()) {
+        } else if ((isLoading || isSearchPending) && uniqueItems.isEmpty()) {
             item(key = "home_skeleton", contentType = "skeleton") {
-                DiscoverFullSkeletonPlaceholder(columns = safeColumns, includeHero = true)
+                DiscoverFullSkeletonPlaceholder(
+                    columns = safeColumns,
+                    includeHero = effectiveSearchQuery.isBlank()
+                )
+            }
+        } else if (!isLoading && !isSearchPending && effectiveSearchQuery.isNotBlank() && uniqueItems.isEmpty()) {
+            item(key = "home_search_empty", contentType = "empty") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SearchOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "No results for \"$effectiveSearchQuery\"",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        TextButton(onClick = onClearSearch) {
+                            Text("Clear search", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         } else if (!errorMessage.isNullOrBlank() && uniqueItems.isEmpty()) {
             item(key = "home_error_empty", contentType = "empty") {
@@ -3239,7 +3336,7 @@ private fun DiscoverHomeTabContent(
             }
         } else {
             // 1. Clean Featured Spotlight Hero (only when browsing without search)
-            if (heroItem != null && activeSearchQuery.isBlank()) {
+            if (heroItem != null && effectiveSearchQuery.isBlank()) {
                 item(key = "home_hero", contentType = "hero") {
                     AeroHeroWatchNowSpotlight(
                         title = heroItem.title,
@@ -3260,7 +3357,7 @@ private fun DiscoverHomeTabContent(
             }
 
             // 2. Continue Watching (only shown when user has active watch progress)
-            if (watchProgressList.isNotEmpty() && activeSearchQuery.isBlank()) {
+            if (watchProgressList.isNotEmpty() && effectiveSearchQuery.isBlank()) {
                 item(key = "home_continue_watching", contentType = "carousel") {
                     DiscoverContinueWatchingSection(
                         progressList = watchProgressList,
@@ -3270,7 +3367,7 @@ private fun DiscoverHomeTabContent(
             }
 
             // 3. Connected Personal Media Servers (only shown when a server is connected)
-            if (connectedServers.any { it.enabled } && activeSearchQuery.isBlank() && selectedCategory == DiscoverCategory.ALL) {
+            if (connectedServers.any { it.enabled } && effectiveSearchQuery.isBlank() && selectedCategory == DiscoverCategory.ALL) {
                 item(key = "home_connected_servers", contentType = "servers") {
                     JellyfinDiscoverHomeSection(
                         connectedServers = connectedServers,
@@ -3291,7 +3388,7 @@ private fun DiscoverHomeTabContent(
             }
 
             // 4. Clean Curated Carousels + Infinite-Scroll "Browse More" Grid in ALL mode
-            if (selectedCategory == DiscoverCategory.ALL && activeSearchQuery.isBlank()) {
+            if (selectedCategory == DiscoverCategory.ALL && effectiveSearchQuery.isBlank()) {
                 if (topRankedHits.isNotEmpty()) {
                     item(key = "home_top_10", contentType = "carousel") {
                         DiscoverCarouselSectionHeader(
@@ -3362,12 +3459,12 @@ private fun DiscoverHomeTabContent(
                     }
                 }
 
-                // Infinite-Scroll Vertical Grid so Page 2, 3, 4... appear immediately below as you scroll
+                // Infinite-Scroll Vertical Grid so additional titles appear seamlessly as you scroll
                 if (browseMoreRows.isNotEmpty()) {
                     item(key = "home_browse_more_header", contentType = "section_header") {
                         DiscoverCarouselSectionHeader(
                             title = "Browse More",
-                            subtitle = "${uniqueItems.size} titles • Page $currentPage",
+                            subtitle = "",
                             onSeeAll = { onOpenExploreCategory(DiscoverCategory.ALL) }
                         )
                     }
@@ -3406,8 +3503,8 @@ private fun DiscoverHomeTabContent(
                 // Filtered Category or Search Results Adaptive Grid
                 item(key = "home_filtered_header", contentType = "section_header") {
                     DiscoverCarouselSectionHeader(
-                        title = if (activeSearchQuery.isNotBlank()) "Results for \"$activeSearchQuery\"" else selectedCategory.displayName,
-                        subtitle = "${uniqueItems.size} titles"
+                        title = if (effectiveSearchQuery.isNotBlank()) "Results for \"$effectiveSearchQuery\"" else selectedCategory.displayName,
+                        subtitle = ""
                     )
                 }
 
@@ -3456,11 +3553,13 @@ private fun DiscoverHomeTabContent(
             }
         }
     }
+    }
 }
 
 /**
  * 2. EXPLORE TAB (Infinite-Scroll Grid + Sort & Category Filters)
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DiscoverExploreTabContent(
     allItems: List<DiscoverItem>,
@@ -3490,6 +3589,8 @@ private fun DiscoverExploreTabContent(
     onQuickPlay: (DiscoverItem) -> Unit,
     onToggleWatchlist: (DiscoverItem) -> Unit,
     activeFilterCount: Int = 0,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     onOpenMenuDrawer: () -> Unit = {},
     onClearAllFilters: () -> Unit = {},
     onLoadMore: () -> Unit
@@ -3498,12 +3599,19 @@ private fun DiscoverExploreTabContent(
     val latestOnLoadMore by rememberUpdatedState(onLoadMore)
     var exploreSearchOpen by remember { mutableStateOf(searchQuery.isNotBlank() || activeSearchQuery.isNotBlank()) }
 
-    val sortedItems = remember(allItems, advancedFilter) {
+    val effectiveExploreQuery = searchQuery.trim().ifEmpty { activeSearchQuery }
+    val isExploreSearchPending = searchQuery.trim().isNotEmpty() && searchQuery.trim() != activeSearchQuery
+
+    val sortedItems = remember(allItems, advancedFilter, effectiveExploreQuery, isExploreSearchPending) {
         val filtered = allItems.distinctBy { it.id }.filter { item ->
             val maxRes = item.sources.maxOfOrNull { it.resolutionRank } ?: 0
             val passesRes = advancedFilter.minResolutionRank <= 0 || maxRes >= advancedFilter.minResolutionRank
             val passesDirect = !advancedFilter.directStreamOnly || !item.bestStreamUrl.isNullOrBlank()
-            passesRes && passesDirect
+            val passesTyped = !isExploreSearchPending || effectiveExploreQuery.isBlank() ||
+                item.title.contains(effectiveExploreQuery, ignoreCase = true) ||
+                item.genres.any { it.contains(effectiveExploreQuery, ignoreCase = true) } ||
+                (item.synopsis?.contains(effectiveExploreQuery, ignoreCase = true) == true)
+            passesRes && passesDirect && passesTyped
         }
         when (advancedFilter.sortMode) {
             "NEWEST" -> filtered.sortedByDescending { it.releaseYear ?: 0 }
@@ -3550,6 +3658,22 @@ private fun DiscoverExploreTabContent(
             }
     }
 
+    val explorePullRefreshState = rememberPullToRefreshState()
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        state = explorePullRefreshState,
+        modifier = Modifier.fillMaxSize(),
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = explorePullRefreshState,
+                isRefreshing = isRefreshing,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
+    ) {
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -3561,7 +3685,7 @@ private fun DiscoverExploreTabContent(
         item(key = "explore_header", contentType = "header") {
             DiscoverCleanTopBar(
                 title = "Explore",
-                subtitle = if (sortedItems.isNotEmpty()) "${sortedItems.size} titles • Page $currentPage" else "Browse open catalog",
+                subtitle = "Browse open catalog",
                 onOpenMenuDrawer = onOpenMenuDrawer,
                 showSearchButton = true,
                 isSearchOpen = exploreSearchOpen || searchQuery.isNotBlank() || activeSearchQuery.isNotBlank(),
@@ -3579,7 +3703,8 @@ private fun DiscoverExploreTabContent(
                 onSubmitSearch = onSubmitSearch,
                 onClearSearch = onClearSearch,
                 searchPlaceholder = "Search movies, series, anime...",
-                searchInputTestTag = "discover_explore_search_input"
+                searchInputTestTag = "discover_explore_search_input",
+                isSearchLoading = (isLoading || isExploreSearchPending) && effectiveExploreQuery.isNotBlank()
             )
         }
 
@@ -3600,9 +3725,41 @@ private fun DiscoverExploreTabContent(
             )
         }
 
-        if (isLoading && sortedItems.isEmpty()) {
+        if ((isLoading || isExploreSearchPending) && sortedItems.isEmpty()) {
             item(key = "explore_skeleton", contentType = "skeleton") {
                 DiscoverFullSkeletonPlaceholder(columns = safeColumns, includeHero = false)
+            }
+        } else if (!isLoading && !isExploreSearchPending && effectiveExploreQuery.isNotBlank() && sortedItems.isEmpty()) {
+            item(key = "explore_search_empty", contentType = "empty") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SearchOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "No results for \"$effectiveExploreQuery\"",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        TextButton(onClick = onClearSearch) {
+                            Text("Clear search", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         } else {
             itemsIndexed(
@@ -3647,6 +3804,7 @@ private fun DiscoverExploreTabContent(
                 )
             }
         }
+    }
     }
 }
 

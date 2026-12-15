@@ -3671,7 +3671,7 @@ fun MainScreen(
                                 androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
                             }
                         } catch (e: Exception) {
-                            e.printStackTrace()
+                            android.util.Log.w("MainScreen", "Shortcut creation skipped: ${e.message}")
                         }
                         android.widget.Toast.makeText(context, "Shortcut added: ${media.title}", android.widget.Toast.LENGTH_SHORT).show()
                         selectedMediaForOptions = null
@@ -3756,40 +3756,66 @@ fun MainScreen(
 
     if (showRenameDialogForMedia != null) {
         val media = showRenameDialogForMedia!!
-        var newName by remember { mutableStateOf(media.title) }
-        AlertDialog(
+        var newName by remember(media.uriString) { mutableStateOf(media.title) }
+        val renameSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { showRenameDialogForMedia = null },
-            title = { Text("Rename File", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter new file name:")
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val target = showRenameDialogForMedia
-                        showRenameDialogForMedia = null
-                        if (target != null && newName.isNotBlank()) {
-                            viewModel.renameMediaFile(context, target, newName)
-                        }
-                    }
+            sheetState = renameSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Rename File", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Text(
+                    "Enter a new display name for this file:",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("File name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Rename")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialogForMedia = null }) {
-                    Text("Cancel")
+                    OutlinedButton(
+                        onClick = { showRenameDialogForMedia = null },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            val target = showRenameDialogForMedia
+                            showRenameDialogForMedia = null
+                            if (target != null && newName.isNotBlank()) {
+                                viewModel.renameMediaFile(context, target, newName)
+                            }
+                        },
+                        enabled = newName.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.3f)
+                    ) {
+                        Text("Rename", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
-        )
+        }
     }
 
     if (selectedFolderForOptions != null) {
@@ -4049,62 +4075,86 @@ fun MainScreen(
             }
         }
 
-        AlertDialog(
+        val playlistMediaSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { showPlaylistPickerForMedia = null },
-            title = { Text("Add Track to Playlist", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Select an existing playlist or create a new one for '${media.title}':", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    
-                    if (playlists.isNotEmpty()) {
-                        Text("Existing Playlists:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                            columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(1),
-                            modifier = Modifier.heightIn(max = 200.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            playlists.forEach { (name, tracks) ->
-                                item {
-                                    Card(
-                                        onClick = {
-                                            viewModel.addMediaToPlaylist(name, media.uriString)
-                                            android.widget.Toast.makeText(context, "Added track to playlist $name", android.widget.Toast.LENGTH_SHORT).show()
-                                            showPlaylistPickerForMedia = null
-                                        },
-                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                                Text(name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                            }
-                                            Text("${tracks.size} items", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-                                        }
+            sheetState = playlistMediaSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text("Add Track to Playlist", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Text(
+                    "Select a playlist or create a new one for '${media.title}':",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (playlists.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 220.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(playlists.entries.toList(), key = { it.key }) { (name, tracks) ->
+                            Surface(
+                                onClick = {
+                                    viewModel.addMediaToPlaylist(name, media.uriString)
+                                    android.widget.Toast.makeText(context, "Added track to playlist $name", android.widget.Toast.LENGTH_SHORT).show()
+                                    showPlaylistPickerForMedia = null
+                                },
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                        Text(name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                     }
+                                    Text("${tracks.size} items", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
                     }
+                }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
 
-                    OutlinedTextField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it },
-                        label = { Text("Create New Playlist") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    
+                OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    label = { Text("Create New Playlist") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showPlaylistPickerForMedia = null },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel")
+                    }
                     Button(
                         onClick = {
                             if (newPlaylistName.isNotBlank()) {
@@ -4114,20 +4164,14 @@ fun MainScreen(
                             }
                         },
                         enabled = newPlaylistName.isNotBlank(),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.align(Alignment.End)
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.3f)
                     ) {
-                        Text("Create & Add", fontSize = 12.sp)
+                        Text("Create & Add", fontWeight = FontWeight.SemiBold)
                     }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showPlaylistPickerForMedia = null }) {
-                    Text("Cancel")
-                }
             }
-        )
+        }
     }
 
     if (showPlaylistPickerForFolder != null) {
@@ -4154,62 +4198,84 @@ fun MainScreen(
             }
         }
 
-        AlertDialog(
+        val playlistFolderSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { showPlaylistPickerForFolder = null },
-            title = { Text("Add Folder to Playlist", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Add all ${items.size} files in this folder to a playlist:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    
-                    if (playlists.isNotEmpty()) {
-                        Text("Existing Playlists:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                            columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(1),
-                            modifier = Modifier.heightIn(max = 200.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            playlists.forEach { (name, tracks) ->
-                                item {
-                                    Card(
-                                        onClick = {
-                                            viewModel.addMultipleMediaToPlaylist(name, items.map { it.uriString })
-                                            android.widget.Toast.makeText(context, "Added ${items.size} files to playlist $name", android.widget.Toast.LENGTH_SHORT).show()
-                                            showPlaylistPickerForFolder = null
-                                        },
-                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                                Text(name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                            }
-                                            Text("${tracks.size} items", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-                                        }
+            sheetState = playlistFolderSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text("Add Folder to Playlist", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Text(
+                    "Add all ${items.size} files in this folder to a playlist:",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (playlists.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 220.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(playlists.entries.toList(), key = { it.key }) { (name, tracks) ->
+                            Surface(
+                                onClick = {
+                                    viewModel.addMultipleMediaToPlaylist(name, items.map { it.uriString })
+                                    android.widget.Toast.makeText(context, "Added ${items.size} files to playlist $name", android.widget.Toast.LENGTH_SHORT).show()
+                                    showPlaylistPickerForFolder = null
+                                },
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                        Text(name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                     }
+                                    Text("${tracks.size} items", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
                     }
+                }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
 
-                    OutlinedTextField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it },
-                        label = { Text("Create New Playlist") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    
+                OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    label = { Text("Create New Playlist") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showPlaylistPickerForFolder = null },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel")
+                    }
                     Button(
                         onClick = {
                             if (newPlaylistName.isNotBlank()) {
@@ -4219,20 +4285,14 @@ fun MainScreen(
                             }
                         },
                         enabled = newPlaylistName.isNotBlank(),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.align(Alignment.End)
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.3f)
                     ) {
-                        Text("Create & Add All", fontSize = 12.sp)
+                        Text("Create & Add All", fontWeight = FontWeight.SemiBold)
                     }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showPlaylistPickerForFolder = null }) {
-                    Text("Cancel")
-                }
             }
-        )
+        }
     }
 
     if (showSubtitleDownloadDialog != null) {
@@ -4453,208 +4513,284 @@ Subtitle for ${media.title} ($selectedLanguage)
     }
 
     if (showAboutDialog) {
-            AlertDialog(
+            val aboutSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
                 onDismissRequest = { showAboutDialog = false },
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.PlayCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Aero Player", fontWeight = FontWeight.Bold)
+                sheetState = aboutSheetState,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                dragHandle = { BottomSheetDefaults.DragHandle() }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PlayCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                        Column {
+                            Text("Aero Player", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                            Text(
+                                "Version ${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
-                },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text(
                             "A fast, offline-first media player built with Material Design 3 for smooth local and network playback.",
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            "Version: ${com.emptysol.aeroplayer.BuildConfig.VERSION_NAME}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
                         )
                     }
-                },
-                confirmButton = {
-                    Button(onClick = { showAboutDialog = false }) {
-                        Text("OK")
+                    Button(
+                        onClick = { showAboutDialog = false },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Close", fontWeight = FontWeight.SemiBold)
                     }
                 }
-            )
+            }
         }
 
         if (mediaToDelete != null) {
             val item = mediaToDelete!!
-            AlertDialog(
+            val deleteFileSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
                 onDismissRequest = { mediaToDelete = null },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                },
-                title = {
+                sheetState = deleteFileSheetState,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                dragHandle = { BottomSheetDefaults.DragHandle() }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.errorContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        }
+                        Column {
+                            Text("Delete File", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                            Text(
+                                item.title,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     Text(
-                        text = "Delete File",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                },
-                text = {
-                    Text(
-                        text = "Are you sure you want to delete '${item.title}'?",
-                        fontSize = 14.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        "Are you sure you want to permanently remove '${item.title}' from your library and storage?",
+                        fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                            viewModel.deleteMedia(item)
-                            android.widget.Toast.makeText(context, "Deleted '${item.title}'", android.widget.Toast.LENGTH_SHORT).show()
-                            mediaToDelete = null
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Delete", color = MaterialTheme.colorScheme.onPrimary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(
+                            onClick = { mediaToDelete = null },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel")
+                        }
+                        Button(
+                            onClick = {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                viewModel.deleteMedia(item)
+                                android.widget.Toast.makeText(context, "Deleted '${item.title}'", android.widget.Toast.LENGTH_SHORT).show()
+                                mediaToDelete = null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1.3f)
+                        ) {
+                            Text("Delete", fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                },
-                dismissButton = {
-                    OutlinedButton(
-                        onClick = { mediaToDelete = null },
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Cancel")
-                    }
-                },
-                shape = RoundedCornerShape(24.dp),
-                containerColor = MaterialTheme.colorScheme.surface
-            )
+                }
+            }
         }
 
         if (multiMediaToDelete != null) {
             val items = multiMediaToDelete!!
-            AlertDialog(
+            val multiDeleteSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
                 onDismissRequest = { multiMediaToDelete = null },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                },
-                title = {
+                sheetState = multiDeleteSheetState,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                dragHandle = { BottomSheetDefaults.DragHandle() }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.errorContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        }
+                        Column {
+                            Text("Delete ${items.size} Files", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                            Text("Selected media items", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     Text(
-                        text = "Delete Files",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                },
-                text = {
-                    Text(
-                        text = "Are you sure you want to delete these ${items.size} files?",
-                        fontSize = 14.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        "Are you sure you want to permanently delete these ${items.size} selected files?",
+                        fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                            viewModel.deleteMediaBatch(items)
-                            android.widget.Toast.makeText(context, "Deleted ${items.size} files", android.widget.Toast.LENGTH_SHORT).show()
-                            selectedMediaSet.clear()
-                            isSelectModeActive = false
-                            multiMediaToDelete = null
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Delete", color = MaterialTheme.colorScheme.onPrimary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(
+                            onClick = { multiMediaToDelete = null },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel")
+                        }
+                        Button(
+                            onClick = {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                viewModel.deleteMediaBatch(items)
+                                android.widget.Toast.makeText(context, "Deleted ${items.size} files", android.widget.Toast.LENGTH_SHORT).show()
+                                selectedMediaSet.clear()
+                                isSelectModeActive = false
+                                multiMediaToDelete = null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1.3f)
+                        ) {
+                            Text("Delete All", fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                },
-                dismissButton = {
-                    OutlinedButton(
-                        onClick = { multiMediaToDelete = null },
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Cancel")
-                    }
-                },
-                shape = RoundedCornerShape(24.dp),
-                containerColor = MaterialTheme.colorScheme.surface
-            )
+                }
+            }
         }
 
         if (folderToDelete != null) {
             val (folderPath, filesInFolder) = folderToDelete!!
-            AlertDialog(
+            val folderDeleteSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
                 onDismissRequest = { folderToDelete = null },
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.Folder,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                },
-                title = {
+                sheetState = folderDeleteSheetState,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                dragHandle = { BottomSheetDefaults.DragHandle() }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.errorContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        }
+                        Column {
+                            Text("Delete Folder", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                            Text("${filesInFolder.size} files inside", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     Text(
-                        text = "Delete Folder",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                },
-                text = {
-                    Text(
-                        text = "Are you sure you want to delete folder '$folderPath'?",
-                        fontSize = 14.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        "Are you sure you want to delete folder '$folderPath' and all files inside?",
+                        fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                            viewModel.deleteMediaBatch(filesInFolder)
-                            try {
-                                val dirFile = java.io.File("/storage/emulated/0/$folderPath")
-                                if (dirFile.exists() && dirFile.isDirectory) {
-                                    dirFile.deleteRecursively()
-                                } else {
-                                    val fullDir = java.io.File(folderPath)
-                                    if (fullDir.exists() && fullDir.isDirectory) {
-                                        fullDir.deleteRecursively()
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(
+                            onClick = { folderToDelete = null },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel")
+                        }
+                        Button(
+                            onClick = {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                viewModel.deleteMediaBatch(filesInFolder)
+                                try {
+                                    val dirFile = java.io.File("/storage/emulated/0/$folderPath")
+                                    if (dirFile.exists() && dirFile.isDirectory) {
+                                        dirFile.deleteRecursively()
+                                    } else {
+                                        val fullDir = java.io.File(folderPath)
+                                        if (fullDir.exists() && fullDir.isDirectory) {
+                                            fullDir.deleteRecursively()
+                                        }
                                     }
+                                } catch (_: Exception) {
                                 }
-                            } catch (e: Exception) {
-                                // ignore
-                            }
-                            android.widget.Toast.makeText(context, "Deleted folder '$folderPath'", android.widget.Toast.LENGTH_SHORT).show()
-                            folderToDelete = null
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Delete", color = MaterialTheme.colorScheme.onPrimary)
+                                android.widget.Toast.makeText(context, "Deleted folder '$folderPath'", android.widget.Toast.LENGTH_SHORT).show()
+                                folderToDelete = null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1.3f)
+                        ) {
+                            Text("Delete Folder", fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                },
-                dismissButton = {
-                    OutlinedButton(
-                        onClick = { folderToDelete = null },
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Cancel")
-                    }
-                },
-                shape = RoundedCornerShape(24.dp),
-                containerColor = MaterialTheme.colorScheme.surface
-            )
+                }
+            }
         }
     }
 }
@@ -5426,6 +5562,7 @@ data class MediaExtendedDetails(
     val dateString: String? = null
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaInfoDialog(
     media: MediaEntity,
@@ -5506,7 +5643,8 @@ fun MediaInfoDialog(
                     dateString = dateStr
                 )
             } catch (e: Exception) {
-                e.printStackTrace()
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainScreen", "Extended media details unavailable: ${e.message}")
             } finally {
                 try { retriever.release() } catch (e: Exception) {}
                 isLoading = false
@@ -5514,9 +5652,22 @@ fun MediaInfoDialog(
         }
     }
 
-    AlertDialog(
+    val infoSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
+        sheetState = infoSheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = { BottomSheetDefaults.DragHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -5538,19 +5689,17 @@ fun MediaInfoDialog(
                 Column {
                     Text(
                         text = "File Details",
-                        fontWeight = FontWeight.Black,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 18.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = if (media.isVideo) "Video details" else "Audio details",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-        },
-        text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -5919,18 +6068,16 @@ fun MediaInfoDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
             Button(
                 onClick = onDismiss,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Close", fontWeight = FontWeight.Bold)
+                Text("Close", fontWeight = FontWeight.SemiBold)
             }
-        },
-        shape = RoundedCornerShape(24.dp)
-    )
+        }
+    }
 }
 
 @Composable
@@ -7160,13 +7307,14 @@ fun StreamOnlyTabContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlaylistTabContent(
     viewModel: MainViewModel,
     onPlayItem: (MediaEntity) -> Unit
 ) {
-    val prefs by viewModel.preferencesState.collectAsState()
-    val mediaList by viewModel.filteredMediaList.collectAsState()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val mediaList by viewModel.filteredMediaList.collectAsStateWithLifecycle()
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var selectedPlaylistName by remember { mutableStateOf<String?>(null) }
@@ -7188,44 +7336,67 @@ fun PlaylistTabContent(
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("MainScreen", "Playlists JSON parse fallback: ${e.message}")
         }
         map
     }
 
     if (showCreateDialog) {
-        AlertDialog(
+        val createPlaylistSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("Create New Playlist", fontWeight = FontWeight.Bold) },
-            text = {
+            sheetState = createPlaylistSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Create New Playlist", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 OutlinedTextField(
                     value = newPlaylistName,
                     onValueChange = { newPlaylistName = it },
                     label = { Text("Playlist Name") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val trimmed = newPlaylistName.trim()
-                        if (trimmed.isNotEmpty()) {
-                            viewModel.createPlaylist(trimmed)
-                            newPlaylistName = ""
-                            showCreateDialog = false
-                        }
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Create")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("Cancel")
+                    OutlinedButton(
+                        onClick = { showCreateDialog = false },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            val trimmed = newPlaylistName.trim()
+                            if (trimmed.isNotEmpty()) {
+                                viewModel.createPlaylist(trimmed)
+                                newPlaylistName = ""
+                                showCreateDialog = false
+                            }
+                        },
+                        enabled = newPlaylistName.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.3f)
+                    ) {
+                        Text("Create", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
-        )
+        }
     }
 
     Column(

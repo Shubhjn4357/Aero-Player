@@ -53,7 +53,7 @@ object MediaCacheManager {
             memoryCache.set(list)
             return list
         } catch (e: Throwable) {
-            e.printStackTrace()
+            android.util.Log.w("MediaCacheManager", "Cache load skipped: ${e.message}")
             return emptyList()
         }
     }
@@ -90,7 +90,8 @@ object MediaCacheManager {
                 tempFile.renameTo(targetFile)
             }
         } catch (e: Throwable) {
-            e.printStackTrace()
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("MediaCacheManager", "Cache save skipped: ${e.message}")
         }
     }
 

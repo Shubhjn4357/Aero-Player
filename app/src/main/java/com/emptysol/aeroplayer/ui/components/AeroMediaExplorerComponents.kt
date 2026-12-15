@@ -117,6 +117,7 @@ fun AeroExplorerFolderGridCard(
     badgeText: String? = null,
     iconTint: Color = MaterialTheme.colorScheme.primary,
     isSelected: Boolean = false,
+    leadingThumbnail: (@Composable BoxScope.() -> Unit)? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -151,17 +152,37 @@ fun AeroExplorerFolderGridCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(56.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(iconTint.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(26.dp)
-                    )
+                    if (leadingThumbnail != null) {
+                        leadingThumbnail()
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(3.dp)
+                                .size(18.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                 }
                 Text(
                     text = title,
@@ -226,6 +247,7 @@ fun AeroExplorerFolderListRow(
     iconTint: Color = MaterialTheme.colorScheme.primary,
     isSelected: Boolean = false,
     showChevron: Boolean = true,
+    leadingThumbnail: (@Composable BoxScope.() -> Unit)? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -259,17 +281,21 @@ fun AeroExplorerFolderListRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(46.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(iconTint.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(22.dp)
-                )
+                if (leadingThumbnail != null) {
+                    leadingThumbnail()
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(

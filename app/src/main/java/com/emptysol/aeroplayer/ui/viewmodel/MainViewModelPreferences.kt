@@ -238,7 +238,8 @@ fun MainViewModel.updatePerVideoVolumeBrightness(uriString: String, volume: Floa
             json.put(uriString, videoObj)
             preferenceRepository.updatePreferences(current.copy(perVideoSettingsJson = json.toString()))
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("MainViewModelPrefs", "Save per-video volume/brightness failed: ${e.message}")
         }
     }
 }
@@ -266,7 +267,8 @@ fun MainViewModel.updatePerVideoSettings(
             json.put(uriString, videoObj)
             preferenceRepository.updatePreferences(current.copy(perVideoSettingsJson = json.toString()))
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("MainViewModelPrefs", "Save per-video settings failed: ${e.message}")
         }
     }
 }
@@ -304,7 +306,8 @@ fun MainViewModel.updatePerVideoSubtitle(
             json.put(uriString, videoObj)
             preferenceRepository.updatePreferences(current.copy(perVideoSettingsJson = json.toString()))
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("MainViewModelPrefs", "Save per-video subtitle failed: ${e.message}")
         }
     }
 }
@@ -351,7 +354,8 @@ fun MainViewModel.updatePerVideoAudio(
             json.put(uriString, videoObj)
             preferenceRepository.updatePreferences(current.copy(perVideoSettingsJson = json.toString()))
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("MainViewModelPrefs", "Save per-video audio failed: ${e.message}")
         }
     }
 }
@@ -366,7 +370,8 @@ fun MainViewModel.updatePerVideoEngine(uriString: String, engine: String) {
             json.put(uriString, videoObj)
             preferenceRepository.updatePreferences(current.copy(perVideoSettingsJson = json.toString()))
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("MainViewModelPrefs", "Save per-video engine failed: ${e.message}")
         }
     }
 }

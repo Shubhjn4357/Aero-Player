@@ -39,6 +39,7 @@ import com.emptysol.aeroplayer.ui.components.AeroStatusBadge
 import com.emptysol.aeroplayer.ui.components.AeroTonalCard
 import com.emptysol.aeroplayer.ui.components.AppScreenScaffold
 import com.emptysol.aeroplayer.ui.theme.AeroTheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emptysol.aeroplayer.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -97,6 +98,7 @@ fun DownloadManagerScreen(
     var urlInput by rememberSaveable { mutableStateOf("") }
     var filterChip by rememberSaveable { mutableStateOf("All") }
     var downloads by remember { mutableStateOf<List<DirectDownloadItem>>(emptyList()) }
+    var isInitialLoading by remember { mutableStateOf(true) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
     BackHandler { onBack() }
@@ -107,7 +109,7 @@ fun DownloadManagerScreen(
             trimmedInput.lowercase(Locale.US).endsWith(".torrent")
     }
 
-    val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsState()
+    val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsStateWithLifecycle()
 
     // Live poll Android DownloadManager on IO dispatcher (slows down in Battery Saver mode)
     LaunchedEffect(refreshTrigger, batterySaverEnabled) {
@@ -116,6 +118,7 @@ fun DownloadManagerScreen(
                 querySystemDownloads(context)
             }
             downloads = loaded
+            isInitialLoading = false
             val hasActive = loaded.any { it.isActive }
             val intervals = com.emptysol.aeroplayer.core.BatterySaverPolicy.currentIntervals(batterySaverEnabled)
             delay(
@@ -184,10 +187,16 @@ fun DownloadManagerScreen(
 
     AppScreenScaffold(
         title = "Download Manager",
-        subtitle = "$activeCount active • $completedCount completed • Direct HTTP/HTTPS",
+        subtitle = if (activeCount > 0) "$activeCount active • $completedCount completed" else "$completedCount completed",
         onNavigateBack = onBack,
         backButtonTestTag = "download_manager_back_btn",
         actions = {
+            IconButton(
+                onClick = { refreshTrigger++ },
+                modifier = Modifier.testTag("download_refresh_btn")
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh Downloads", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             IconButton(
                 onClick = onOpenTorrentManager,
                 modifier = Modifier.testTag("download_open_torrents_btn")
@@ -202,137 +211,130 @@ fun DownloadManagerScreen(
             }
         }
     ) {
-        // URL Input Card (Tonal surface without heavy borders)
+        // Compact Single-Row Quick Download Bar (keeps full list visible immediately)
         AeroTonalCard(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
                 .testTag("download_url_card")
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "New Direct Download",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurface
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        placeholder = { Text("Paste direct URL or magnet link...", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            if (urlInput.isNotEmpty()) {
+                                IconButton(onClick = { urlInput = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear URL", modifier = Modifier.size(18.dp))
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                        if (!clipText.isNullOrBlank()) {
+                                            urlInput = clipText.trim()
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Default.ContentPaste, contentDescription = "Paste URL", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { if (!isMagnetOrTorrent) enqueueDirectUrl(urlInput) }),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("download_url_input")
                     )
-                    IconButton(
-                        onClick = { refreshTrigger++ },
-                        modifier = Modifier.size(32.dp).testTag("download_refresh_btn")
-                    ) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = "Refresh Downloads",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    placeholder = { Text("https://example.com/video.mp4", fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    trailingIcon = {
-                        if (urlInput.isNotEmpty()) {
-                            IconButton(onClick = { urlInput = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear URL", modifier = Modifier.size(18.dp))
-                            }
-                        } else {
-                            IconButton(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                                    if (!clipText.isNullOrBlank()) {
-                                        urlInput = clipText.trim()
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste URL", modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (!isMagnetOrTorrent) enqueueDirectUrl(urlInput) }),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("download_url_input")
-                )
 
-                    if (isMagnetOrTorrent) {
-                        FilledTonalButton(
-                            onClick = {
-                                viewModel.addTorrentFromInput(trimmedInput) { res ->
-                                    res.onSuccess {
-                                        Toast.makeText(context, "Sent to Torrent Manager: ${it.title}", Toast.LENGTH_SHORT).show()
-                                    }.onFailure {
-                                        Toast.makeText(context, it.message ?: "Invalid torrent link", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                                urlInput = ""
-                                onOpenTorrentManager()
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("btn_send_to_torrent_manager")
-                        ) {
-                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Detected Magnet / .torrent — Open in Torrent Manager", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                        }
-                    } else {
-                        Button(
+                    if (!isMagnetOrTorrent) {
+                        FilledIconButton(
                             onClick = { enqueueDirectUrl(urlInput) },
                             enabled = trimmedInput.isNotBlank(),
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .size(48.dp)
                                 .testTag("btn_start_http_download")
                         ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Start Download", fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.Download, contentDescription = "Start Download", modifier = Modifier.size(20.dp))
                         }
                     }
                 }
-            }
 
-            // Filter Chips
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("All", "Active", "Completed", "Failed").forEach { label ->
-                    FilterChip(
-                        selected = filterChip == label,
-                        onClick = { filterChip = label },
-                        label = { Text(label, fontSize = 12.sp) },
-                        modifier = Modifier.testTag("download_filter_${label.lowercase(Locale.US)}")
-                    )
+                if (isMagnetOrTorrent) {
+                    FilledTonalButton(
+                        onClick = {
+                            viewModel.addTorrentFromInput(trimmedInput) { res ->
+                                res.onSuccess {
+                                    Toast.makeText(context, "Sent to Torrent Manager: ${it.title}", Toast.LENGTH_SHORT).show()
+                                }.onFailure {
+                                    Toast.makeText(context, it.message ?: "Invalid torrent link", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            urlInput = ""
+                            onOpenTorrentManager()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("btn_send_to_torrent_manager")
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Magnet / .torrent in Torrent Manager", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
                 }
             }
+        }
 
-            if (filteredDownloads.isEmpty()) {
-                AeroExplorerEmptyState(
-                    icon = Icons.Default.DownloadForOffline,
-                    title = "No downloads in \"$filterChip\"",
-                    subtitle = "Paste any direct HTTP/HTTPS video, audio, or file URL above to download directly into AeroDownloads.",
-                    modifier = Modifier.weight(1f)
+        // Filter Chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("All", "Active", "Completed", "Failed").forEach { label ->
+                FilterChip(
+                    selected = filterChip == label,
+                    onClick = { filterChip = label },
+                    label = { Text(label, fontSize = 12.sp) },
+                    modifier = Modifier.testTag("download_filter_${label.lowercase(Locale.US)}")
                 )
-            } else {
+            }
+        }
+
+        if (isInitialLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+            }
+        } else if (filteredDownloads.isEmpty()) {
+            AeroExplorerEmptyState(
+                icon = Icons.Default.DownloadForOffline,
+                title = "No downloads in \"$filterChip\"",
+                subtitle = "Paste any direct video, audio, or file URL above to download directly.",
+                modifier = Modifier.weight(1f)
+            )
+        } else {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emptysol.aeroplayer.R
 import com.emptysol.aeroplayer.data.database.PreferenceEntity
 import com.emptysol.aeroplayer.data.database.RssFeedEntity
@@ -221,6 +223,10 @@ fun SchedulerAndBandwidthTab(
         TorrentScheduler.parseDaysJson(prefs.torrentScheduleDaysJson)
     }
 
+    var showManualSpeedCaps by remember(prefs.torrentGlobalDownloadCapKbps, prefs.torrentGlobalUploadCapKbps) {
+        mutableStateOf(prefs.torrentGlobalDownloadCapKbps > 0 || prefs.torrentGlobalUploadCapKbps > 0)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -228,11 +234,12 @@ fun SchedulerAndBandwidthTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AeroSectionHeader("Bandwidth Optimization & Speed Caps")
+        AeroSectionHeader("Bandwidth & Speed")
 
         Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -242,15 +249,15 @@ fun SchedulerAndBandwidthTab(
                     fontSize = 13.sp
                 )
                 Text(
-                    "Link capacity: ↓ ${engineStatus.networkCondition.linkDownstreamKbps / 1000} Mbps / ↑ ${engineStatus.networkCondition.linkUpstreamKbps / 1000} Mbps",
+                    "Capacity: ↓ ${engineStatus.networkCondition.linkDownstreamKbps / 1000} Mbps / ↑ ${engineStatus.networkCondition.linkUpstreamKbps / 1000} Mbps",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsState()
+                val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsStateWithLifecycle()
                 AeroSwitchItem(
                     title = "Auto-Bandwidth Optimizer",
-                    subtitle = "Automatically scales download & upload throughput to your live network condition",
+                    subtitle = "Automatically scales transfer speed to live network conditions",
                     checked = prefs.torrentAutoBandwidth,
                     onCheckedChange = { enabled ->
                         viewModel.updateTorrentPreferences { it.copy(torrentAutoBandwidth = enabled) }
@@ -266,54 +273,88 @@ fun SchedulerAndBandwidthTab(
                     switchTestTag = "scheduler_battery_saver_switch"
                 )
 
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showManualSpeedCaps = !showManualSpeedCaps }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = dlCapText,
-                        onValueChange = { dlCapText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("DL Cap (KB/s, 0=Max)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = ulCapText,
-                        onValueChange = { ulCapText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("UL Cap (KB/s, 0=Max)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Manual Speed Caps", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (prefs.torrentGlobalDownloadCapKbps == 0 && prefs.torrentGlobalUploadCapKbps == 0) "Unlimited"
+                            else "↓ ${prefs.torrentGlobalDownloadCapKbps} KB/s • ↑ ${prefs.torrentGlobalUploadCapKbps} KB/s",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showManualSpeedCaps) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = "Toggle manual speed caps",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Button(
-                    onClick = {
-                        val dl = dlCapText.toIntOrNull() ?: 0
-                        val ul = ulCapText.toIntOrNull() ?: 0
-                        viewModel.updateTorrentPreferences {
-                            it.copy(torrentGlobalDownloadCapKbps = dl, torrentGlobalUploadCapKbps = ul)
+                AnimatedVisibility(visible = showManualSpeedCaps) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = dlCapText,
+                                onValueChange = { dlCapText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("DL Cap (KB/s)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = ulCapText,
+                                onValueChange = { ulCapText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("UL Cap (KB/s)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
-                        Toast.makeText(context, "Global speed limits saved", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Apply Speed Limits")
+                        Button(
+                            onClick = {
+                                val dl = dlCapText.toIntOrNull() ?: 0
+                                val ul = ulCapText.toIntOrNull() ?: 0
+                                viewModel.updateTorrentPreferences {
+                                    it.copy(torrentGlobalDownloadCapKbps = dl, torrentGlobalUploadCapKbps = ul)
+                                }
+                                Toast.makeText(context, "Global speed limits saved", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Apply Speed Limits")
+                        }
+                    }
                 }
             }
         }
 
-        AeroSectionHeader("Download & Seeding Scheduler")
+        AeroSectionHeader("Transfer Scheduler")
 
         Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 AeroSwitchItem(
                     title = "Enable Transfer Scheduler",
-                    subtitle = "Current directive: ${engineStatus.scheduleDirective.name}",
+                    subtitle = if (prefs.torrentSchedulerEnabled) {
+                        "${TorrentScheduler.formatMinute(prefs.torrentScheduleStartMinute)} → ${TorrentScheduler.formatMinute(prefs.torrentScheduleEndMinute)} • ${engineStatus.scheduleDirective.name}"
+                    } else {
+                        "Run transfers only during scheduled hours"
+                    },
                     checked = prefs.torrentSchedulerEnabled,
                     onCheckedChange = { enabled ->
                         viewModel.updateTorrentPreferences { it.copy(torrentSchedulerEnabled = enabled) }
@@ -321,84 +362,89 @@ fun SchedulerAndBandwidthTab(
                     testTag = "switch_scheduler_enabled"
                 )
 
-                val dayLabels = listOf(1 to "M", 2 to "T", 3 to "W", 4 to "T", 5 to "F", 6 to "S", 7 to "S")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    dayLabels.forEach { (dayNum, label) ->
-                        val selected = dayNum in activeDays
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                val next = if (selected) activeDays - dayNum else activeDays + dayNum
-                                val arr = JSONArray(next.sorted())
-                                viewModel.updateTorrentPreferences {
-                                    it.copy(torrentScheduleDaysJson = arr.toString())
-                                }
-                            },
-                            label = { Text(label, fontWeight = FontWeight.Bold) }
-                        )
-                    }
-                }
+                AnimatedVisibility(visible = prefs.torrentSchedulerEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val dayLabels = listOf(1 to "M", 2 to "T", 3 to "W", 4 to "T", 5 to "F", 6 to "S", 7 to "S")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            dayLabels.forEach { (dayNum, label) ->
+                                val selected = dayNum in activeDays
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        val next = if (selected) activeDays - dayNum else activeDays + dayNum
+                                        val arr = JSONArray(next.sorted())
+                                        viewModel.updateTorrentPreferences {
+                                            it.copy(torrentScheduleDaysJson = arr.toString())
+                                        }
+                                    },
+                                    label = { Text(label, fontWeight = FontWeight.Bold) }
+                                )
+                            }
+                        }
 
-                Text(
-                    "Active Window: ${TorrentScheduler.formatMinute(prefs.torrentScheduleStartMinute)} → ${TorrentScheduler.formatMinute(prefs.torrentScheduleEndMinute)}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text("Start Time", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Slider(
-                    value = prefs.torrentScheduleStartMinute.toFloat(),
-                    onValueChange = { m ->
-                        viewModel.updateTorrentPreferences { it.copy(torrentScheduleStartMinute = (m.toInt() / 15) * 15) }
-                    },
-                    valueRange = 0f..1425f
-                )
-                Text("End Time", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Slider(
-                    value = prefs.torrentScheduleEndMinute.toFloat(),
-                    onValueChange = { m ->
-                        viewModel.updateTorrentPreferences { it.copy(torrentScheduleEndMinute = (m.toInt() / 15) * 15) }
-                    },
-                    valueRange = 0f..1439f
-                )
-
-                Text("Mode inside active window:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                val modes = listOf("DOWNLOAD_AND_SEED" to "Download & Seed", "SEED_ONLY" to "Seed Only", "PAUSE_ALL" to "Pause All")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    modes.forEach { (key, label) ->
-                        FilterChip(
-                            selected = prefs.torrentScheduleAction == key,
-                            onClick = {
-                                viewModel.updateTorrentPreferences { it.copy(torrentScheduleAction = key) }
-                            },
-                            label = { Text(label, fontSize = 12.sp) }
+                        Text(
+                            "Active Window: ${TorrentScheduler.formatMinute(prefs.torrentScheduleStartMinute)} → ${TorrentScheduler.formatMinute(prefs.torrentScheduleEndMinute)}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
+                        Text("Start Time", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Slider(
+                            value = prefs.torrentScheduleStartMinute.toFloat(),
+                            onValueChange = { m ->
+                                viewModel.updateTorrentPreferences { it.copy(torrentScheduleStartMinute = (m.toInt() / 15) * 15) }
+                            },
+                            valueRange = 0f..1425f
+                        )
+                        Text("End Time", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Slider(
+                            value = prefs.torrentScheduleEndMinute.toFloat(),
+                            onValueChange = { m ->
+                                viewModel.updateTorrentPreferences { it.copy(torrentScheduleEndMinute = (m.toInt() / 15) * 15) }
+                            },
+                            valueRange = 0f..1439f
+                        )
+
+                        Text("Mode inside active window:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        val modes = listOf("DOWNLOAD_AND_SEED" to "Download & Seed", "SEED_ONLY" to "Seed Only", "PAUSE_ALL" to "Pause All")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            modes.forEach { (key, label) ->
+                                FilterChip(
+                                    selected = prefs.torrentScheduleAction == key,
+                                    onClick = {
+                                        viewModel.updateTorrentPreferences { it.copy(torrentScheduleAction = key) }
+                                    },
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        AeroSectionHeader("Auto-Completion Actions (When All Finish)")
+        AeroSectionHeader("When All Downloads Finish")
 
         Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val actions = listOf(
-                    "NONE" to "Do Nothing (Keep Seeding)",
-                    "PAUSE_SEEDING" to "Pause All Seeding on Completion",
-                    "STOP_SERVICE" to "Stop Background Sync Service",
-                    "EXIT_APP" to "Close Aero Player Process on Completion"
+                    "NONE" to "Keep Seeding",
+                    "PAUSE_SEEDING" to "Pause Seeding",
+                    "STOP_SERVICE" to "Stop Background Service",
+                    "EXIT_APP" to "Close Aero Player"
                 )
                 actions.forEach { (code, label) ->
                     Row(
@@ -426,6 +472,7 @@ fun SchedulerAndBandwidthTab(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RemoteAndVpnTab(
     viewModel: MainViewModel,
@@ -433,10 +480,41 @@ fun RemoteAndVpnTab(
     engineStatus: TorrentEngineStatus
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsState()
+    val batterySaverEnabled by viewModel.batterySaverEnabled.collectAsStateWithLifecycle()
+    val vpnConfig by viewModel.vpnConfigFlow.collectAsStateWithLifecycle()
+    val inbuiltState by viewModel.inbuiltVpnState.collectAsStateWithLifecycle()
+    val vpn = engineStatus.vpnStatus
     var portText by remember(prefs.torrentRemotePort) { mutableStateOf(prefs.torrentRemotePort.toString()) }
     var pinText by remember(prefs.torrentRemotePin) { mutableStateOf(prefs.torrentRemotePin) }
     var showAddCustomVpnDialog by remember { mutableStateOf(false) }
+    var customDns1Text by remember(vpnConfig.customPrimaryDns) { mutableStateOf(vpnConfig.customPrimaryDns) }
+    var customDns2Text by remember(vpnConfig.customSecondaryDns) { mutableStateOf(vpnConfig.customSecondaryDns) }
+
+    val vpnConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.startInbuiltVpn()
+            Toast.makeText(context, "Inbuilt Aero Privacy VPN connected", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "VPN permission declined", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val toggleInbuiltVpnAction = {
+        if (inbuiltState.isRunning) {
+            viewModel.stopInbuiltVpn()
+            Toast.makeText(context, "Inbuilt VPN disconnected", Toast.LENGTH_SHORT).show()
+        } else {
+            val prepareIntent = VpnAndCyberGhostHelper.prepareInbuiltVpnIntent(context)
+            if (prepareIntent != null) {
+                vpnConsentLauncher.launch(prepareIntent)
+            } else {
+                viewModel.startInbuiltVpn()
+                Toast.makeText(context, "Inbuilt Aero Privacy VPN started", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -445,133 +523,11 @@ fun RemoteAndVpnTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        AeroSectionHeader(stringResource(R.string.battery_saver_section_title))
-
-        BatterySaverModeCard(
-            enabled = batterySaverEnabled,
-            onToggle = { enabled -> viewModel.setBatterySaverEnabled(enabled) },
-            bondingSummary = engineStatus.bondingStatusSummary,
-            cardTestTag = "battery_saver_mode_card",
-            switchTestTag = "battery_saver_mode_switch"
-        )
-
-        AeroSectionHeader("Remote Web UI (LAN Control)")
-
+        // VPN Controls First — Primary Focus of VPN Manager
         Card(
             shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AeroSwitchItem(
-                    title = "Enable Remote Web UI Server",
-                    subtitle = "Add magnets and manage downloads from any PC or mobile browser on your Wi-Fi",
-                    checked = prefs.torrentRemoteEnabled,
-                    onCheckedChange = { enabled ->
-                        viewModel.updateTorrentPreferences { it.copy(torrentRemoteEnabled = enabled) }
-                    },
-                    testTag = "switch_remote_web_ui"
-                )
-
-                val remoteState = engineStatus.remoteServerState
-                if (remoteState.isRunning) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Web UI Live (${remoteState.requestCount} requests)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                                Text(remoteState.url, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            }
-                            IconButton(onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Aero Remote URL", remoteState.url))
-                                Toast.makeText(context, "Copied Remote URL", Toast.LENGTH_SHORT).show()
-                            }) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy URL", tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                            }
-                        }
-                    }
-                } else if (!remoteState.error.isNullOrBlank()) {
-                    Text(remoteState.error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = portText,
-                        onValueChange = { portText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Port") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = pinText,
-                        onValueChange = { pinText = it },
-                        label = { Text("Access PIN (Optional)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.4f)
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        val port = (portText.toIntOrNull() ?: 8090).coerceIn(1024, 65535)
-                        viewModel.updateTorrentPreferences {
-                            it.copy(torrentRemotePort = port, torrentRemotePin = pinText.trim())
-                        }
-                        Toast.makeText(context, "Remote Web UI settings applied", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Save Port & PIN")
-                }
-            }
-        }
-
-        val vpnConfig by viewModel.vpnConfigFlow.collectAsState()
-        val inbuiltState by viewModel.inbuiltVpnState.collectAsState()
-        val vpn = engineStatus.vpnStatus
-        var customDns1Text by remember(vpnConfig.customPrimaryDns) { mutableStateOf(vpnConfig.customPrimaryDns) }
-        var customDns2Text by remember(vpnConfig.customSecondaryDns) { mutableStateOf(vpnConfig.customSecondaryDns) }
-
-        val vpnConsentLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            if (result.resultCode == Activity.RESULT_OK) {
-                viewModel.startInbuiltVpn()
-                Toast.makeText(context, "Inbuilt Aero Privacy VPN connected", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "VPN permission declined", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        val toggleInbuiltVpnAction = {
-            if (inbuiltState.isRunning) {
-                viewModel.stopInbuiltVpn()
-                Toast.makeText(context, "Inbuilt VPN disconnected", Toast.LENGTH_SHORT).show()
-            } else {
-                val prepareIntent = VpnAndCyberGhostHelper.prepareInbuiltVpnIntent(context)
-                if (prepareIntent != null) {
-                    vpnConsentLauncher.launch(prepareIntent)
-                } else {
-                    viewModel.startInbuiltVpn()
-                    Toast.makeText(context, "Inbuilt Aero Privacy VPN started", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-
-        AeroSectionHeader("Inbuilt VPN & Add-On VPN Selector")
-
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             modifier = Modifier.testTag("inbuilt_vpn_card")
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -976,49 +932,169 @@ fun RemoteAndVpnTab(
                 )
             }
         }
+
+        // Secondary Tools: Remote Web UI (collapsed when off) + Battery Saver
+        AeroSectionHeader("Remote Control & Power")
+
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AeroSwitchItem(
+                    title = "Remote Web UI (LAN)",
+                    subtitle = "Manage downloads from any browser on your Wi-Fi",
+                    checked = prefs.torrentRemoteEnabled,
+                    onCheckedChange = { enabled ->
+                        viewModel.updateTorrentPreferences { it.copy(torrentRemoteEnabled = enabled) }
+                    },
+                    testTag = "switch_remote_web_ui"
+                )
+
+                AnimatedVisibility(visible = prefs.torrentRemoteEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val remoteState = engineStatus.remoteServerState
+                        if (remoteState.isRunning) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Web UI Live (${remoteState.requestCount} requests)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                        Text(remoteState.url, fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                    IconButton(onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("Aero Remote URL", remoteState.url))
+                                        Toast.makeText(context, "Copied Remote URL", Toast.LENGTH_SHORT).show()
+                                    }) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy URL", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                }
+                            }
+                        } else if (!remoteState.error.isNullOrBlank()) {
+                            Text(remoteState.error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = portText,
+                                onValueChange = { portText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Port") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = pinText,
+                                onValueChange = { pinText = it },
+                                label = { Text("Access PIN (Optional)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.4f)
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val port = (portText.toIntOrNull() ?: 8090).coerceIn(1024, 65535)
+                                viewModel.updateTorrentPreferences {
+                                    it.copy(torrentRemotePort = port, torrentRemotePin = pinText.trim())
+                                }
+                                Toast.makeText(context, "Remote Web UI settings applied", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Save Port & PIN")
+                        }
+                    }
+                }
+            }
+        }
+
+        BatterySaverModeCard(
+            enabled = batterySaverEnabled,
+            onToggle = { enabled -> viewModel.setBatterySaverEnabled(enabled) },
+            bondingSummary = engineStatus.bondingStatusSummary,
+            cardTestTag = "battery_saver_mode_card",
+            switchTestTag = "battery_saver_mode_switch"
+        )
+
         Spacer(Modifier.height(24.dp))
     }
 
     if (showAddCustomVpnDialog) {
         var pkgInput by remember { mutableStateOf("") }
-        AlertDialog(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        val customVpnSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { showAddCustomVpnDialog = false },
-            title = { Text("Add External VPN App", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Enter the Android package name of your installed VPN client (for example: com.wireguard.android or net.mullvad.mullvadvpn).",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = pkgInput,
-                        onValueChange = { pkgInput = it },
-                        label = { Text("VPN Package ID") },
-                        placeholder = { Text("com.wireguard.android") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("custom_vpn_pkg_input")
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.addCustomVpnAddon(pkgInput)
-                        showAddCustomVpnDialog = false
-                        Toast.makeText(context, "Added VPN provider to list", Toast.LENGTH_SHORT).show()
-                    },
-                    enabled = pkgInput.isNotBlank() && pkgInput.contains("."),
-                    modifier = Modifier.testTag("confirm_add_custom_vpn_btn")
+            sheetState = customVpnSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    "Add External VPN App",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    "Enter the Android package name of your installed VPN client (for example: com.wireguard.android or net.mullvad.mullvadvpn).",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = pkgInput,
+                    onValueChange = { pkgInput = it },
+                    label = { Text("VPN Package ID") },
+                    placeholder = { Text("com.wireguard.android") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("custom_vpn_pkg_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Add VPN")
+                    OutlinedButton(
+                        onClick = { showAddCustomVpnDialog = false },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.addCustomVpnAddon(pkgInput)
+                            showAddCustomVpnDialog = false
+                            Toast.makeText(context, "Added VPN provider to list", Toast.LENGTH_SHORT).show()
+                        },
+                        enabled = pkgInput.isNotBlank() && pkgInput.contains("."),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.3f).testTag("confirm_add_custom_vpn_btn")
+                    ) {
+                        Text("Add VPN", fontWeight = FontWeight.SemiBold)
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddCustomVpnDialog = false }) { Text("Cancel") }
             }
-        )
+        }
     }
 }
 
@@ -1136,8 +1212,9 @@ fun SecurityAndStorageTab(
         AeroSectionHeader("IP Filtering (.dat / CIDR Blocklist)")
 
         Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 AeroSwitchItem(
@@ -1149,31 +1226,35 @@ fun SecurityAndStorageTab(
                     },
                     testTag = "switch_ip_filter"
                 )
-                OutlinedTextField(
-                    value = filterRulesText,
-                    onValueChange = { filterRulesText = it },
-                    label = { Text("CIDR / IP Ranges (one per line)") },
-                    placeholder = { Text("192.168.100.0/24\nBlocked:1.2.3.0-1.2.3.255") },
-                    minLines = 3,
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { blocklistPickerLauncher.launch(arrayOf("*/*")) },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Import .dat/.p2p")
-                    }
-                    Button(
-                        onClick = {
-                            val count = IpFilterManager(filterRulesText).ruleCount()
-                            viewModel.updateTorrentPreferences { it.copy(torrentIpFilterRules = filterRulesText) }
-                            Toast.makeText(context, "Saved $count IP filter range(s)", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Save Rules")
+                AnimatedVisibility(visible = prefs.torrentIpFilterEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = filterRulesText,
+                            onValueChange = { filterRulesText = it },
+                            label = { Text("CIDR / IP Ranges (one per line)") },
+                            placeholder = { Text("192.168.100.0/24\nBlocked:1.2.3.0-1.2.3.255") },
+                            minLines = 3,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { blocklistPickerLauncher.launch(arrayOf("*/*")) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Import .dat/.p2p")
+                            }
+                            Button(
+                                onClick = {
+                                    val count = IpFilterManager(filterRulesText).ruleCount()
+                                    viewModel.updateTorrentPreferences { it.copy(torrentIpFilterRules = filterRulesText) }
+                                    Toast.makeText(context, "Saved $count IP filter range(s)", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Save Rules")
+                            }
+                        }
                     }
                 }
             }
@@ -1348,40 +1429,76 @@ fun TorrentDetailsBottomSheet(
                 }
             }
 
-            AeroSectionHeader("Per-Torrent Speed Limits & Encryption")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = dlCapInput,
-                    onValueChange = { dlCapInput = it.filter { c -> c.isDigit() } },
-                    label = { Text("DL KB/s (0=Global)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = ulCapInput,
-                    onValueChange = { ulCapInput = it.filter { c -> c.isDigit() } },
-                    label = { Text("UL KB/s (0=Global)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
+            var showSpeedAndEncryption by remember(task.infoHash) {
+                mutableStateOf(task.downloadCapKbps > 0 || task.uploadCapKbps > 0)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                listOf("Allow", "Prefer", "Require").forEach { m ->
-                    FilterChip(selected = encMode == m, onClick = { encMode = m }, label = { Text(m, fontSize = 12.sp) })
-                }
-                Spacer(Modifier.weight(1f))
-                Button(onClick = {
-                    viewModel.setTorrentCapsAndEncryption(
-                        task.infoHash,
-                        dlCapInput.toIntOrNull() ?: 0,
-                        ulCapInput.toIntOrNull() ?: 0,
-                        encMode
-                    )
-                    Toast.makeText(context, "Per-torrent limits updated", Toast.LENGTH_SHORT).show()
-                }) {
-                    Text("Apply")
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showSpeedAndEncryption = !showSpeedAndEncryption },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Speed Limits & Encryption", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                if (task.downloadCapKbps == 0 && task.uploadCapKbps == 0) "Global caps • $encMode encryption"
+                                else "DL ${task.downloadCapKbps} KB/s • UL ${task.uploadCapKbps} KB/s • $encMode",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showSpeedAndEncryption) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Toggle speed limits and encryption",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    AnimatedVisibility(visible = showSpeedAndEncryption) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = dlCapInput,
+                                    onValueChange = { dlCapInput = it.filter { c -> c.isDigit() } },
+                                    label = { Text("DL KB/s (0=Global)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = ulCapInput,
+                                    onValueChange = { ulCapInput = it.filter { c -> c.isDigit() } },
+                                    label = { Text("UL KB/s (0=Global)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                listOf("Allow", "Prefer", "Require").forEach { m ->
+                                    FilterChip(selected = encMode == m, onClick = { encMode = m }, label = { Text(m, fontSize = 12.sp) })
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Button(onClick = {
+                                    viewModel.setTorrentCapsAndEncryption(
+                                        task.infoHash,
+                                        dlCapInput.toIntOrNull() ?: 0,
+                                        ulCapInput.toIntOrNull() ?: 0,
+                                        encMode
+                                    )
+                                    Toast.makeText(context, "Per-torrent limits updated", Toast.LENGTH_SHORT).show()
+                                }) {
+                                    Text("Apply")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1495,11 +1612,11 @@ fun TorrentDetailsBottomSheet(
                 }
             }
 
-            // Borderless Tracker & Source Health Inspector
-            AeroSectionHeader("Tracker & Source Health Inspector")
+            // Collapsible Tracker & Source Health Inspector
+            var showTrackerInspector by remember(task.infoHash) { mutableStateOf(false) }
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("tracker_health_inspector_card")
@@ -1508,81 +1625,107 @@ fun TorrentDetailsBottomSheet(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val hasWebSeed = task.sourceUri.contains("ws=", ignoreCase = true) ||
-                        task.sourceUri.startsWith("http://", ignoreCase = true) ||
-                        task.sourceUri.startsWith("https://", ignoreCase = true)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showTrackerInspector = !showTrackerInspector },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("DHT Distributed Swarm (BEP-5)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        AeroStatusBadge(
-                            text = if (task.peerCount > 0) "Active • ${task.peerCount} peers" else "Bootstrapping",
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Peer Exchange (PEX) & Local LSD", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        AeroStatusBadge(
-                            text = "Enabled",
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("HTTP WebSeed Hybrid (BEP-19)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        AeroStatusBadge(
-                            text = if (hasWebSeed) "Direct HTTP Active" else "Standby",
-                            containerColor = if (hasWebSeed) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                            contentColor = if (hasWebSeed) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Tracker & Swarm Health", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                "${task.peerCount} peers • ${trackers.size} trackers",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showTrackerInspector) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Toggle tracker health inspector",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
-                    if (trackers.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Configured Trackers (${trackers.size})",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        trackers.take(6).forEach { tr ->
-                            val proto = when {
-                                tr.startsWith("udp://", true) -> "UDP"
-                                tr.startsWith("https://", true) -> "HTTPS"
-                                tr.startsWith("http://", true) -> "HTTP"
-                                tr.startsWith("wss://", true) || tr.startsWith("ws://", true) -> "WSS"
-                                else -> "TRK"
+                    AnimatedVisibility(visible = showTrackerInspector) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val hasWebSeed = task.sourceUri.contains("ws=", ignoreCase = true) ||
+                                task.sourceUri.startsWith("http://", ignoreCase = true) ||
+                                task.sourceUri.startsWith("https://", ignoreCase = true)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("DHT Distributed Swarm (BEP-5)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                AeroStatusBadge(
+                                    text = if (task.peerCount > 0) "Active • ${task.peerCount} peers" else "Bootstrapping",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = tr,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                )
+                                Text("Peer Exchange (PEX) & Local LSD", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 AeroStatusBadge(
-                                    text = "$proto • OK",
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                    text = "Enabled",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("HTTP WebSeed Hybrid (BEP-19)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                AeroStatusBadge(
+                                    text = if (hasWebSeed) "Direct HTTP Active" else "Standby",
+                                    containerColor = if (hasWebSeed) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = if (hasWebSeed) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (trackers.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Configured Trackers (${trackers.size})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                trackers.take(6).forEach { tr ->
+                                    val proto = when {
+                                        tr.startsWith("udp://", true) -> "UDP"
+                                        tr.startsWith("https://", true) -> "HTTPS"
+                                        tr.startsWith("http://", true) -> "HTTP"
+                                        tr.startsWith("wss://", true) || tr.startsWith("ws://", true) -> "WSS"
+                                        else -> "TRK"
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = tr,
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                        )
+                                        AeroStatusBadge(
+                                            text = "$proto • OK",
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            contentColor = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

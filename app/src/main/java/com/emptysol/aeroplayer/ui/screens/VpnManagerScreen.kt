@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emptysol.aeroplayer.ui.components.AppScreenScaffold
 import com.emptysol.aeroplayer.ui.viewmodel.MainViewModel
 
@@ -26,9 +27,9 @@ fun VpnManagerScreen(
     onOpenTorrentManager: () -> Unit = {},
     onOpenDownloadManager: () -> Unit = {}
 ) {
-    val prefs by viewModel.preferencesState.collectAsState()
-    val engineStatus by viewModel.torrentEngineStatus.collectAsState()
-    val inbuiltVpnState by viewModel.inbuiltVpnState.collectAsState()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val engineStatus by viewModel.torrentEngineStatus.collectAsStateWithLifecycle()
+    val inbuiltVpnState by viewModel.inbuiltVpnState.collectAsStateWithLifecycle()
     val isVpnActive = engineStatus.vpnStatus.isVpnActive || inbuiltVpnState.isRunning
     var showOverflowMenu by remember { mutableStateOf(false) }
 

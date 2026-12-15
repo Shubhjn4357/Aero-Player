@@ -72,8 +72,35 @@ class DiscoverRepository {
         feedCache[cacheKey]?.let { cached ->
             if (cached.result.items.isNotEmpty()) return cached.result.items
         }
-        if (searchQuery.isNotBlank() || category == DiscoverCategory.NEWS_EVENTS) return emptyList()
+        if (category == DiscoverCategory.NEWS_EVENTS) return emptyList()
         if (provider == DiscoverProviderId.CUSTOM_TORZNAB_RSS) return emptyList()
+
+        val normQuery = searchQuery.trim()
+        if (normQuery.isNotBlank()) {
+            val cachedPool = feedCache.values.flatMap { it.result.items }
+            val localSeeds = buildList {
+                if (provider == DiscoverProviderId.ALL_SOURCES || provider == DiscoverProviderId.BLENDER_STUDIO) {
+                    addAll(fetchBlenderItems(category, normQuery))
+                }
+                if (provider == DiscoverProviderId.ALL_SOURCES || provider == DiscoverProviderId.INTERNET_ARCHIVE) {
+                    addAll(fetchCuratedArchiveCinemaItems(category, normQuery))
+                }
+            }
+            val matches = (cachedPool + localSeeds).filter { item ->
+                val matchesQuery = item.title.contains(normQuery, ignoreCase = true) ||
+                    item.genres.any { it.contains(normQuery, ignoreCase = true) } ||
+                    (item.synopsis?.contains(normQuery, ignoreCase = true) == true)
+                val matchesCat = when (category) {
+                    DiscoverCategory.ALL, DiscoverCategory.NEWS_EVENTS -> true
+                    DiscoverCategory.MOVIES -> !item.isSeries && !item.isAnime
+                    DiscoverCategory.WEB_SERIES -> item.isSeries || item.category == DiscoverCategory.WEB_SERIES
+                    DiscoverCategory.ANIME -> item.isAnime || item.category == DiscoverCategory.ANIME
+                    else -> item.category == category
+                }
+                matchesQuery && matchesCat
+            }
+            return DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(matches)
+        }
 
         val seeds = buildList {
             if (provider == DiscoverProviderId.ALL_SOURCES || provider == DiscoverProviderId.BLENDER_STUDIO) {
@@ -132,8 +159,16 @@ class DiscoverRepository {
             listOf(provider)
         }
 
-        val openScreenTimeoutMs = if (safePage >= 2) 10_000L else 7_000L
-        val archiveTimeoutMs = if (safePage >= 2) 8_000L else 5_500L
+        val openScreenTimeoutMs = when {
+            normQuery.isNotBlank() -> 4_500L
+            safePage >= 2 -> 10_000L
+            else -> 7_000L
+        }
+        val archiveTimeoutMs = when {
+            normQuery.isNotBlank() -> 3_500L
+            safePage >= 2 -> 8_000L
+            else -> 5_500L
+        }
 
         val loadDeferred = async {
             val healthList = mutableListOf<DiscoverServerHealth>()
@@ -285,6 +320,8 @@ class DiscoverRepository {
                 if (!feedCache.containsKey(cacheKey)) {
                     try {
                         loadFeed(category = cat, provider = provider, searchQuery = "", page = 1, forceRefresh = false)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
                     } catch (_: Throwable) {
                     }
                 }
@@ -314,6 +351,8 @@ class DiscoverRepository {
                     customPlugins = customPlugins,
                     forceRefresh = false
                 )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: Throwable) {
             }
         }
@@ -327,6 +366,8 @@ class DiscoverRepository {
         prefetchScope.launch {
             try {
                 enrichItemDetails(item)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: Throwable) {
             }
         }

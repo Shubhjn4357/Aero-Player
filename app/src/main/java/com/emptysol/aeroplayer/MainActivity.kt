@@ -62,7 +62,7 @@ object CrashTracker {
                 val prefs = context.getSharedPreferences("aero_crash_prefs", android.content.Context.MODE_PRIVATE)
                 prefs.edit().putString("last_crash_log", stackTrace).commit()
             } catch (e: Throwable) {
-                e.printStackTrace()
+                android.util.Log.w("CrashTracker", "Persist crash log skipped: ${e.message}")
             }
             defaultHandler?.uncaughtException(thread, throwable)
         }
@@ -116,7 +116,7 @@ class MainActivity : ComponentActivity() {
                                 try {
                                     crashPrefs.edit().remove("last_crash_log").commit()
                                 } catch (e: Throwable) {
-                                    e.printStackTrace()
+                                    android.util.Log.w("MainActivity", "Clear crash log skipped: ${e.message}")
                                 }
                                 crashLog = null
                                 finish()
@@ -130,7 +130,7 @@ class MainActivity : ComponentActivity() {
                                     context.getSharedPreferences("vlc_player_prefs", android.content.Context.MODE_PRIVATE).edit().clear().commit()
                                     context.getSharedPreferences("aero_player_prefs", android.content.Context.MODE_PRIVATE).edit().clear().commit()
                                 } catch (e: Throwable) {
-                                    e.printStackTrace()
+                                    android.util.Log.w("MainActivity", "Reset database skipped: ${e.message}")
                                 }
                                 crashLog = null
                                 finish()

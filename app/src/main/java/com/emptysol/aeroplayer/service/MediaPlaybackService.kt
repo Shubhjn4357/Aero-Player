@@ -282,7 +282,7 @@ class MediaPlaybackService : Service() {
                     startForeground(NOTIFICATION_ID, notification)
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("MediaPlaybackService", "Foreground service start skipped: ${e.message}")
             }
         } else {
             val fallback = activeNotification ?: createFallbackNotification(this)
@@ -297,7 +297,7 @@ class MediaPlaybackService : Service() {
                     startForeground(NOTIFICATION_ID, fallback)
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("MediaPlaybackService", "Fallback foreground service start skipped: ${e.message}")
             }
         }
 

@@ -55,6 +55,9 @@ import com.emptysol.aeroplayer.ui.components.AppScreenScaffold
 import com.emptysol.aeroplayer.ui.theme.AeroTheme
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.emptysol.aeroplayer.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -1080,6 +1083,7 @@ private fun TorrentFolderViewerSheet(
     onPlayDiskFile: (File) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val stagingDir = remember(task.saveLocation, task.title) {
         viewModel.torrentEngineManager.resolveStagingDirForTask(task)
@@ -1087,8 +1091,14 @@ private fun TorrentFolderViewerSheet(
     val folderLabel = remember(task.saveLocation, task.title) {
         viewModel.torrentEngineManager.getDisplayFolderLabel(task)
     }
-    var diskFiles by remember(task.infoHash, task.downloadedBytes) {
-        mutableStateOf(viewModel.torrentEngineManager.listDownloadedFilesOnDisk(task))
+    var diskFiles by remember(task.infoHash) { mutableStateOf<List<File>>(emptyList()) }
+    var isScanningFiles by remember(task.infoHash) { mutableStateOf(true) }
+
+    LaunchedEffect(task.infoHash, task.downloadedBytes) {
+        diskFiles = withContext(Dispatchers.IO) {
+            viewModel.torrentEngineManager.listDownloadedFilesOnDisk(task)
+        }
+        isScanningFiles = false
     }
 
     ModalBottomSheet(
@@ -1125,7 +1135,16 @@ private fun TorrentFolderViewerSheet(
                 }
             }
 
-            if (diskFiles.isEmpty()) {
+            if (isScanningFiles) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(24.dp))
+                }
+            } else if (diskFiles.isEmpty()) {
                 Text(
                     "No downloaded files found in this folder yet. Files appear as pieces finish downloading.",
                     fontSize = 13.sp,
@@ -1157,9 +1176,14 @@ private fun TorrentFolderViewerSheet(
                                 }
                                 IconButton(
                                     onClick = {
-                                        f.delete()
-                                        diskFiles = viewModel.torrentEngineManager.listDownloadedFilesOnDisk(task)
-                                        Toast.makeText(context, "Deleted ${f.name}", Toast.LENGTH_SHORT).show()
+                                        scope.launch {
+                                            val updated = withContext(Dispatchers.IO) {
+                                                f.delete()
+                                                viewModel.torrentEngineManager.listDownloadedFilesOnDisk(task)
+                                            }
+                                            diskFiles = updated
+                                            Toast.makeText(context, "Deleted ${f.name}", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 ) {
                                     Icon(Icons.Default.DeleteOutline, contentDescription = "Delete disk file", tint = MaterialTheme.colorScheme.error)
@@ -1213,28 +1237,29 @@ private fun DownloadsDashboardTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Sleek Tonal Turbo Speed Boost Card (no heavy borders)
+        // Compact Tonal Turbo Speed Pill (keeps torrent list front and center)
         AeroTonalCard(
             containerColor = if (engineStatus.speedBoostEnabled) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
             } else {
                 MaterialTheme.colorScheme.surfaceContainerLow
             },
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 16.dp, vertical = 6.dp)
                 .testTag("torrent_speed_boost_card")
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
                         .background(
                             if (engineStatus.speedBoostEnabled) MaterialTheme.colorScheme.primary
@@ -1246,22 +1271,21 @@ private fun DownloadsDashboardTab(
                         imageVector = Icons.Default.Bolt,
                         contentDescription = null,
                         tint = if (engineStatus.speedBoostEnabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (engineStatus.speedBoostEnabled) "Turbo Speed Boost" else "Standard Speed",
+                        text = if (engineStatus.speedBoostEnabled) "Turbo Boost On" else "Standard Speed",
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = if (engineStatus.speedBoostEnabled) {
-                            val natTag = if (engineStatus.natMapped) "UPnP" else if (engineStatus.listenPort > 0) "Port ${engineStatus.listenPort}" else "NAT"
-                            "${engineStatus.pipelineDepth}-block • DHT ${engineStatus.dhtNodeCount} • $natTag • Peak ${engineStatus.peakDownloadBps / 1024} KB/s"
+                            "DHT ${engineStatus.dhtNodeCount} • Peak ${engineStatus.peakDownloadBps / 1024} KB/s"
                         } else {
-                            "Balanced 48-block pipeline • Tap to enable Turbo"
+                            "Tap to accelerate multi-peer transfers"
                         },
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

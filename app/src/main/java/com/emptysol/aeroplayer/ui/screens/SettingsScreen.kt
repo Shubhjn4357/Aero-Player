@@ -78,7 +78,7 @@ fun SettingsScreen(
     onOpenDownloadManager: () -> Unit = {},
     onSwitchAppMode: (String) -> Unit = {}
 ) {
-    val prefs by viewModel.preferencesState.collectAsState()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -874,7 +874,7 @@ private fun MainSettingsContent(
         SettingsSectionHeader(title = "Network")
 
         SettingsClickableItem(
-            title = "Action for streams when the connection is meter..",
+            title = "Metered network streaming",
             subtitle = prefs.meteredNetworkAction,
             onClick = onOpenMeteredNetworkDialog
         )
@@ -1997,9 +1997,9 @@ private fun AdvancedSettingsSubScreen(
 // -------------------------------------------------------------
 @Composable
 private fun EqualizerSettingsSubScreen(viewModel: MainViewModel) {
-    val enabled by viewModel.equalizerEnabled.collectAsState()
-    val bands by viewModel.equalizerBands.collectAsState()
-    val preset by viewModel.currentEqualizerPreset.collectAsState()
+    val enabled by viewModel.equalizerEnabled.collectAsStateWithLifecycle()
+    val bands by viewModel.equalizerBands.collectAsStateWithLifecycle()
+    val preset by viewModel.currentEqualizerPreset.collectAsStateWithLifecycle()
     var showPresetDialog by remember { mutableStateOf(false) }
 
     Column(

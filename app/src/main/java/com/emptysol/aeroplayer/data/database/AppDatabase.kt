@@ -85,7 +85,7 @@ abstract class AppDatabase : RoomDatabase() {
                 try {
                     appContext.deleteDatabase("vlc_player_ai_db")
                 } catch (e: Throwable) {
-                    e.printStackTrace()
+                    android.util.Log.w("AppDatabase", "Legacy DB cleanup skipped: ${e.message}")
                 }
 
                 try {
@@ -112,7 +112,7 @@ abstract class AppDatabase : RoomDatabase() {
                     try {
                         appContext.deleteDatabase(DB_NAME)
                     } catch (delEx: Throwable) {
-                        delEx.printStackTrace()
+                        android.util.Log.w("AppDatabase", "DB delete fallback skipped: ${delEx.message}")
                     }
                     val freshInstance = Room.databaseBuilder(
                         appContext,

@@ -731,7 +731,7 @@ fun PlayerScreen(
                 if (prefs.globalBrightness in 0f..1f) brightnessToApply = prefs.globalBrightness
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("PlayerScreen", "Per-video JSON restore skipped: ${e.message}")
         }
         volumeToApply = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.sanitizeRestoredVolume(volumeToApply)
 
@@ -1919,7 +1919,7 @@ fun PlayerScreen(
                 }
                 activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("PlayerScreen", "WakeLock acquire skipped: ${e.message}")
             }
         } else {
             try {
@@ -1931,7 +1931,7 @@ fun PlayerScreen(
                 }
                 activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("PlayerScreen", "WakeLock release skipped: ${e.message}")
             }
         }
         onDispose {
@@ -1944,7 +1944,7 @@ fun PlayerScreen(
                 }
                 activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("PlayerScreen", "WakeLock dispose skipped: ${e.message}")
             }
         }
     }
@@ -2421,7 +2421,7 @@ fun PlayerScreen(
                         lastRestoredTrackMediaUri = activeMediaItem.uriString
                     }
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    android.util.Log.w("PlayerScreen", "Track preference restore skipped: ${e.message}")
                 }
             }
         }
@@ -9920,7 +9920,7 @@ fun applySubtitleStyleToPlayerView(
             }
         }
     } catch (e: Exception) {
-        e.printStackTrace()
+        android.util.Log.w("PlayerScreen", "Exo SubtitleView toggle skipped: ${e.message}")
     }
 }
 
@@ -9969,7 +9969,7 @@ fun buildMediaItemWithSubtitles(
             builder.setMimeType(explicitMime)
         }
     } catch (e: Exception) {
-        e.printStackTrace()
+        android.util.Log.w("PlayerScreen", "MIME inference skipped: ${e.message}")
     }
 
     val subtitleConfigs = mutableListOf<MediaItem.SubtitleConfiguration>()
@@ -9995,7 +9995,7 @@ fun buildMediaItemWithSubtitles(
                 .build()
             subtitleConfigs.add(config)
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("PlayerScreen", "External subtitle attach skipped: ${e.message}")
         }
     }
 
@@ -10039,7 +10039,7 @@ fun buildMediaItemWithSubtitles(
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("PlayerScreen", "Cached subtitle attach skipped: ${e.message}")
         }
     }
 
