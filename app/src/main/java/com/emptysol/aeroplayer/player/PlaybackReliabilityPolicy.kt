@@ -118,4 +118,37 @@ object PlaybackReliabilityPolicy {
     fun shouldUseVlcHardwareDecoding(hwAccelerationPref: String?, forceSoftwareFallback: Boolean = false): Boolean {
         return !shouldPreferSoftwareVideoDecoder(hwAccelerationPref, forceSoftwareFallback)
     }
+
+    enum class SurfaceRecoveryAction {
+        NONE,
+        REBIND_SURFACE,
+        RESET_ENGINE_SOFTWARE,
+        SWITCH_FALLBACK_ENGINE
+    }
+
+    /**
+     * Escalates black-screen recovery cleanly when video audio/timer advances or playback stalls
+     * without rendered video frames / active vout / valid attached surface:
+     * Stage 0 -> Fast surface rebind + keyframe nudge
+     * Stage 1 -> Full engine reset prioritizing software video decoder
+     * Stage 2 -> Switch to the alternate playback engine in software mode
+     */
+    fun decideBlackScreenRecovery(
+        isVideo: Boolean,
+        playAsAudioOnly: Boolean,
+        hasRenderedFirstFrame: Boolean,
+        isSurfaceAttachedAndValid: Boolean,
+        hasActiveRendererOutput: Boolean,
+        currentStage: Int
+    ): SurfaceRecoveryAction {
+        if (!isVideo || playAsAudioOnly) return SurfaceRecoveryAction.NONE
+        val healthy = hasRenderedFirstFrame && isSurfaceAttachedAndValid && hasActiveRendererOutput
+        if (healthy) return SurfaceRecoveryAction.NONE
+        return when {
+            currentStage <= 0 -> SurfaceRecoveryAction.REBIND_SURFACE
+            currentStage == 1 -> SurfaceRecoveryAction.RESET_ENGINE_SOFTWARE
+            currentStage == 2 -> SurfaceRecoveryAction.SWITCH_FALLBACK_ENGINE
+            else -> SurfaceRecoveryAction.NONE
+        }
+    }
 }

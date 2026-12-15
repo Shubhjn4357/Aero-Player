@@ -174,6 +174,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _preferSoftwareVideoDecoder = MutableStateFlow(false)
     val preferSoftwareVideoDecoder: StateFlow<Boolean> = _preferSoftwareVideoDecoder.asStateFlow()
 
+    @Volatile
+    var activePlayerSessionToken: Long = 0L
+
+    @Volatile
+    var isExoSurfaceCleared: Boolean = false
+
     private var _exoPlayerInstance: ExoPlayer? = null
     val isExoInitialized: Boolean
         get() = _exoPlayerInstance != null
@@ -181,6 +187,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         get() {
             if (_exoPlayerInstance == null) {
                 _exoPlayerInstance = buildExoPlayer(_preferSoftwareVideoDecoder.value)
+                isExoSurfaceCleared = false
                 PlayerControlBridge.exoPlayerRef = WeakReference(_exoPlayerInstance)
             }
             return _exoPlayerInstance!!
@@ -313,6 +320,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             android.util.Log.w("MainViewModel", "Error tearing down previous ExoPlayer during reset: ${e.message}")
         }
         _exoPlayerInstance = null
+        isExoSurfaceCleared = false
         lastLoadedPlayerUri = null
         lastLoadedEngineType = null
         val fresh = buildExoPlayer(preferSoftwareVideoDecoder)
@@ -331,6 +339,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     exo.stop()
                     exo.clearVideoSurface()
+                    isExoSurfaceCleared = true
                     exo.clearMediaItems()
                 } catch (_: Throwable) {}
             }
@@ -338,7 +347,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _vlcPlayerInstance?.let { vlc ->
                 try {
                     vlc.stop()
-                    vlc.detachSurface()
+                    vlc.detachAllViews()
                 } catch (_: Throwable) {}
             }
         }
@@ -353,13 +362,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 exo.stop()
                 exo.clearVideoSurface()
+                isExoSurfaceCleared = true
                 exo.clearMediaItems()
             } catch (_: Throwable) {}
         }
         _vlcPlayerInstance?.let { vlc ->
             try {
                 vlc.stop()
-                vlc.detachSurface()
+                vlc.detachAllViews()
             } catch (_: Throwable) {}
         }
         lastLoadedPlayerUri = null

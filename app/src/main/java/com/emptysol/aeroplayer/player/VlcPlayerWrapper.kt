@@ -18,6 +18,9 @@ import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
 import java.io.File
 import com.emptysol.aeroplayer.core.LayerDispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -666,6 +669,7 @@ class VlcPlayerWrapper(private val context: Context) {
                     vlcVout.setWindowSize(w, h)
                 }
                 try {
+                    player.setVideoTrackEnabled(true)
                     player.updateVideoSurfaces()
                 } catch (_: Exception) {}
                 return
@@ -674,10 +678,16 @@ class VlcPlayerWrapper(private val context: Context) {
             attachedSurfaceView = surfaceView
             attachedSurfaceHolder = holder
             if (vlcVout.areViewsAttached()) {
-                vlcVout.detachViews()
+                player.detachViews()
+                if (vlcVout.areViewsAttached()) {
+                    vlcVout.detachViews()
+                }
             }
             vlcVout.setVideoView(surfaceView)
             vlcVout.attachViews()
+            try {
+                player.setVideoTrackEnabled(true)
+            } catch (_: Exception) {}
             if (surfaceView.width > 0 && surfaceView.height > 0) {
                 lastWindowWidth = surfaceView.width
                 lastWindowHeight = surfaceView.height
@@ -691,6 +701,91 @@ class VlcPlayerWrapper(private val context: Context) {
         }
     }
 
+    private fun <T : View> findDescendantOfType(root: View, clazz: Class<T>): T? {
+        if (clazz.isInstance(root)) return clazz.cast(root)
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val found = findDescendantOfType(root.getChildAt(i), clazz)
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    /**
+     * Returns true when a real TextureView SurfaceTexture or SurfaceView Surface is attached,
+     * valid, and laid out with non-zero dimensions.
+     */
+    fun isVideoSurfaceAttachedAndValid(): Boolean {
+        val player = mediaPlayer ?: return false
+        val attached = try {
+            player.vlcVout.areViewsAttached()
+        } catch (_: Exception) {
+            false
+        }
+        if (!attached) return false
+
+        val layout = attachedLayout
+        if (layout != null) {
+            if (!layout.isAttachedToWindow || layout.width <= 0 || layout.height <= 0) {
+                return false
+            }
+            return if (lastAttachedUseTextureView) {
+                val tv = findDescendantOfType(layout, TextureView::class.java)
+                tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0
+            } else {
+                val sv = findDescendantOfType(layout, SurfaceView::class.java)
+                sv != null && sv.holder?.surface?.isValid == true && sv.width > 0 && sv.height > 0
+            }
+        }
+
+        val surface = attachedSurfaceView
+        if (surface != null) {
+            return surface.isAttachedToWindow &&
+                surface.holder?.surface?.isValid == true &&
+                surface.width > 0 &&
+                surface.height > 0
+        }
+        return false
+    }
+
+    fun hasActiveVideoTrack(): Boolean {
+        val player = mediaPlayer ?: return false
+        return try {
+            player.videoTrack != -1 || player.videoTracksCount > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Cleanly detaches both VLCVideoLayout and raw SurfaceView attachments and resets vout tracking.
+     */
+    fun detachAllViews() {
+        try {
+            val player = mediaPlayer
+            if (player != null) {
+                try {
+                    player.detachViews()
+                } catch (_: Exception) {}
+                try {
+                    if (player.vlcVout.areViewsAttached()) {
+                        player.vlcVout.detachViews()
+                    }
+                } catch (_: Exception) {}
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error detaching all VLC views", e)
+        } finally {
+            attachedLayout = null
+            attachedSurfaceView = null
+            attachedSurfaceHolder = null
+            lastWindowWidth = -1
+            lastWindowHeight = -1
+            activeVoutCount = 0
+        }
+    }
+
     /**
      * Cleanly resets the native LibVLC + MediaPlayer instance (optionally forcing software decoding)
      * so a stuck hardware decoder or stale vout recovers without requiring a phone reboot.
@@ -701,13 +796,13 @@ class VlcPlayerWrapper(private val context: Context) {
         val savedSurface = attachedSurfaceView
         val savedHolder = attachedSurfaceHolder
         val savedLayout = attachedLayout
+        val savedUseTexture = lastAttachedUseTextureView
         try {
             mediaPlayer?.setEventListener(null)
             mediaPlayer?.stop()
         } catch (_: Exception) {}
         withContext(Dispatchers.Main) {
-            detachSurface()
-            detachLayout()
+            detachAllViews()
         }
         try {
             mediaPlayer?.release()
@@ -723,7 +818,7 @@ class VlcPlayerWrapper(private val context: Context) {
             if (savedSurface != null && savedHolder != null && savedHolder.surface.isValid) {
                 attachSurface(savedSurface, savedHolder)
             } else if (savedLayout != null) {
-                attachLayout(savedLayout)
+                attachLayout(savedLayout, useTextureView = savedUseTexture)
             }
         }
     }
@@ -731,7 +826,9 @@ class VlcPlayerWrapper(private val context: Context) {
     fun onSurfaceSizeChanged(width: Int, height: Int) {
         try {
             val player = mediaPlayer ?: return
-            if (width > 0 && height > 0 && (width != lastWindowWidth || height != lastWindowHeight)) {
+            if (attachedLayout == null && attachedSurfaceView != null && width > 0 && height > 0 &&
+                (width != lastWindowWidth || height != lastWindowHeight)
+            ) {
                 lastWindowWidth = width
                 lastWindowHeight = height
                 player.vlcVout.setWindowSize(width, height)
@@ -764,6 +861,7 @@ class VlcPlayerWrapper(private val context: Context) {
         return try {
             attachedLayout === layout &&
                 lastAttachedUseTextureView == useTextureView &&
+                layout.isAttachedToWindow &&
                 mediaPlayer?.vlcVout?.areViewsAttached() == true
         } catch (_: Exception) {
             false
@@ -783,19 +881,21 @@ class VlcPlayerWrapper(private val context: Context) {
 
             if (previousLayout === layout && previousUseTexture == useTextureView && player.vlcVout.areViewsAttached()) {
                 try {
+                    player.setVideoTrackEnabled(true)
                     player.updateVideoSurfaces()
                 } catch (_: Exception) {}
                 return
             }
             if (player.vlcVout.areViewsAttached()) {
                 player.detachViews()
+                if (player.vlcVout.areViewsAttached()) {
+                    player.vlcVout.detachViews()
+                }
             }
             player.attachViews(layout, null, true, useTextureView)
             try {
+                player.setVideoTrackEnabled(true)
                 player.updateVideoSurfaces()
-                if (isPlaying && activeVoutCount <= 0) {
-                    player.setVideoTrackEnabled(true)
-                }
             } catch (_: Exception) {}
             layout.post {
                 layout.requestLayout()
@@ -806,14 +906,44 @@ class VlcPlayerWrapper(private val context: Context) {
         }
     }
 
+    fun onLayoutAttachedToWindow(layout: VLCVideoLayout, useTextureView: Boolean) {
+        try {
+            if (attachedLayout !== layout) {
+                attachLayout(layout, useTextureView = useTextureView)
+                return
+            }
+            val player = mediaPlayer ?: return
+            if (!player.vlcVout.areViewsAttached()) {
+                player.attachViews(layout, null, true, useTextureView)
+            }
+            player.setVideoTrackEnabled(true)
+            player.updateVideoSurfaces()
+            if (isPlaying && activeVoutCount <= 0 && currentPositionMs > 0L) {
+                // If native playback already began before the window surface became ready, nudge keyframe
+                seekTo(currentPositionMs, fast = true)
+            }
+            layout.requestLayout()
+            layout.invalidate()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error finalizing VLCVideoLayout attach: ${e.message}")
+        }
+    }
+
     fun detachLayout(layout: VLCVideoLayout? = null) {
         try {
             if (layout != null && attachedLayout !== layout) {
                 return
             }
             val player = mediaPlayer
-            if (player != null && player.vlcVout.areViewsAttached()) {
-                player.detachViews()
+            if (player != null) {
+                try {
+                    player.detachViews()
+                } catch (_: Exception) {}
+                try {
+                    if (player.vlcVout.areViewsAttached()) {
+                        player.vlcVout.detachViews()
+                    }
+                } catch (_: Exception) {}
             }
             if (layout == null || attachedLayout === layout) {
                 attachedLayout = null
@@ -827,28 +957,46 @@ class VlcPlayerWrapper(private val context: Context) {
         refreshVideoSurfaceInternal(kickSeekOnResume = false, targetSeekMs = currentPositionMs)
     }
 
+    fun refreshVideoSurfaceAndKickIfNeeded() {
+        refreshVideoSurfaceInternal(kickSeekOnResume = true, targetSeekMs = currentPositionMs)
+    }
+
     private fun attachAvailableSurfaceOnMain(player: MediaPlayer) {
         val layout = attachedLayout
         val surface = attachedSurfaceView
         val holder = attachedSurfaceHolder
         if (layout != null) {
-            if (player.vlcVout.areViewsAttached()) {
-                player.detachViews()
+            val alreadyAttachedAndValid = player.vlcVout.areViewsAttached() &&
+                isVideoSurfaceAttachedAndValid() &&
+                activeVoutCount > 0
+            if (!alreadyAttachedAndValid) {
+                if (player.vlcVout.areViewsAttached()) {
+                    player.detachViews()
+                    if (player.vlcVout.areViewsAttached()) {
+                        player.vlcVout.detachViews()
+                    }
+                }
+                player.attachViews(layout, null, true, lastAttachedUseTextureView)
             }
-            player.attachViews(layout, null, true, lastAttachedUseTextureView)
-            player.updateVideoSurfaces()
             try {
                 player.setVideoTrackEnabled(true)
             } catch (_: Exception) {}
+            player.updateVideoSurfaces()
             layout.requestLayout()
             layout.invalidate()
         } else if (surface != null && (holder?.surface?.isValid == true || surface.holder.surface.isValid)) {
             val vlcVout = player.vlcVout
-            if (vlcVout.areViewsAttached()) {
-                vlcVout.detachViews()
+            val alreadyValid = vlcVout.areViewsAttached() && activeVoutCount > 0 && surface.isAttachedToWindow
+            if (!alreadyValid) {
+                if (vlcVout.areViewsAttached()) {
+                    vlcVout.detachViews()
+                }
+                vlcVout.setVideoView(surface)
+                vlcVout.attachViews()
             }
-            vlcVout.setVideoView(surface)
-            vlcVout.attachViews()
+            try {
+                player.setVideoTrackEnabled(true)
+            } catch (_: Exception) {}
             if (surface.width > 0 && surface.height > 0) {
                 lastWindowWidth = surface.width
                 lastWindowHeight = surface.height
@@ -865,7 +1013,7 @@ class VlcPlayerWrapper(private val context: Context) {
         playerScope.launch(Dispatchers.Main) {
             try {
                 var waited = 0L
-                while (attachedLayout == null && attachedSurfaceView?.holder?.surface?.isValid != true && waited < 450L) {
+                while (!isVideoSurfaceAttachedAndValid() && waited < 550L) {
                     kotlinx.coroutines.delay(35L)
                     waited += 35L
                 }
@@ -905,7 +1053,7 @@ class VlcPlayerWrapper(private val context: Context) {
                 ensureInitialized()
                 val player = mediaPlayer ?: return@launch
                 var waited = 0L
-                while (attachedLayout == null && attachedSurfaceView?.holder?.surface?.isValid != true && waited < 450L) {
+                while (!isVideoSurfaceAttachedAndValid() && waited < 550L) {
                     kotlinx.coroutines.delay(35L)
                     waited += 35L
                 }
@@ -1319,12 +1467,16 @@ class VlcPlayerWrapper(private val context: Context) {
             } catch (_: Exception) {}
             media.release()
 
-            // Wait briefly for Compose AndroidView to create/attach VLCVideoLayout before starting playback
-            // so LibVLC initializes its video output on the very first frame (prevents black-screen race).
+            // Wait briefly for Compose AndroidView to attach VLCVideoLayout AND create a valid TextureView/Surface
+            // before starting playback so LibVLC initializes its video output on frame 0 (prevents black-screen race).
             var waitElapsed = 0L
-            while (attachedLayout == null && attachedSurfaceView == null && waitElapsed < 450L) {
-                kotlinx.coroutines.delay(30L)
-                waitElapsed += 30L
+            while (waitElapsed < 750L) {
+                val readyOnMain = withContext(Dispatchers.Main) {
+                    isVideoSurfaceAttachedAndValid()
+                }
+                if (readyOnMain) break
+                kotlinx.coroutines.delay(25L)
+                waitElapsed += 25L
             }
 
             // Ensure views attached on Main thread before player.play()
@@ -1337,6 +1489,7 @@ class VlcPlayerWrapper(private val context: Context) {
                             if (!player.vlcVout.areViewsAttached()) {
                                 player.attachViews(layout, null, true, lastAttachedUseTextureView)
                             }
+                            player.setVideoTrackEnabled(true)
                             player.updateVideoSurfaces()
                         } else if (surface != null) {
                             val vlcVout = player.vlcVout
@@ -1347,6 +1500,7 @@ class VlcPlayerWrapper(private val context: Context) {
                                     vlcVout.setWindowSize(surface.width, surface.height)
                                 }
                             }
+                            player.setVideoTrackEnabled(true)
                             player.updateVideoSurfaces()
                         }
                     } catch (e: Exception) {

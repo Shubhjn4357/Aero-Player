@@ -592,23 +592,10 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                 val enteringPlayer = targetState == com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER
                 val exitingPlayer = initialState == com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER
                 when {
-                    enteringPlayer -> {
-                        (fadeIn(animationSpec = androidx.compose.animation.core.tween(180)) +
-                            androidx.compose.animation.scaleIn(
-                                initialScale = 0.96f,
-                                animationSpec = androidx.compose.animation.core.tween(200)
-                            ))
-                            .togetherWith(fadeOut(animationSpec = androidx.compose.animation.core.tween(140)))
-                    }
-                    exitingPlayer -> {
-                        fadeIn(animationSpec = androidx.compose.animation.core.tween(180))
-                            .togetherWith(
-                                fadeOut(animationSpec = androidx.compose.animation.core.tween(160)) +
-                                    androidx.compose.animation.scaleOut(
-                                        targetScale = 0.96f,
-                                        animationSpec = androidx.compose.animation.core.tween(160)
-                                    )
-                            )
+                    // Avoid scaleIn/scaleOut RenderNode transforms around active SurfaceView/TextureView hosts
+                    enteringPlayer || exitingPlayer -> {
+                        fadeIn(animationSpec = androidx.compose.animation.core.tween(160))
+                            .togetherWith(fadeOut(animationSpec = androidx.compose.animation.core.tween(130)))
                     }
                     else -> {
                         fadeIn(animationSpec = androidx.compose.animation.core.tween(150))
@@ -628,8 +615,8 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                     MainScreen(
                         viewModel = viewModel,
                         onPlayItem = { item ->
-                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                             viewModel.setPlayingItem(item)
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                         },
                         onNavigateToSettings = {
                             navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.SETTINGS)
@@ -709,8 +696,8 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                                     subtitleTrackName = "Discover Subtitles"
                                 )
                             }
-                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                             viewModel.setPlayingItem(media)
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                         },
                         onPlayStreamQueue = { selectedIndex, episodes ->
                             val nowSec = System.currentTimeMillis() / 1000L
@@ -732,8 +719,8 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                             }
                             if (mediaQueue.isNotEmpty()) {
                                 val safeIndex = selectedIndex.coerceIn(0, mediaQueue.lastIndex)
-                                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                                 viewModel.setPlayingItemWithQueue(mediaQueue[safeIndex], mediaQueue, safeIndex)
+                                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                             }
                         },
                         onStreamTorrentSequential = { title, torrentOrMagnetUrl ->
@@ -812,8 +799,8 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                             navStack = navStack.pop()
                         },
                         onPlayMedia = { media ->
-                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                             viewModel.setPlayingItem(media)
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                         },
                         onOpenFolderInApp = { folderPath ->
                             viewModel.openFolderInBrowser(folderPath)
@@ -857,8 +844,8 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                             navStack = navStack.pop()
                         },
                         onPlayMedia = { media ->
-                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                             viewModel.setPlayingItem(media)
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                         },
                         onOpenFolderInApp = { folderPath ->
                             viewModel.openFolderInBrowser(folderPath)
