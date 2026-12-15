@@ -235,6 +235,7 @@ fun DiscoverScheduleTabContent(
     isLoading: Boolean,
     isFromCache: Boolean,
     errorMessage: String?,
+    onOpenMenuDrawer: () -> Unit = {},
     onRefresh: () -> Unit,
     onToggleTrack: (AiringScheduleSlot) -> Unit,
     onFindOrPlaySlot: (AiringScheduleSlot, DiscoverItem?) -> Unit,
@@ -252,6 +253,7 @@ fun DiscoverScheduleTabContent(
     var selectedDayFilter by remember { mutableStateOf<AiringDayOfWeek?>(today) }
     var showTrackedOnly by remember { mutableStateOf(false) }
     var selectedFormat by remember { mutableStateOf<AiringMediaFormat?>(null) }
+    var formatMenuOpen by remember { mutableStateOf(false) }
 
     val trackedKeys = remember(trackedSubscriptions) {
         trackedSubscriptions.map { it.canonicalKey }.toSet()
@@ -275,59 +277,80 @@ fun DiscoverScheduleTabContent(
         contentPadding = PaddingValues(bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Editorial Header
-        item {
+        // Calm, Single-Row Clean Top Bar
+        item(key = "schedule_header") {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Weekly Airing Schedule",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = buildString {
-                                append("AniList Anime & TVMaze Web-Series")
-                                if (isFromCache) append(" • Cached")
-                                else if (slots.isNotEmpty()) append(" • ${slots.size} broadcasts")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                com.emptysol.aeroplayer.ui.components.DiscoverCleanTopBar(
+                    title = "Schedule",
+                    subtitle = buildString {
+                        append(selectedFormat?.label ?: "Anime & Series")
+                        if (slots.isNotEmpty()) append(" • ${slots.size} airing")
+                    },
+                    onOpenMenuDrawer = onOpenMenuDrawer,
+                    trailingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box {
+                                IconButton(
+                                    onClick = { formatMenuOpen = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("schedule_format_menu_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = "Filter Schedule Format",
+                                        tint = if (selectedFormat != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = formatMenuOpen,
+                                    onDismissRequest = { formatMenuOpen = false }
+                                ) {
+                                    listOf(
+                                        null to "All Formats",
+                                        AiringMediaFormat.ANIME to "Anime (AniList)",
+                                        AiringMediaFormat.WEB_SERIES to "Web-Series (TVMaze)"
+                                    ).forEach { (fmt, label) ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = label,
+                                                    fontWeight = if (selectedFormat == fmt) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (selectedFormat == fmt) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            onClick = {
+                                                selectedFormat = fmt
+                                                formatMenuOpen = false
+                                            },
+                                            modifier = Modifier.testTag("schedule_format_${fmt?.name ?: "ALL"}")
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = onRefresh,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("schedule_refresh_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh Schedule"
+                                )
+                            }
+                        }
                     }
-                    FilledTonalIconButton(
-                        onClick = onRefresh,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("schedule_refresh_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh Schedule"
-                        )
-                    }
-                }
+                )
 
-                // Day-of-Week Selector Strip + Tracked Filter
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Single clean Day-of-Week Selector Strip
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     item {
                         FilterChip(
                             selected = showTrackedOnly,
@@ -371,33 +394,6 @@ fun DiscoverScheduleTabContent(
                             },
                             modifier = Modifier.testTag("schedule_day_${day.name}")
                         )
-                    }
-                }
-
-                // Format Filter Row
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        null to "All Formats",
-                        AiringMediaFormat.ANIME to "Anime (AniList)",
-                        AiringMediaFormat.WEB_SERIES to "Web-Series (TVMaze)"
-                    ).forEach { (fmt, label) ->
-                        val active = selectedFormat == fmt
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { selectedFormat = fmt }
-                                .testTag("schedule_format_${fmt?.name ?: "ALL"}")
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                            )
-                        }
                     }
                 }
             }

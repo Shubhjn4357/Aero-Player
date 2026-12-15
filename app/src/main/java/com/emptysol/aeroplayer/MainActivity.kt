@@ -485,32 +485,51 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
         )
     }
 
-    // App Navigation Flow (respects prefs.defaultLaunchMode and prefs.lastActiveAppMode)
+    // Unified Navigation Back Stack (respects prefs.defaultLaunchMode and prefs.lastActiveAppMode)
     val initialLaunchScreen = remember {
         when (prefs.defaultLaunchMode) {
-            "DISCOVER" -> "Discover"
-            "LAST_USED" -> if (prefs.lastActiveAppMode == "DISCOVER") "Discover" else "Main"
-            else -> "Main"
+            "DISCOVER" -> com.emptysol.aeroplayer.ui.navigation.AeroRoute.DISCOVER
+            "LAST_USED" -> if (prefs.lastActiveAppMode == "DISCOVER") {
+                com.emptysol.aeroplayer.ui.navigation.AeroRoute.DISCOVER
+            } else {
+                com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN
+            }
+            else -> com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN
         }
     }
-    var currentScreen by remember { mutableStateOf(initialLaunchScreen) } // "Main", "Discover", "Player", "Settings", "Torrents", "VpnManager", "DownloadManager"
-    var previousScreen by remember { mutableStateOf(initialLaunchScreen) }
+    var navStack by remember {
+        mutableStateOf(com.emptysol.aeroplayer.ui.navigation.AeroNavBackStack.ofRoot(initialLaunchScreen))
+    }
+    var discoverSession by remember {
+        mutableStateOf(com.emptysol.aeroplayer.ui.navigation.DiscoverSessionState())
+    }
+    val currentScreen = navStack.current
     var hasAppliedInitialLaunchPref by remember { mutableStateOf(false) }
     var torrentHubInitialTab by remember { mutableStateOf("DOWNLOADS") }
     val currentPlayingItem by viewModel.currentPlayingItem.collectAsState()
+    val playbackTrigger by viewModel.playbackTrigger.collectAsState()
+    var lastHandledPlaybackTrigger by remember { mutableLongStateOf(playbackTrigger) }
     val pendingExternalScreen by MainActivity.requestedScreenState.collectAsState()
     val pendingTorrentTab by MainActivity.requestedTorrentTabState.collectAsState()
 
     LaunchedEffect(prefs.defaultLaunchMode, prefs.lastActiveAppMode) {
-        if (!hasAppliedInitialLaunchPref && (currentScreen == "Main" || currentScreen == "Discover")) {
+        if (!hasAppliedInitialLaunchPref &&
+            (navStack.current == com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN ||
+                navStack.current == com.emptysol.aeroplayer.ui.navigation.AeroRoute.DISCOVER) &&
+            !navStack.canPop
+        ) {
             hasAppliedInitialLaunchPref = true
             val desired = when (prefs.defaultLaunchMode) {
-                "DISCOVER" -> "Discover"
-                "LAST_USED" -> if (prefs.lastActiveAppMode == "DISCOVER") "Discover" else "Main"
-                else -> "Main"
+                "DISCOVER" -> com.emptysol.aeroplayer.ui.navigation.AeroRoute.DISCOVER
+                "LAST_USED" -> if (prefs.lastActiveAppMode == "DISCOVER") {
+                    com.emptysol.aeroplayer.ui.navigation.AeroRoute.DISCOVER
+                } else {
+                    com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN
+                }
+                else -> com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN
             }
-            if (currentScreen != desired) {
-                currentScreen = desired
+            if (navStack.current != desired) {
+                navStack = com.emptysol.aeroplayer.ui.navigation.AeroNavBackStack.ofRoot(desired)
             }
         }
     }
@@ -519,38 +538,38 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
         when (pendingExternalScreen) {
             "Torrents" -> {
                 torrentHubInitialTab = pendingTorrentTab
-                previousScreen = "Main"
-                currentScreen = "Torrents"
+                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS)
                 isOnboardingCompleted = true
                 MainActivity.requestedScreenState.value = null
             }
             "VpnManager" -> {
-                previousScreen = "Main"
-                currentScreen = "VpnManager"
+                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.VPN_MANAGER)
                 isOnboardingCompleted = true
                 MainActivity.requestedScreenState.value = null
             }
             "DownloadManager" -> {
-                previousScreen = "Main"
-                currentScreen = "DownloadManager"
+                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.DOWNLOAD_MANAGER)
                 isOnboardingCompleted = true
                 MainActivity.requestedScreenState.value = null
             }
         }
     }
 
-    // When direct intent opens a video/audio file, auto switch to Player and bypass onboarding
-    LaunchedEffect(currentPlayingItem) {
-        if (currentPlayingItem != null && currentScreen != "Player") {
-            currentScreen = "Player"
+    // Open Player cleanly whenever a new playback request fires (external intent, library tap, or Discover stream),
+    // without re-hijacking navigation after the user presses Back from Player.
+    LaunchedEffect(playbackTrigger, currentPlayingItem) {
+        if (currentPlayingItem != null && playbackTrigger != lastHandledPlaybackTrigger) {
+            lastHandledPlaybackTrigger = playbackTrigger
+            if (navStack.current != com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER) {
+                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
+            }
             isOnboardingCompleted = true
         }
     }
 
-    androidx.activity.compose.BackHandler(
-        enabled = currentScreen in setOf("Settings", "Torrents", "VpnManager", "DownloadManager", "Discover")
-    ) {
-        currentScreen = previousScreen.ifBlank { "Main" }
+    // Root BackHandler only activates when there is an actual prior screen to pop to (zero dead-end traps).
+    androidx.activity.compose.BackHandler(enabled = navStack.canPop) {
+        navStack = navStack.pop()
     }
 
     val defaultOrientation = prefs.defaultOrientation
@@ -565,19 +584,43 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
         }
     }
 
-    // App Navigation Content - Main screen is index screen, onboarding is a secondary overlay
+    // App Navigation Content - Main/Discover are peer roots, Player & hubs push smoothly on top
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = currentScreen,
             transitionSpec = {
-                fadeIn(animationSpec = androidx.compose.animation.core.tween(120))
-                    .togetherWith(fadeOut(animationSpec = androidx.compose.animation.core.tween(90)))
+                val enteringPlayer = targetState == com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER
+                val exitingPlayer = initialState == com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER
+                when {
+                    enteringPlayer -> {
+                        (fadeIn(animationSpec = androidx.compose.animation.core.tween(180)) +
+                            androidx.compose.animation.scaleIn(
+                                initialScale = 0.96f,
+                                animationSpec = androidx.compose.animation.core.tween(200)
+                            ))
+                            .togetherWith(fadeOut(animationSpec = androidx.compose.animation.core.tween(140)))
+                    }
+                    exitingPlayer -> {
+                        fadeIn(animationSpec = androidx.compose.animation.core.tween(180))
+                            .togetherWith(
+                                fadeOut(animationSpec = androidx.compose.animation.core.tween(160)) +
+                                    androidx.compose.animation.scaleOut(
+                                        targetScale = 0.96f,
+                                        animationSpec = androidx.compose.animation.core.tween(160)
+                                    )
+                            )
+                    }
+                    else -> {
+                        fadeIn(animationSpec = androidx.compose.animation.core.tween(150))
+                            .togetherWith(fadeOut(animationSpec = androidx.compose.animation.core.tween(110)))
+                    }
+                }
             },
             label = "screen_transition",
             modifier = Modifier.fillMaxSize()
         ) { targetScreen ->
             when (targetScreen) {
-                "Main" -> {
+                com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN -> {
                     LaunchedEffect(Unit) {
                         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     }
@@ -585,58 +628,61 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                     MainScreen(
                         viewModel = viewModel,
                         onPlayItem = { item ->
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                             viewModel.setPlayingItem(item)
-                            currentScreen = "Player"
                         },
                         onNavigateToSettings = {
-                            previousScreen = "Main"
-                            currentScreen = "Settings"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.SETTINGS)
                         },
                         onOpenPlayer = {
-                            currentScreen = "Player"
+                            if (currentPlayingItem != null) {
+                                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
+                            }
                         },
                         onOpenTorrents = {
                             torrentHubInitialTab = "DOWNLOADS"
-                            previousScreen = "Main"
-                            currentScreen = "Torrents"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS)
                         },
                         onOpenTorrentVpnHub = { initialTab ->
-                            previousScreen = "Main"
                             if (initialTab.equals("REMOTE_VPN", ignoreCase = true) || initialTab.equals("VPN", ignoreCase = true)) {
-                                currentScreen = "VpnManager"
+                                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.VPN_MANAGER)
                             } else {
                                 torrentHubInitialTab = initialTab
-                                currentScreen = "Torrents"
+                                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS)
                             }
                         },
                         onOpenVpnManager = {
-                            previousScreen = "Main"
-                            currentScreen = "VpnManager"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.VPN_MANAGER)
                         },
                         onOpenDownloadManager = {
-                            previousScreen = "Main"
-                            currentScreen = "DownloadManager"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.DOWNLOAD_MANAGER)
                         },
                         onOpenDiscover = {
                             viewModel.updateLastActiveAppMode("DISCOVER")
-                            previousScreen = "Main"
-                            currentScreen = "Discover"
+                            navStack = navStack.switchMode(com.emptysol.aeroplayer.ui.navigation.AeroRoute.DISCOVER)
                         }
                     )
                 }
-                "Discover" -> {
+                com.emptysol.aeroplayer.ui.navigation.AeroRoute.DISCOVER -> {
                     LaunchedEffect(Unit) {
                         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                     }
                     com.emptysol.aeroplayer.ui.screens.DiscoverScreen(
+                        sessionState = discoverSession,
+                        onSessionStateChange = { discoverSession = it },
+                        activePlayerTitle = currentPlayingItem?.title,
+                        onResumeActivePlayer = {
+                            if (currentPlayingItem != null) {
+                                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
+                            }
+                        },
                         onSwitchToLibrary = {
                             viewModel.updateLastActiveAppMode("PLAYER")
-                            currentScreen = "Main"
+                            navStack = navStack.switchMode(com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN)
                         },
                         onOpenTorrents = {
-                            previousScreen = "Discover"
                             torrentHubInitialTab = "DOWNLOADS"
-                            currentScreen = "Torrents"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS)
                         },
                         onPlayStream = { title, streamUrl, subtitleUrl ->
                             val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
@@ -663,9 +709,8 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                                     subtitleTrackName = "Discover Subtitles"
                                 )
                             }
-                            previousScreen = "Discover"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                             viewModel.setPlayingItem(media)
-                            currentScreen = "Player"
                         },
                         onPlayStreamQueue = { selectedIndex, episodes ->
                             val nowSec = System.currentTimeMillis() / 1000L
@@ -687,9 +732,8 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                             }
                             if (mediaQueue.isNotEmpty()) {
                                 val safeIndex = selectedIndex.coerceIn(0, mediaQueue.lastIndex)
-                                previousScreen = "Discover"
+                                navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                                 viewModel.setPlayingItemWithQueue(mediaQueue[safeIndex], mediaQueue, safeIndex)
-                                currentScreen = "Player"
                             }
                         },
                         onStreamTorrentSequential = { title, torrentOrMagnetUrl ->
@@ -702,9 +746,8 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                                             "Sequential Live P2P started: $title",
                                             android.widget.Toast.LENGTH_SHORT
                                         ).show()
-                                        previousScreen = "Discover"
                                         torrentHubInitialTab = "DOWNLOADS"
-                                        currentScreen = "Torrents"
+                                        navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS)
                                     }.onFailure { err ->
                                         android.widget.Toast.makeText(
                                             context,
@@ -744,100 +787,94 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                         }
                     )
                 }
-                "Player" -> {
+                com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER -> {
                     currentPlayingItem?.let { media ->
                         PlayerScreen(
                             mediaItem = media,
                             viewModel = viewModel,
                             onBack = {
-                                currentScreen = previousScreen.ifBlank { "Main" }
+                                navStack = navStack.pop()
                             }
                         )
                     } ?: run {
                         LaunchedEffect(Unit) {
-                            currentScreen = "Main"
+                            navStack = navStack.pop()
                         }
                     }
                 }
-                "Torrents" -> {
+                com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS -> {
                     LaunchedEffect(Unit) {
                         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     }
                     com.emptysol.aeroplayer.ui.screens.TorrentManagerScreen(
                         viewModel = viewModel,
                         onBack = {
-                            currentScreen = "Main"
+                            navStack = navStack.pop()
                         },
                         onPlayMedia = { media ->
-                            previousScreen = "Torrents"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                             viewModel.setPlayingItem(media)
-                            currentScreen = "Player"
                         },
                         onOpenFolderInApp = { folderPath ->
                             viewModel.openFolderInBrowser(folderPath)
-                            currentScreen = "Main"
+                            viewModel.updateLastActiveAppMode("PLAYER")
+                            navStack = navStack.switchMode(com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN)
                         },
                         onOpenVpnManager = {
-                            previousScreen = "Torrents"
-                            currentScreen = "VpnManager"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.VPN_MANAGER)
                         },
                         onOpenDownloadManager = {
-                            previousScreen = "Torrents"
-                            currentScreen = "DownloadManager"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.DOWNLOAD_MANAGER)
                         },
                         initialTabKey = torrentHubInitialTab
                     )
                 }
-                "VpnManager" -> {
+                com.emptysol.aeroplayer.ui.navigation.AeroRoute.VPN_MANAGER -> {
                     LaunchedEffect(Unit) {
                         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     }
                     com.emptysol.aeroplayer.ui.screens.VpnManagerScreen(
                         viewModel = viewModel,
                         onBack = {
-                            currentScreen = if (previousScreen == "VpnManager") "Main" else previousScreen.ifBlank { "Main" }
+                            navStack = navStack.pop()
                         },
                         onOpenTorrentManager = {
-                            previousScreen = "VpnManager"
                             torrentHubInitialTab = "DOWNLOADS"
-                            currentScreen = "Torrents"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS)
                         },
                         onOpenDownloadManager = {
-                            previousScreen = "VpnManager"
-                            currentScreen = "DownloadManager"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.DOWNLOAD_MANAGER)
                         }
                     )
                 }
-                "DownloadManager" -> {
+                com.emptysol.aeroplayer.ui.navigation.AeroRoute.DOWNLOAD_MANAGER -> {
                     LaunchedEffect(Unit) {
                         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     }
                     com.emptysol.aeroplayer.ui.screens.DownloadManagerScreen(
                         viewModel = viewModel,
                         onBack = {
-                            currentScreen = if (previousScreen == "DownloadManager") "Main" else previousScreen.ifBlank { "Main" }
+                            navStack = navStack.pop()
                         },
                         onPlayMedia = { media ->
-                            previousScreen = "DownloadManager"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
                             viewModel.setPlayingItem(media)
-                            currentScreen = "Player"
                         },
                         onOpenFolderInApp = { folderPath ->
                             viewModel.openFolderInBrowser(folderPath)
-                            currentScreen = "Main"
+                            viewModel.updateLastActiveAppMode("PLAYER")
+                            navStack = navStack.switchMode(com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN)
                         },
                         onOpenTorrentManager = {
-                            previousScreen = "DownloadManager"
                             torrentHubInitialTab = "DOWNLOADS"
-                            currentScreen = "Torrents"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS)
                         },
                         onOpenVpnManager = {
-                            previousScreen = "DownloadManager"
-                            currentScreen = "VpnManager"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.VPN_MANAGER)
                         }
                     )
                 }
-                "Settings" -> {
+                com.emptysol.aeroplayer.ui.navigation.AeroRoute.SETTINGS -> {
                     LaunchedEffect(Unit) {
                         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     }
@@ -845,23 +882,25 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                     SettingsScreen(
                         viewModel = viewModel,
                         onBack = {
-                            currentScreen = previousScreen.ifBlank { "Main" }
+                            navStack = navStack.pop()
                         },
                         onOpenTorrents = {
-                            previousScreen = "Settings"
-                            currentScreen = "Torrents"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS)
                         },
                         onOpenVpnManager = {
-                            previousScreen = "Settings"
-                            currentScreen = "VpnManager"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.VPN_MANAGER)
                         },
                         onOpenDownloadManager = {
-                            previousScreen = "Settings"
-                            currentScreen = "DownloadManager"
+                            navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.DOWNLOAD_MANAGER)
                         },
                         onSwitchAppMode = { targetMode ->
                             viewModel.updateLastActiveAppMode(targetMode)
-                            currentScreen = if (targetMode == "DISCOVER") "Discover" else "Main"
+                            val targetRoute = if (targetMode == "DISCOVER") {
+                                com.emptysol.aeroplayer.ui.navigation.AeroRoute.DISCOVER
+                            } else {
+                                com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN
+                            }
+                            navStack = navStack.switchMode(targetRoute)
                         }
                     )
                 }
@@ -881,10 +920,10 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                     viewModel.updateDefaultLaunchMode(selectedMode)
                     if (selectedMode == "DISCOVER") {
                         viewModel.updateLastActiveAppMode("DISCOVER")
-                        currentScreen = "Discover"
+                        navStack = navStack.resetToRoot(com.emptysol.aeroplayer.ui.navigation.AeroRoute.DISCOVER)
                     } else if (selectedMode == "PLAYER") {
                         viewModel.updateLastActiveAppMode("PLAYER")
-                        currentScreen = "Main"
+                        navStack = navStack.resetToRoot(com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN)
                     }
                 }
             )

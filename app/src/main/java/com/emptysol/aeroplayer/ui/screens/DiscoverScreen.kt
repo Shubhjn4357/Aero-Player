@@ -71,7 +71,27 @@ import com.emptysol.aeroplayer.openscreen.*
 import com.emptysol.aeroplayer.player.StreamHeaderRegistry
 import com.emptysol.aeroplayer.resolver.*
 import com.emptysol.aeroplayer.ui.components.*
+import com.emptysol.aeroplayer.ui.navigation.DiscoverSessionState
+import com.emptysol.aeroplayer.ui.navigation.DiscoverTabBackStack
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.async
@@ -81,7 +101,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun DiscoverScreen(
     onSwitchToLibrary: () -> Unit,
@@ -92,7 +112,11 @@ fun DiscoverScreen(
     },
     onStreamTorrentSequential: (title: String, torrentOrMagnetUrl: String) -> Unit = { _, _ -> },
     onDownloadDirect: (title: String, downloadUrl: String) -> Unit,
-    onDownloadTorrent: (title: String, torrentOrMagnetUrl: String) -> Unit
+    onDownloadTorrent: (title: String, torrentOrMagnetUrl: String) -> Unit,
+    sessionState: DiscoverSessionState = DiscoverSessionState(),
+    onSessionStateChange: (DiscoverSessionState) -> Unit = {},
+    activePlayerTitle: String? = null,
+    onResumeActivePlayer: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -141,12 +165,16 @@ fun DiscoverScreen(
     val pendingIdentityReviews by pendingReviewsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val recentSyncRuns by recentSyncRunsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var activeTab by remember { mutableStateOf(DiscoverAppTab.HOME) }
-    var selectedCategory by remember { mutableStateOf(DiscoverCategory.ALL) }
-    var selectedProvider by remember { mutableStateOf(DiscoverProviderId.ALL_COMBINED) }
-    var searchQuery by remember { mutableStateOf("") }
-    var activeSearchQuery by remember { mutableStateOf("") }
-    var isSearchExpanded by remember { mutableStateOf(false) }
+    var tabStack by remember { mutableStateOf(sessionState.tabStack) }
+    val activeTab = tabStack.current
+    fun selectTab(tab: DiscoverAppTab) {
+        tabStack = tabStack.select(tab)
+    }
+    var selectedCategory by remember { mutableStateOf(sessionState.selectedCategory) }
+    var selectedProvider by remember { mutableStateOf(sessionState.selectedProvider) }
+    var searchQuery by remember { mutableStateOf(sessionState.searchQuery) }
+    var activeSearchQuery by remember { mutableStateOf(sessionState.activeSearchQuery) }
+    var isSearchExpanded by remember { mutableStateOf(sessionState.activeSearchQuery.isNotBlank()) }
 
     val archiveCatalogRepo = remember(catalogueRepo, metadataPipeline, appDb, customPlugins) {
         val providers = buildList {
@@ -187,7 +215,7 @@ fun DiscoverScreen(
     var isSyncingCatalog by remember { mutableStateOf(false) }
 
     var loadedItems by remember {
-        mutableStateOf(repository.getInstantInitialItems(DiscoverCategory.ALL, DiscoverProviderId.ALL_COMBINED))
+        mutableStateOf(repository.getInstantInitialItems(sessionState.selectedCategory, sessionState.selectedProvider))
     }
     var serverStatuses by remember { mutableStateOf<List<DiscoverServerStatus>>(emptyList()) }
     var tmdbActive by remember { mutableStateOf(repository.isTmdbConfigured()) }
@@ -199,7 +227,8 @@ fun DiscoverScreen(
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var feedGeneration by remember { mutableIntStateOf(0) }
 
-    var selectedItemForSheet by remember { mutableStateOf<DiscoverItem?>(null) }
+    var selectedItemForSheet by remember { mutableStateOf(sessionState.selectedDetailItem) }
+    var activeDetailTransitionKey by remember { mutableStateOf<String?>(null) }
     var isFetchingDetail by remember { mutableStateOf(false) }
 
     val airingTrackStore = remember(context) { AiringTrackStore(context) }
@@ -776,7 +805,7 @@ fun DiscoverScreen(
         }
     }
 
-    // Load-on-demand pagination function with race guard & transient-error retry
+    // Load-on-demand pagination function with race guard, overlap skip & transient-error retry
     fun loadNextPage() {
         if (isLoading || isLoadingMore || !hasMorePages) return
         val requestGen = feedGeneration
@@ -790,38 +819,71 @@ fun DiscoverScreen(
                     val moreGenre = repository.loadItemsByGenre(selectedCategory, activeGenre, page = nextPage)
                     if (requestGen != feedGeneration) return@launch
                     if (moreGenre.isEmpty()) {
-                        hasMorePages = false
-                    } else {
-                        val prevCount = loadedItems.size
-                        val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + moreGenre)
-                        loadedItems = combined
-                        currentPage = nextPage
-                        if (combined.size <= prevCount && nextPage >= 3) {
-                            hasMorePages = false
-                        }
-                    }
-                } else {
-                    val res = repository.loadFeed(
-                        category = selectedCategory,
-                        provider = selectedProvider,
-                        searchQuery = activeSearchQuery,
-                        page = nextPage,
-                        customPlugins = customPlugins
-                    )
-                    if (requestGen != feedGeneration) return@launch
-                    if (res.items.isEmpty()) {
-                        val allOffline = res.serverStatuses.isNotEmpty() && res.serverStatuses.all { !it.isOnline }
-                        if (allOffline) {
+                        if (nextPage <= 3) {
                             loadMoreError = "Couldn't load page $nextPage"
                         } else {
                             hasMorePages = false
                         }
                     } else {
                         val prevCount = loadedItems.size
-                        val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + res.items)
+                        val combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + moreGenre)
                         loadedItems = combined
                         currentPage = nextPage
                         if (combined.size <= prevCount && nextPage >= 4) {
+                            hasMorePages = false
+                        }
+                    }
+                } else {
+                    var targetPage = nextPage
+                    var res = repository.loadFeed(
+                        category = selectedCategory,
+                        provider = selectedProvider,
+                        searchQuery = activeSearchQuery,
+                        page = targetPage,
+                        customPlugins = customPlugins
+                    )
+                    if (requestGen != feedGeneration) return@launch
+
+                    val prevCount = loadedItems.size
+                    var combined = if (res.items.isNotEmpty()) {
+                        DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + res.items)
+                    } else {
+                        loadedItems
+                    }
+
+                    // If Page 2 only returned overlapping titles or timed out transiently, try page 3 once automatically
+                    if (combined.size <= prevCount && targetPage == 2 && activeSearchQuery.isBlank()) {
+                        targetPage = 3
+                        val retryRes = repository.loadFeed(
+                            category = selectedCategory,
+                            provider = selectedProvider,
+                            searchQuery = activeSearchQuery,
+                            page = targetPage,
+                            customPlugins = customPlugins
+                        )
+                        if (requestGen != feedGeneration) return@launch
+                        if (retryRes.items.isNotEmpty()) {
+                            res = retryRes
+                            combined = DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(loadedItems + retryRes.items)
+                        }
+                    }
+
+                    if (res.items.isEmpty()) {
+                        // Never permanently kill pagination on Page 2/3 due to a transient timeout or rate limit
+                        if (targetPage <= 3) {
+                            loadMoreError = "Couldn't load page $nextPage"
+                        } else {
+                            val allOffline = res.serverStatuses.isNotEmpty() && res.serverStatuses.all { !it.isOnline }
+                            if (allOffline) {
+                                loadMoreError = "Couldn't load page $nextPage"
+                            } else {
+                                hasMorePages = false
+                            }
+                        }
+                    } else {
+                        loadedItems = combined
+                        currentPage = targetPage
+                        if (combined.size <= prevCount && targetPage >= 4) {
                             hasMorePages = false
                         }
                     }
@@ -1006,30 +1068,215 @@ fun DiscoverScreen(
         (watchlistItems.map { it.id } + watchlistItems.map { it.canonicalKey }).toSet()
     }
 
-    Scaffold(
+    // Persist Discover navigation session whenever tab/category/search/detail changes so
+    // launching Player or Torrents and pressing Back restores the user's exact spot.
+    LaunchedEffect(tabStack, selectedCategory, selectedProvider, searchQuery, activeSearchQuery, selectedItemForSheet) {
+        onSessionStateChange(
+            DiscoverSessionState(
+                tabStack = tabStack,
+                selectedCategory = selectedCategory,
+                selectedProvider = selectedProvider,
+                searchQuery = searchQuery,
+                activeSearchQuery = activeSearchQuery,
+                selectedDetailItem = selectedItemForSheet
+            )
+        )
+    }
+
+    // Priority BackHandler inside Discover: unwinds dialogs -> detail -> search -> tab history -> category filter.
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val openMenuDrawer: () -> Unit = { scope.launch { drawerState.open() } }
+    val activeFilterCount = remember(selectedCategory, selectedProvider, selectedGenre, advancedFilter) {
+        var count = 0
+        if (selectedCategory != DiscoverCategory.ALL) count++
+        if (selectedProvider != DiscoverProviderId.ALL_SOURCES) count++
+        if (selectedGenre != null) count++
+        if (advancedFilter.sortMode != "TOP_RATED") count++
+        if (advancedFilter.minResolutionRank > 0 || advancedFilter.directStreamOnly) count++
+        count
+    }
+
+    val hasInternalBackState = drawerState.isOpen ||
+        showMangaReaderDialog ||
+        browsingServer != null ||
+        showArchiveExplorerSheet ||
+        showFilterSheet ||
+        releaseComparisonItem != null ||
+        metadataReviewItem != null ||
+        selectedNewsArticleForSheet != null ||
+        selectedItemForSheet != null ||
+        searchQuery.isNotBlank() ||
+        activeSearchQuery.isNotBlank() ||
+        tabStack.canPop ||
+        selectedCategory != DiscoverCategory.ALL
+
+    BackHandler(enabled = hasInternalBackState) {
+        when {
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            showMangaReaderDialog -> showMangaReaderDialog = false
+            browsingServer != null -> browsingServer = null
+            showArchiveExplorerSheet -> showArchiveExplorerSheet = false
+            showFilterSheet -> showFilterSheet = false
+            releaseComparisonItem != null -> releaseComparisonItem = null
+            metadataReviewItem != null -> metadataReviewItem = null
+            selectedNewsArticleForSheet != null -> selectedNewsArticleForSheet = null
+            selectedItemForSheet != null -> {
+                selectedItemForSheet = null
+                activeDetailTransitionKey = null
+            }
+            searchQuery.isNotBlank() || activeSearchQuery.isNotBlank() -> {
+                searchQuery = ""
+                activeSearchQuery = ""
+                isSearchExpanded = false
+            }
+            tabStack.canPop -> tabStack = tabStack.pop()
+            selectedCategory != DiscoverCategory.ALL -> selectedCategory = DiscoverCategory.ALL
+        }
+    }
+
+    // Helper to open Detail with optional unique shared-element key for smooth hero transition
+    fun openDetailWithTransition(item: DiscoverItem, originKey: String? = null) {
+        activeDetailTransitionKey = originKey ?: "discover_detail_${item.id}"
+        openDetailSheet(item)
+    }
+
+    // Global Reusable Slide-Out Menu Drawer + Adaptive Layout
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = selectedItemForSheet == null,
+        drawerContent = {
+            DiscoverNavigationDrawerSheet(
+                selectedTab = activeTab,
+                selectedCategory = selectedCategory,
+                watchlistCount = watchlistItems.size,
+                connectedServerCount = connectedServers.count { it.enabled },
+                activePlayerTitle = activePlayerTitle,
+                onSelectTab = { tab -> selectTab(tab) },
+                onSelectCategory = { cat ->
+                    selectedCategory = cat
+                    selectedGenre = null
+                    if (activeTab != DiscoverAppTab.HOME && activeTab != DiscoverAppTab.EXPLORE) {
+                        selectTab(if (cat == DiscoverCategory.NEWS_EVENTS) DiscoverAppTab.HOME else DiscoverAppTab.EXPLORE)
+                    }
+                },
+                onOpenFilters = { showFilterSheet = true },
+                onOpenMangaReader = {
+                    refreshServerMangaLibrary()
+                    showMangaReaderDialog = true
+                },
+                onOpenTorrents = onOpenTorrents,
+                onOpenArchiveExplorer = { showArchiveExplorerSheet = true },
+                onSwitchToLibrary = onSwitchToLibrary,
+                onResumeActivePlayer = onResumeActivePlayer,
+                onCloseDrawer = { scope.launch { drawerState.close() } }
+            )
+        }
+    ) {
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .testTag("discover_screen_root"),
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                DiscoverFloatingBottomDock(
-                    selectedTab = activeTab,
-                    watchlistCount = watchlistItems.size,
-                    onSelectTab = { tab -> activeTab = tab }
-                )
-            }
+            .background(MaterialTheme.colorScheme.background)
+            .testTag("discover_screen_root")
+    ) {
+        val isRailLayout = maxWidth >= 700.dp
+        val isSideBySideLayout = maxWidth >= 840.dp
+        val isSideDetailOpen = isSideBySideLayout && selectedItemForSheet != null
+        val adaptiveGridColumns = when {
+            isSideDetailOpen -> 2
+            maxWidth >= 960.dp -> 4
+            maxWidth >= 600.dp -> 3
+            else -> 2
         }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding())
-        ) {
-            when (activeTab) {
+
+        SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+            val sharedTransitionScope = this
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (isRailLayout) {
+                    DiscoverNavigationRail(
+                        selectedTab = activeTab,
+                        watchlistCount = watchlistItems.size,
+                        activePlayerTitle = activePlayerTitle,
+                        onSelectTab = { tab -> selectTab(tab) },
+                        onSwitchToLibrary = onSwitchToLibrary,
+                        onResumeActivePlayer = onResumeActivePlayer
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1.25f).fillMaxHeight()) {
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize(),
+                        containerColor = MaterialTheme.colorScheme.background,
+                        bottomBar = {
+                            if (!isRailLayout) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    // Compact 1-tap Now Playing bar when user paused Player & returned to Discover
+                                    AnimatedVisibility(
+                                        visible = !activePlayerTitle.isNullOrBlank() && selectedItemForSheet == null,
+                                        enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
+                                        exit = fadeOut(tween(140)) + slideOutVertically { it / 2 }
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            tonalElevation = 4.dp,
+                                            shadowElevation = 6.dp,
+                                            modifier = Modifier
+                                                .padding(horizontal = 24.dp, vertical = 4.dp)
+                                                .widthIn(max = 360.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable(onClick = onResumeActivePlayer)
+                                                .testTag("discover_resume_player_pill")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayCircleFilled,
+                                                    contentDescription = "Return to Player",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "Resume: ${activePlayerTitle.orEmpty()}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    DiscoverFloatingBottomDock(
+                                        selectedTab = activeTab,
+                                        watchlistCount = watchlistItems.size,
+                                        onSelectTab = { tab -> selectTab(tab) }
+                                    )
+                                }
+                            }
+                        }
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = innerPadding.calculateTopPadding())
+                        ) {
+                            AnimatedContent(
+                                targetState = activeTab,
+                                transitionSpec = {
+                                    fadeIn(animationSpec = tween(170))
+                                        .togetherWith(fadeOut(animationSpec = tween(120)))
+                                },
+                                label = "discover_tab_transition"
+                            ) { currentTab ->
+                                when (currentTab) {
                 DiscoverAppTab.HOME -> {
                     val unifiedHomeItems = remember(loadedItems, jfLibraryHomeItems, seerrTrendingItems, activeSearchQuery) {
                         if (activeSearchQuery.isBlank()) {
@@ -1067,7 +1314,7 @@ fun DiscoverScreen(
                         onSelectMissingSeriesTitle = { title ->
                             searchQuery = title
                             activeSearchQuery = title
-                            activeTab = DiscoverAppTab.EXPLORE
+                            selectTab(DiscoverAppTab.EXPLORE)
                         },
                         selectedCategory = selectedCategory,
                         selectedProvider = selectedProvider,
@@ -1079,6 +1326,7 @@ fun DiscoverScreen(
                         hasMorePages = hasMorePages,
                         currentPage = currentPage,
                         loadMoreError = loadMoreError,
+                        gridColumns = adaptiveGridColumns,
                         tmdbActive = tmdbActive,
                         errorMessage = errorMessage,
                         onSelectCategory = { selectedCategory = it },
@@ -1095,9 +1343,9 @@ fun DiscoverScreen(
                         onSearchAiringTitle = { title ->
                             searchQuery = title
                             activeSearchQuery = title
-                            activeTab = DiscoverAppTab.EXPLORE
+                            selectTab(DiscoverAppTab.EXPLORE)
                         },
-                        onOpenFullSchedule = { activeTab = DiscoverAppTab.SCHEDULE },
+                        onOpenFullSchedule = { selectTab(DiscoverAppTab.SCHEDULE) },
                         onSelectProvider = { selectedProvider = it },
                         onToggleSearch = {
                             isSearchExpanded = !isSearchExpanded
@@ -1125,19 +1373,19 @@ fun DiscoverScreen(
                             refreshServerMangaLibrary()
                             showMangaReaderDialog = true
                         },
-                        onOpenSourcesTab = { activeTab = DiscoverAppTab.SOURCES },
+                        onOpenSourcesTab = { selectTab(DiscoverAppTab.SOURCES) },
                         onOpenExploreCategory = { cat ->
                             selectedCategory = cat
-                            activeTab = DiscoverAppTab.EXPLORE
+                            selectTab(DiscoverAppTab.EXPLORE)
                         },
-                        onOpenDetail = { openDetailSheet(it) },
+                        onOpenDetail = { openDetailWithTransition(it) },
                         onQuickPlay = { item ->
                             val stream = item.bestStreamUrl
                             val torrent = item.bestTorrentOrMagnet
                             when {
                                 !stream.isNullOrBlank() -> playItemWithTracking(item, item.title, stream, item.subtitleTracks.firstOrNull()?.url)
                                 !torrent.isNullOrBlank() -> onStreamTorrentSequential(item.title, torrent)
-                                else -> openDetailSheet(item)
+                                else -> openDetailWithTransition(item)
                             }
                         },
                         onResumeWatchProgress = { entry ->
@@ -1150,6 +1398,9 @@ fun DiscoverScreen(
                         onToggleWatchlist = { item ->
                             scope.launch { persistence.toggleWatchlist(item) }
                         },
+                        activeFilterCount = activeFilterCount,
+                        onOpenMenuDrawer = openMenuDrawer,
+                        onOpenFilterSheet = { showFilterSheet = true },
                         onLoadMore = { loadNextPage() }
                     )
                 }
@@ -1162,6 +1413,7 @@ fun DiscoverScreen(
                         isLoading = isLoadingSchedule,
                         isFromCache = scheduleFromCache,
                         errorMessage = scheduleError,
+                        onOpenMenuDrawer = openMenuDrawer,
                         onRefresh = { refreshWeeklySchedule(force = true) },
                         onToggleTrack = { slot ->
                             val nowTracked = airingTrackStore.toggleTrack(slot)
@@ -1173,11 +1425,11 @@ fun DiscoverScreen(
                         },
                         onFindOrPlaySlot = { slot, matchedItem ->
                             if (matchedItem != null) {
-                                openDetailSheet(matchedItem)
+                                openDetailWithTransition(matchedItem)
                             } else {
                                 searchQuery = slot.title
                                 activeSearchQuery = slot.title
-                                activeTab = DiscoverAppTab.EXPLORE
+                                selectTab(DiscoverAppTab.EXPLORE)
                             }
                         },
                         onMatchCatalog = { slot ->
@@ -1213,6 +1465,7 @@ fun DiscoverScreen(
                         hasMorePages = hasMorePages,
                         currentPage = currentPage,
                         loadMoreError = loadMoreError,
+                        gridColumns = adaptiveGridColumns,
                         onSelectCategory = { selectedCategory = it },
                         onSelectProvider = { selectedProvider = it },
                         onSelectGenre = { genre -> selectedGenre = genre },
@@ -1252,12 +1505,23 @@ fun DiscoverScreen(
                                 }
                             }
                         },
+                        activeFilterCount = activeFilterCount,
+                        onOpenMenuDrawer = openMenuDrawer,
+                        onClearAllFilters = {
+                            selectedCategory = DiscoverCategory.ALL
+                            selectedProvider = DiscoverProviderId.ALL_SOURCES
+                            selectedGenre = null
+                            advancedFilter = DiscoverAdvancedFilterState()
+                            searchQuery = ""
+                            activeSearchQuery = ""
+                        },
                         onLoadMore = { loadNextPage() }
                     )
                 }
 
                 DiscoverAppTab.WATCHLIST -> {
                     DiscoverWatchlistTabContent(
+                        onOpenMenuDrawer = openMenuDrawer,
                         watchlistItems = watchlistItems,
                         osWatchlist = osWatchlist,
                         watchProgressList = watchProgressList,
@@ -1422,6 +1686,7 @@ fun DiscoverScreen(
 
                 DiscoverAppTab.SOURCES -> {
                     DiscoverSourcesTabContent(
+                        onOpenMenuDrawer = openMenuDrawer,
                         selectedProvider = selectedProvider,
                         serverStatuses = serverStatuses,
                         tmdbActive = tmdbActive,
@@ -1656,7 +1921,7 @@ fun DiscoverScreen(
                         onOpenArchiveExplorer = { showArchiveExplorerSheet = true },
                         onSelectProvider = {
                             selectedProvider = it
-                            activeTab = DiscoverAppTab.HOME
+                            selectTab(DiscoverAppTab.HOME)
                         },
                         onAddCustomPlugin = { name, url, type ->
                             val validation = SourceUrlValidator.validateRemoteSourceUrl(
@@ -1691,28 +1956,390 @@ fun DiscoverScreen(
                 }
             }
         }
-    }
+                    }
+                }
+            }
 
-    // Detail Bottom Sheet (Refs 5 & 6 + Unified OpenScreen Tracking & Sub/Dub)
-    selectedItemForSheet?.let { detailItem ->
-        val osMedia = remember(detailItem) { detailItem.toOpenScreenMediaItem() }
-        val osWatchEntry = remember(osWatchlist, osMedia.id, osMedia.mediaType) {
-            osWatchlist.firstOrNull { it.id == osMedia.id && it.mediaType == osMedia.mediaType }
-        }
-        val watchedEpKeys = remember(osWatchedMap, osMedia.id, osMedia.mediaType) {
-            val compositeKey = OpenScreenStateStore.mediaCompositeKey(osMedia.mediaType, osMedia.id)
-            osWatchedMap[compositeKey]?.filterValues { it > 0 }?.keys ?: emptySet()
-        }
-        val isSaved = watchlistKeys.contains(detailItem.id) ||
-            watchlistKeys.contains(detailItem.canonicalKey) ||
-            osWatchEntry != null
-        val existingRev = userReviews[detailItem.id] ?: userReviews[detailItem.canonicalKey]
-        DiscoverDetailBottomSheet(
-            item = detailItem,
-            isEnriching = isFetchingDetail,
-            isInWatchlist = isSaved,
-            existingReview = existingRev,
-            onDismiss = { selectedItemForSheet = null },
+            // Adaptive Tablet / Landscape Side-by-Side Detail Pane (>= 840dp)
+            AnimatedVisibility(
+                visible = isSideDetailOpen,
+                enter = slideInHorizontally(
+                    initialOffsetX = { it / 2 },
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+                ) + fadeIn(tween(220)) + expandHorizontally(expandFrom = Alignment.End),
+                exit = slideOutHorizontally(
+                    targetOffsetX = { it / 2 },
+                    animationSpec = tween(180)
+                ) + fadeOut(tween(150)) + shrinkHorizontally(shrinkTowards = Alignment.End)
+            ) {
+                selectedItemForSheet?.let { detailItem ->
+                    val osMedia = remember(detailItem) { detailItem.toOpenScreenMediaItem() }
+                    val osWatchEntry = remember(osWatchlist, osMedia.id, osMedia.mediaType) {
+                        osWatchlist.firstOrNull { it.id == osMedia.id && it.mediaType == osMedia.mediaType }
+                    }
+                    val watchedEpKeys = remember(osWatchedMap, osMedia.id, osMedia.mediaType) {
+                        val compositeKey = OpenScreenStateStore.mediaCompositeKey(osMedia.mediaType, osMedia.id)
+                        osWatchedMap[compositeKey]?.filterValues { it > 0 }?.keys ?: emptySet()
+                    }
+                    val isSaved = watchlistKeys.contains(detailItem.id) ||
+                        watchlistKeys.contains(detailItem.canonicalKey) ||
+                        osWatchEntry != null
+                    val existingRev = userReviews[detailItem.id] ?: userReviews[detailItem.canonicalKey]
+
+                    Row(
+                        modifier = Modifier
+                            .widthIn(min = 360.dp, max = 470.dp)
+                            .fillMaxHeight()
+                    ) {
+                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        DiscoverDetailPaneContent(
+                            item = detailItem,
+                            isEnriching = isFetchingDetail,
+                            isInWatchlist = isSaved,
+                            existingReview = existingRev,
+                            isSidePane = true,
+                            onDismiss = {
+                                selectedItemForSheet = null
+                                activeDetailTransitionKey = null
+                            },
+                            onToggleWatchlist = {
+                                scope.launch { persistence.toggleWatchlist(detailItem) }
+                                if (osWatchEntry == null) {
+                                    openScreenStore.addOrUpdateWatchlist(osMedia, OpenScreenWatchStatus.PLAN_TO_WATCH)
+                                } else {
+                                    openScreenStore.removeFromWatchlist(osMedia.id, osMedia.mediaType)
+                                }
+                            },
+                            onSaveReview = { rating, moods, notes ->
+                                scope.launch {
+                                    persistence.saveUserReview(
+                                        itemId = detailItem.id,
+                                        title = detailItem.title,
+                                        ratingOutOfTen = rating,
+                                        moodTags = moods,
+                                        note = notes
+                                    )
+                                }
+                                Toast.makeText(context, "Saved rating ($rating/10) & mood tags", Toast.LENGTH_SHORT).show()
+                            },
+                            onStreamUrl = { title, url, subUrl ->
+                                playItemWithTracking(detailItem, title, url, subUrl)
+                            },
+                            onStreamEpisodeQueue = { _, selectedEp, seasonEpisodes ->
+                                val isSelfHosted = detailItem.id.startsWith("jellyfin:") || detailItem.id.startsWith("seanime:")
+                                val jfHeaders = SelfHostedServerClient.extractJellyfinIds(detailItem.id)?.let { (srvId, _) ->
+                                    connectedServers.firstOrNull { it.id == srvId }?.let { SelfHostedServerClient.buildJellyfinHeaders(it) }
+                                }
+                                val playableEpisodes = seasonEpisodes.filter { ep ->
+                                    val url = ep.streamUrl
+                                    !url.isNullOrBlank() && PlaybackSourcePolicy.validatePlaybackUri(url, allowSelfHostedLan = isSelfHosted).allowed
+                                }
+                                if (!jfHeaders.isNullOrEmpty()) {
+                                    playableEpisodes.forEach { ep ->
+                                        ep.streamUrl?.let { StreamHeaderRegistry.registerHeaders(it, jfHeaders) }
+                                    }
+                                }
+                                val queuePairs = playableEpisodes.map { ep ->
+                                    "${detailItem.title} - S${ep.seasonNumber}E${ep.episodeNumber} ${ep.title}" to ep.streamUrl.orEmpty()
+                                }
+                                val selectedIdx = playableEpisodes.indexOfFirst {
+                                    it.episodeNumber == selectedEp.episodeNumber && it.title == selectedEp.title
+                                }.coerceAtLeast(0)
+                                openScreenStore.saveContinueWatching(
+                                    item = osMedia,
+                                    seasonNumber = selectedEp.seasonNumber,
+                                    epNumber = selectedEp.episodeNumber,
+                                    epTitle = selectedEp.title
+                                )
+                                scope.launch {
+                                    persistence.recordWatchProgress(
+                                        item = detailItem,
+                                        streamUrl = selectedEp.streamUrl,
+                                        seasonNumber = selectedEp.seasonNumber,
+                                        episodeNumber = selectedEp.episodeNumber,
+                                        episodeTitle = "S${selectedEp.seasonNumber}E${selectedEp.episodeNumber} • ${selectedEp.title}",
+                                        progressFraction = 0.14f
+                                    )
+                                }
+                                if (queuePairs.isNotEmpty()) {
+                                    onPlayStreamQueue(selectedIdx, queuePairs)
+                                } else if (!selectedEp.streamUrl.isNullOrBlank()) {
+                                    playItemWithTracking(
+                                        item = detailItem,
+                                        title = "${detailItem.title} - ${selectedEp.title}",
+                                        streamUrl = selectedEp.streamUrl,
+                                        subtitleUrl = selectedEp.subtitles.firstOrNull()?.url,
+                                        allowSelfHostedLan = isSelfHosted
+                                    )
+                                }
+                            },
+                            onStreamTorrentSequential = { title, magnetOrTorrent ->
+                                onStreamTorrentSequential(title, magnetOrTorrent)
+                            },
+                            onDownloadDirect = { title, url ->
+                                onDownloadDirect(title, url)
+                            },
+                            onDownloadTorrent = { title, magnetOrTorrent ->
+                                onDownloadTorrent(title, magnetOrTorrent)
+                            },
+                            onSelectRelatedTitle = { relatedTitle ->
+                                searchQuery = relatedTitle
+                                activeSearchQuery = relatedTitle
+                                selectTab(DiscoverAppTab.EXPLORE)
+                            },
+                            mediaGraph = activeMediaGraph,
+                            isLoadingMediaGraph = isLoadingMediaGraph,
+                            resolvedStreams = resolvedDetailStreams,
+                            isResolvingStreams = isResolvingDetailStreams,
+                            onRefreshResolvedStreams = { resolveStreamsForDetail(detailItem) },
+                            onPlayResolvedStream = { resolved ->
+                                playResolvedStream(detailItem, resolved)
+                            },
+                            openScreenWatchStatus = osWatchEntry?.status,
+                            watchedEpisodeKeys = watchedEpKeys,
+                            subDubAvailability = selectedSubDubForDetail,
+                            onSelectOpenScreenWatchStatus = { status ->
+                                if (status == null) {
+                                    openScreenStore.removeFromWatchlist(osMedia.id, osMedia.mediaType)
+                                    Toast.makeText(context, "Removed from tracking status", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    openScreenStore.addOrUpdateWatchlist(osMedia, status)
+                                    if (!watchlistKeys.contains(detailItem.id) && !watchlistKeys.contains(detailItem.canonicalKey)) {
+                                        scope.launch { persistence.toggleWatchlist(detailItem) }
+                                    }
+                                    Toast.makeText(context, "Marked as ${status.label}", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onToggleEpisodeWatched = { sNum, epNum ->
+                                val nowWatched = openScreenStore.toggleEpisodeWatched(osMedia.id, osMedia.mediaType, sNum, epNum)
+                                if (nowWatched) {
+                                    openScreenStore.syncWatchlistProgress(osMedia, epNum)
+                                }
+                            },
+                            onSelectTvSeason = { seasonNum ->
+                                scope.launch {
+                                    val fetchedEps = repository.fetchTvSeasonEpisodes(detailItem, seasonNum)
+                                    if (fetchedEps.isNotEmpty() && selectedItemForSheet?.id == detailItem.id) {
+                                        val currentSheetItem = selectedItemForSheet ?: return@launch
+                                        val updatedSeasons = currentSheetItem.seasons.map { s ->
+                                            if (s.seasonNumber == seasonNum) s.copy(episodes = fetchedEps) else s
+                                        }
+                                        selectedItemForSheet = currentSheetItem.copy(seasons = updatedSeasons)
+                                    }
+                                }
+                            },
+                            onResolveEpisodeStream = { ep ->
+                                scope.launch {
+                                    Toast.makeText(
+                                        context,
+                                        "Resolving S${ep.seasonNumber}E${ep.episodeNumber} across connected servers & add-ons...",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    val epReq = StreamResolveRequest.fromDiscoverItem(
+                                        item = detailItem,
+                                        seasonNumber = ep.seasonNumber,
+                                        episodeNumber = ep.episodeNumber
+                                    )
+                                    val resolved = runCatching {
+                                        streamResolverManager.resolveAll(epReq, fallbackItem = detailItem)
+                                    }.getOrDefault(emptyList())
+                                    if (resolved.isNotEmpty()) {
+                                        resolvedDetailStreams = resolved
+                                        openScreenStore.saveContinueWatching(
+                                            item = osMedia,
+                                            seasonNumber = ep.seasonNumber,
+                                            epNumber = ep.episodeNumber,
+                                            epTitle = ep.title
+                                        )
+                                        playResolvedStream(detailItem, resolved.first())
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "No playable stream matched S${ep.seasonNumber}E${ep.episodeNumber}. Add a Jellyfin/Seanime server or JSON stream manifest in Sources.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            },
+                            onSelectStudioOrGenre = { tag ->
+                                searchQuery = tag
+                                activeSearchQuery = tag
+                                selectTab(DiscoverAppTab.EXPLORE)
+                            },
+                            availableCollections = customCollections,
+                            onOpenReleaseComparison = { releaseComparisonItem = detailItem },
+                            onOpenMetadataReview = { openMetadataReviewFor(detailItem) },
+                            onAddToCollection = { colId ->
+                                scope.launch {
+                                    personalLibraryRepo.addMediaToCollection(colId, detailItem.toDomainMediaItem())
+                                    Toast.makeText(context, "Added \"${detailItem.title}\" to list", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            jellyfinSegments = detailJfSegments,
+                            jellyfinPlaybackInfo = detailJfPlaybackInfo,
+                            isJellyfinPlayed = isDetailJfPlayed,
+                            hasJellyseerrServer = connectedServers.any { it.enabled && it.serverType == SelfHostedServerType.JELLYSEERR },
+                            onToggleJellyfinPlayed = {
+                                val jfIds = SelfHostedServerClient.extractJellyfinIds(detailItem.id)
+                                val srv = jfIds?.let { pair -> connectedServers.firstOrNull { it.id == pair.first } }
+                                if (jfIds != null && srv != null) {
+                                    val nextState = !isDetailJfPlayed
+                                    scope.launch {
+                                        selfHostedClient.markJellyfinItemPlayed(srv, jfIds.second, nextState)
+                                            .onSuccess {
+                                                isDetailJfPlayed = it
+                                                Toast.makeText(context, if (it) "Marked watched on Jellyfin" else "Marked unwatched on Jellyfin", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "Unable to sync watched status", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                }
+                            },
+                            onQueueAniFinItem = {
+                                val queued = aniFinStore.enqueueFromDiscoverItem(
+                                    item = detailItem,
+                                    streamType = if (selectedSubDubForDetail?.hasDub == true) "SUB/DUB" else "SUB"
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "Queued ${queued.size} episode(s) in AniFin (${queued.firstOrNull()?.relativeFolderPath})",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onQueueAniFinEpisode = { ep ->
+                                val built = aniFinStore.enqueueFromDiscoverEpisode(
+                                    item = detailItem,
+                                    episode = ep,
+                                    streamType = if (selectedSubDubForDetail?.isDubAvailable(ep.episodeNumber) == true) "DUB" else "SUB"
+                                )
+                                Toast.makeText(context, "AniFin staged: ${built.compliantFilename}", Toast.LENGTH_SHORT).show()
+                            },
+                            onRequestJellyseerr = {
+                                val seerrSrv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.JELLYSEERR }
+                                val tmdbId = Regex("(?:tmdb[:_-]|seerr:[^:]+:(?:movie|tv):)(\\d+)").find(detailItem.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                if (seerrSrv == null) {
+                                    Toast.makeText(context, "Connect a Jellyseerr server in Sources first", Toast.LENGTH_SHORT).show()
+                                } else if (tmdbId == null) {
+                                    Toast.makeText(context, "This catalog item has no TMDB ID to request on Jellyseerr", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val mType = if (detailItem.isSeries) "tv" else "movie"
+                                    scope.launch {
+                                        selfHostedClient.submitSeerrRequest(seerrSrv, mType, tmdbId)
+                                            .onSuccess { res ->
+                                                Toast.makeText(context, "Jellyseerr request submitted (${res.statusLabel})", Toast.LENGTH_SHORT).show()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "Jellyseerr request failed", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                }
+                            },
+                            hasAnimeServer = connectedServers.any { it.enabled && it.serverType == SelfHostedServerType.SEANIME },
+                            seanimeMissingEntry = seanimeMissingEpisodes.firstOrNull { miss ->
+                                val seanimeId = SelfHostedServerClient.extractSeanimeIds(detailItem.id)?.second
+                                (seanimeId != null && miss.mediaId == seanimeId) ||
+                                    TitleNormalizer.normalize(miss.seriesTitle) == TitleNormalizer.normalize(detailItem.title)
+                            },
+                            seanimeCurrentProgress = osWatchEntry?.progressEp ?: 0,
+                            onSyncSeanimeAniList = { status, nextEp ->
+                                val srv = connectedServers.firstOrNull { it.enabled && it.serverType == SelfHostedServerType.SEANIME }
+                                val explicitId = SelfHostedServerClient.extractSeanimeIds(detailItem.id)?.second
+                                    ?: Regex("anilist[_:](\\d+)").find(detailItem.id)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                    ?: jfLibraryHomeItems.firstOrNull {
+                                        it.id.startsWith("seanime:") &&
+                                            TitleNormalizer.normalize(it.title) == TitleNormalizer.normalize(detailItem.title)
+                                    }?.let { SelfHostedServerClient.extractSeanimeIds(it.id)?.second }
+
+                                val mappedLocalStatus = when (status) {
+                                    SeanimeAniListStatus.CURRENT -> OpenScreenWatchStatus.WATCHING
+                                    SeanimeAniListStatus.PLANNING -> OpenScreenWatchStatus.PLAN_TO_WATCH
+                                    SeanimeAniListStatus.COMPLETED -> OpenScreenWatchStatus.COMPLETED
+                                    SeanimeAniListStatus.PAUSED -> OpenScreenWatchStatus.ON_HOLD
+                                    SeanimeAniListStatus.DROPPED -> OpenScreenWatchStatus.DROPPED
+                                }
+                                openScreenStore.addOrUpdateWatchlist(osMedia, mappedLocalStatus)
+                                if (nextEp > 0) openScreenStore.updateWatchlistProgress(osMedia.id, osMedia.mediaType, nextEp)
+
+                                if (srv == null || explicitId == null) {
+                                    Toast.makeText(context, "Updated local Aero tracking (${status.label} • Ep $nextEp)", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    scope.launch {
+                                        selfHostedClient.updateSeanimeAniListEntry(srv, explicitId, status, progress = nextEp)
+                                            .onSuccess {
+                                                Toast.makeText(context, "Synced ${status.label} (Ep $nextEp) to server & AniList", Toast.LENGTH_SHORT).show()
+                                                refreshConnectedServersHomeFeed()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "Server AniList sync failed", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+            }
+
+            // Compact / Medium Smooth Spring + Shared-Bounds Full-Surface Detail Overlay
+            AnimatedVisibility(
+                visible = !isSideBySideLayout && selectedItemForSheet != null,
+                enter = fadeIn(animationSpec = tween(210)) +
+                    scaleIn(
+                        initialScale = 0.93f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioLowBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    ) +
+                    slideInVertically(
+                        initialOffsetY = { it / 8 },
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    ),
+                exit = fadeOut(animationSpec = tween(160)) +
+                    scaleOut(targetScale = 0.94f, animationSpec = tween(160)) +
+                    slideOutVertically(targetOffsetY = { it / 10 }, animationSpec = tween(160))
+            ) {
+                val animatedVisibilityScope = this
+                selectedItemForSheet?.let { detailItem ->
+                    val osMedia = remember(detailItem) { detailItem.toOpenScreenMediaItem() }
+                    val osWatchEntry = remember(osWatchlist, osMedia.id, osMedia.mediaType) {
+                        osWatchlist.firstOrNull { it.id == osMedia.id && it.mediaType == osMedia.mediaType }
+                    }
+                    val watchedEpKeys = remember(osWatchedMap, osMedia.id, osMedia.mediaType) {
+                        val compositeKey = OpenScreenStateStore.mediaCompositeKey(osMedia.mediaType, osMedia.id)
+                        osWatchedMap[compositeKey]?.filterValues { it > 0 }?.keys ?: emptySet()
+                    }
+                    val isSaved = watchlistKeys.contains(detailItem.id) ||
+                        watchlistKeys.contains(detailItem.canonicalKey) ||
+                        osWatchEntry != null
+                    val existingRev = userReviews[detailItem.id] ?: userReviews[detailItem.canonicalKey]
+                    val sharedHeroMod = with(sharedTransitionScope) {
+                        val key = activeDetailTransitionKey ?: "discover_detail_${detailItem.id}"
+                        Modifier.sharedBounds(
+                            sharedContentState = rememberSharedContentState(key = key),
+                            animatedVisibilityScope = animatedVisibilityScope
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        DiscoverDetailPaneContent(
+                            item = detailItem,
+                            isEnriching = isFetchingDetail,
+                            isInWatchlist = isSaved,
+                            existingReview = existingRev,
+                            isSidePane = false,
+                            heroImageModifier = sharedHeroMod,
+                            onDismiss = {
+                                selectedItemForSheet = null
+                                activeDetailTransitionKey = null
+                            },
             onToggleWatchlist = {
                 scope.launch { persistence.toggleWatchlist(detailItem) }
                 if (osWatchEntry == null) {
@@ -1734,11 +2361,9 @@ fun DiscoverScreen(
                 Toast.makeText(context, "Saved rating ($rating/10) & mood tags", Toast.LENGTH_SHORT).show()
             },
             onStreamUrl = { title, url, subUrl ->
-                selectedItemForSheet = null
                 playItemWithTracking(detailItem, title, url, subUrl)
             },
             onStreamEpisodeQueue = { _, selectedEp, seasonEpisodes ->
-                selectedItemForSheet = null
                 val isSelfHosted = detailItem.id.startsWith("jellyfin:") || detailItem.id.startsWith("seanime:")
                 val jfHeaders = SelfHostedServerClient.extractJellyfinIds(detailItem.id)?.let { (srvId, _) ->
                     connectedServers.firstOrNull { it.id == srvId }?.let { SelfHostedServerClient.buildJellyfinHeaders(it) }
@@ -1801,9 +2426,10 @@ fun DiscoverScreen(
             },
             onSelectRelatedTitle = { relatedTitle ->
                 selectedItemForSheet = null
+                activeDetailTransitionKey = null
                 searchQuery = relatedTitle
                 activeSearchQuery = relatedTitle
-                activeTab = DiscoverAppTab.EXPLORE
+                selectTab(DiscoverAppTab.EXPLORE)
             },
             mediaGraph = activeMediaGraph,
             isLoadingMediaGraph = isLoadingMediaGraph,
@@ -1811,7 +2437,6 @@ fun DiscoverScreen(
             isResolvingStreams = isResolvingDetailStreams,
             onRefreshResolvedStreams = { resolveStreamsForDetail(detailItem) },
             onPlayResolvedStream = { resolved ->
-                selectedItemForSheet = null
                 playResolvedStream(detailItem, resolved)
             },
             openScreenWatchStatus = osWatchEntry?.status,
@@ -1870,7 +2495,6 @@ fun DiscoverScreen(
                             epNumber = ep.episodeNumber,
                             epTitle = ep.title
                         )
-                        selectedItemForSheet = null
                         playResolvedStream(detailItem, resolved.first())
                     } else {
                         Toast.makeText(
@@ -1883,9 +2507,10 @@ fun DiscoverScreen(
             },
             onSelectStudioOrGenre = { tag ->
                 selectedItemForSheet = null
+                activeDetailTransitionKey = null
                 searchQuery = tag
                 activeSearchQuery = tag
-                activeTab = DiscoverAppTab.EXPLORE
+                selectTab(DiscoverAppTab.EXPLORE)
             },
             availableCollections = customCollections,
             onOpenReleaseComparison = {
@@ -2005,7 +2630,12 @@ fun DiscoverScreen(
                     }
                 }
             }
-        )
+                        )
+                    }
+                }
+            }
+        }
+    }
     }
 
     if (showQuickConnectDialog) {
@@ -2047,12 +2677,21 @@ fun DiscoverScreen(
         )
     }
 
-    // Advanced Filter & Search History Modal Sheet
+    // Unified All-in-One Filter & Sort Modal Sheet
     if (showFilterSheet) {
-        DiscoverFilterSortBottomSheet(
+        DiscoverUnifiedFilterSheet(
+            selectedCategory = selectedCategory,
+            selectedProvider = selectedProvider,
+            availableGenres = availableGenres,
+            selectedGenre = selectedGenre,
             currentFilter = advancedFilter,
-            searchHistory = searchHistory,
-            onApplyFilter = { advancedFilter = it },
+            searchHistory = searchHistory.map { it.query },
+            onApplyAll = { cat, prov, genre, filter ->
+                selectedCategory = cat
+                selectedProvider = prov
+                selectedGenre = genre
+                advancedFilter = filter
+            },
             onSelectHistoryQuery = { query ->
                 searchQuery = query
                 activeSearchQuery = query
@@ -2339,6 +2978,7 @@ private fun DiscoverHomeTabContent(
     hasMorePages: Boolean,
     currentPage: Int,
     loadMoreError: String? = null,
+    gridColumns: Int = 2,
     tmdbActive: Boolean,
     errorMessage: String?,
     onSelectCategory: (DiscoverCategory) -> Unit,
@@ -2361,11 +3001,16 @@ private fun DiscoverHomeTabContent(
     onQuickPlay: (DiscoverItem) -> Unit,
     onResumeWatchProgress: (DiscoverWatchProgress) -> Unit,
     onToggleWatchlist: (DiscoverItem) -> Unit,
+    activeFilterCount: Int = 0,
+    onOpenMenuDrawer: () -> Unit = {},
+    onOpenFilterSheet: () -> Unit = {},
     onLoadMore: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    val latestOnLoadMore by rememberUpdatedState(onLoadMore)
+    val uniqueItems = remember(allItems) { allItems.distinctBy { it.id } }
 
-    // Reliable snapshotFlow infinite-scroll trigger: automatically re-arms after each page finishes loading
+    // Reliable snapshotFlow infinite-scroll trigger: automatically re-arms after each page & handles tall screens
     LaunchedEffect(
         listState,
         isLoading,
@@ -2373,6 +3018,7 @@ private fun DiscoverHomeTabContent(
         hasMorePages,
         loadMoreError,
         currentPage,
+        uniqueItems.size,
         selectedCategory,
         activeSearchQuery
     ) {
@@ -2383,17 +3029,18 @@ private fun DiscoverHomeTabContent(
             val layoutInfo = listState.layoutInfo
             val totalItems = layoutInfo.totalItemsCount
             val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            totalItems > 2 && lastVisibleIndex >= totalItems - 4
+            val reachedNearBottom = totalItems > 2 && lastVisibleIndex >= totalItems - 5
+            val fitsWithoutScrolling = totalItems > 2 && layoutInfo.visibleItemsInfo.isNotEmpty() && !listState.canScrollForward
+            reachedNearBottom || fitsWithoutScrolling
         }
             .distinctUntilChanged()
             .collect { nearEnd ->
                 if (nearEnd) {
-                    onLoadMore()
+                    latestOnLoadMore()
                 }
             }
     }
 
-    val uniqueItems = remember(allItems) { allItems.distinctBy { it.id } }
     val heroItem = remember(uniqueItems) {
         uniqueItems.firstOrNull { it.backdropUrl != null || it.posterUrl != null }
     }
@@ -2409,121 +3056,61 @@ private fun DiscoverHomeTabContent(
     val animeItems = remember(uniqueItems) {
         uniqueItems.filter { it.category == DiscoverCategory.ANIME || it.category == DiscoverCategory.INDIE_ANIMATION }.take(14)
     }
-    val browseMoreRows = remember(uniqueItems) { uniqueItems.chunked(2) }
+    val safeColumns = gridColumns.coerceIn(2, 4)
+    val browseMoreRows = remember(uniqueItems, safeColumns) { uniqueItems.chunked(safeColumns) }
 
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("discover_feed_list"),
-        contentPadding = PaddingValues(bottom = 92.dp)
+        contentPadding = PaddingValues(bottom = 96.dp)
     ) {
-        // Clean, Calm Top Header & Dynamic Search Bar
+        // Calm, Single-Row Clean Top Bar (Menu Drawer + Title + Search + Filter + Mode Switch)
         item(key = "home_header", contentType = "header") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 12.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Aero Discover",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp)
-                    )
-
+            DiscoverCleanTopBar(
+                title = "Discover",
+                onOpenMenuDrawer = onOpenMenuDrawer,
+                showSearchButton = true,
+                isSearchOpen = isSearchExpanded || searchQuery.isNotBlank() || activeSearchQuery.isNotBlank(),
+                onToggleSearch = onToggleSearch,
+                showFilterButton = true,
+                activeFilterCount = activeFilterCount,
+                onOpenFilterSheet = onOpenFilterSheet,
+                trailingContent = {
                     AeroModeSwitchPillBar(
                         isDiscoverModeActive = true,
                         onSelectPlayerMode = onSwitchToLibrary,
                         onSelectDiscoverMode = {},
                         modifier = Modifier.testTag("discover_switch_to_library")
                     )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AeroDynamicSearchBar(
-                        query = searchQuery,
-                        onQueryChange = onSearchQueryChange,
-                        onSubmit = onSubmitSearch,
-                        onClear = onClearSearch,
-                        placeholder = "Search movies, series, anime...",
-                        inputTestTag = "discover_search_input",
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onOpenMangaReader)
-                            .testTag("discover_open_manga_reader")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                contentDescription = "Aero Manga Reader",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onOpenTorrents)
-                            .testTag("discover_open_torrents")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Downloading,
-                                contentDescription = "Torrents",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                }
-            }
+                },
+                searchQuery = searchQuery,
+                onSearchQueryChange = onSearchQueryChange,
+                onSubmitSearch = onSubmitSearch,
+                onClearSearch = onClearSearch,
+                searchPlaceholder = "Search movies, series, anime...",
+                searchInputTestTag = "discover_search_input"
+            )
         }
 
-        // Streamlined Category Filter Pills
+        // Focused 4-Pill Primary Category Row (Secondary categories live cleanly in the Menu Drawer & Filter Sheet)
         item(key = "home_categories", contentType = "chips") {
+            val primaryCategories = remember(selectedCategory) {
+                val base = listOf(
+                    DiscoverCategory.ALL,
+                    DiscoverCategory.MOVIES,
+                    DiscoverCategory.WEB_SERIES,
+                    DiscoverCategory.ANIME
+                )
+                if (selectedCategory in base) base else base + selectedCategory
+            }
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(DiscoverCategory.entries, key = { it.name }) { cat ->
+                items(primaryCategories, key = { it.name }) { cat ->
                     val isSelected = selectedCategory == cat
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -2538,7 +3125,7 @@ private fun DiscoverHomeTabContent(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
                         )
                     }
                 }
@@ -2597,7 +3184,7 @@ private fun DiscoverHomeTabContent(
             }
         } else if (isLoading && uniqueItems.isEmpty()) {
             item(key = "home_skeleton", contentType = "skeleton") {
-                DiscoverFullSkeletonPlaceholder()
+                DiscoverFullSkeletonPlaceholder(columns = safeColumns, includeHero = true)
             }
         } else if (!errorMessage.isNullOrBlank() && uniqueItems.isEmpty()) {
             item(key = "home_error_empty", contentType = "empty") {
@@ -2786,14 +3373,14 @@ private fun DiscoverHomeTabContent(
                                     )
                                 }
                             }
-                            if (rowPair.size == 1) {
+                            repeat((safeColumns - rowPair.size).coerceAtLeast(0)) {
                                 Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
                 }
             } else {
-                // Filtered Category or Search Results 2-Column Grid
+                // Filtered Category or Search Results Adaptive Grid
                 item(key = "home_filtered_header", contentType = "section_header") {
                     DiscoverCarouselSectionHeader(
                         title = if (activeSearchQuery.isNotBlank()) "Results for \"$activeSearchQuery\"" else selectedCategory.displayName,
@@ -2825,20 +3412,21 @@ private fun DiscoverHomeTabContent(
                                 )
                             }
                         }
-                        if (rowPair.size == 1) {
+                        repeat((safeColumns - rowPair.size).coerceAtLeast(0)) {
                             Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
             }
 
-            // Pagination Footer with smooth loading & one-tap retry
+            // Pagination Footer with smooth shimmer loading & one-tap retry
             item(key = "home_pagination_footer", contentType = "footer") {
                 DiscoverPaginationFooterLoader(
                     isLoadingMore = isLoadingMore,
                     hasMorePages = hasMorePages,
                     currentPage = currentPage,
                     loadMoreError = loadMoreError,
+                    columns = safeColumns,
                     onLoadMoreClick = onLoadMore
                 )
             }
@@ -2865,6 +3453,7 @@ private fun DiscoverExploreTabContent(
     hasMorePages: Boolean,
     currentPage: Int = 1,
     loadMoreError: String? = null,
+    gridColumns: Int = 2,
     onSelectCategory: (DiscoverCategory) -> Unit,
     onSelectProvider: (DiscoverProviderId) -> Unit,
     onSelectGenre: (OpenScreenGenre?) -> Unit,
@@ -2876,39 +3465,14 @@ private fun DiscoverExploreTabContent(
     onOpenDetail: (DiscoverItem) -> Unit,
     onQuickPlay: (DiscoverItem) -> Unit,
     onToggleWatchlist: (DiscoverItem) -> Unit,
+    activeFilterCount: Int = 0,
+    onOpenMenuDrawer: () -> Unit = {},
+    onClearAllFilters: () -> Unit = {},
     onLoadMore: () -> Unit
 ) {
-    val sortMode = advancedFilter.sortMode
     val listState = rememberLazyListState()
-
-    // Reliable snapshotFlow infinite-scroll trigger for Explore grid
-    LaunchedEffect(
-        listState,
-        isLoading,
-        isLoadingMore,
-        hasMorePages,
-        loadMoreError,
-        currentPage,
-        selectedCategory,
-        selectedGenre,
-        activeSearchQuery
-    ) {
-        if (isLoading || isLoadingMore || !hasMorePages || loadMoreError != null) {
-            return@LaunchedEffect
-        }
-        snapshotFlow {
-            val layoutInfo = listState.layoutInfo
-            val totalItems = layoutInfo.totalItemsCount
-            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            totalItems > 2 && lastVisible >= totalItems - 4
-        }
-            .distinctUntilChanged()
-            .collect { nearEnd ->
-                if (nearEnd) {
-                    onLoadMore()
-                }
-            }
-    }
+    val latestOnLoadMore by rememberUpdatedState(onLoadMore)
+    var exploreSearchOpen by remember { mutableStateOf(searchQuery.isNotBlank() || activeSearchQuery.isNotBlank()) }
 
     val sortedItems = remember(allItems, advancedFilter) {
         val filtered = allItems.distinctBy { it.id }.filter { item ->
@@ -2927,174 +3491,94 @@ private fun DiscoverExploreTabContent(
             else -> filtered.sortedByDescending { it.rating ?: 0f }
         }
     }
-    val exploreRows = remember(sortedItems) { sortedItems.chunked(2) }
-    val hasActiveFilter = advancedFilter.minResolutionRank > 0 || advancedFilter.directStreamOnly
+    val safeColumns = gridColumns.coerceIn(2, 4)
+    val exploreRows = remember(sortedItems, safeColumns) { sortedItems.chunked(safeColumns) }
+
+    // Reliable snapshotFlow infinite-scroll trigger for Explore grid (handles phone + tablet + re-arming)
+    LaunchedEffect(
+        listState,
+        isLoading,
+        isLoadingMore,
+        hasMorePages,
+        loadMoreError,
+        currentPage,
+        sortedItems.size,
+        selectedCategory,
+        selectedGenre,
+        activeSearchQuery
+    ) {
+        if (isLoading || isLoadingMore || !hasMorePages || loadMoreError != null) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val reachedNearBottom = totalItems > 1 && lastVisible >= totalItems - 5
+            val fitsWithoutScrolling = totalItems > 1 && layoutInfo.visibleItemsInfo.isNotEmpty() && !listState.canScrollForward
+            reachedNearBottom || fitsWithoutScrolling
+        }
+            .distinctUntilChanged()
+            .collect { nearEnd ->
+                if (nearEnd) {
+                    latestOnLoadMore()
+                }
+            }
+    }
 
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("discover_explore_list"),
-        contentPadding = PaddingValues(bottom = 92.dp)
+        contentPadding = PaddingValues(bottom = 96.dp)
     ) {
+        // Ultra-Clean Top Bar: Menu Drawer + Title + Search Toggle + Unified Filter Sheet Trigger
         item(key = "explore_header", contentType = "header") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 12.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "Explore",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        if (sortedItems.isNotEmpty()) {
-                            Text(
-                                text = "${sortedItems.size} titles • Page $currentPage",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+            DiscoverCleanTopBar(
+                title = "Explore",
+                subtitle = if (sortedItems.isNotEmpty()) "${sortedItems.size} titles • Page $currentPage" else "Browse open catalog",
+                onOpenMenuDrawer = onOpenMenuDrawer,
+                showSearchButton = true,
+                isSearchOpen = exploreSearchOpen || searchQuery.isNotBlank() || activeSearchQuery.isNotBlank(),
+                onToggleSearch = {
+                    if (exploreSearchOpen && activeSearchQuery.isNotBlank()) {
+                        onClearSearch()
                     }
-                    FilledTonalButton(
-                        onClick = onOpenFilterSheet,
-                        shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .height(40.dp)
-                            .testTag("discover_open_filter_sheet")
-                    ) {
-                        Icon(Icons.Default.Tune, contentDescription = "Filters", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (hasActiveFilter) "Filters • On" else "Filters",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                AeroDynamicSearchBar(
-                    query = searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    onSubmit = onSubmitSearch,
-                    onClear = onClearSearch,
-                    placeholder = "Search movies, series, anime...",
-                    inputTestTag = "discover_explore_search_input",
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+                    exploreSearchOpen = !exploreSearchOpen
+                },
+                showFilterButton = true,
+                activeFilterCount = activeFilterCount,
+                onOpenFilterSheet = onOpenFilterSheet,
+                searchQuery = searchQuery,
+                onSearchQueryChange = onSearchQueryChange,
+                onSubmitSearch = onSubmitSearch,
+                onClearSearch = onClearSearch,
+                searchPlaceholder = "Search movies, series, anime...",
+                searchInputTestTag = "discover_explore_search_input"
+            )
         }
 
-        // Category pills
-        item(key = "explore_categories", contentType = "chips") {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(DiscoverCategory.entries.filter { it != DiscoverCategory.NEWS_EVENTS }, key = { it.name }) { cat ->
-                    val isSelected = selectedCategory == cat
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { onSelectCategory(cat) }
-                    ) {
-                        Text(
-                            text = cat.displayName,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Genre chips
-        if (availableGenres.isNotEmpty() && activeSearchQuery.isBlank()) {
-            item(key = "explore_genres", contentType = "chips") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    item(key = "all_genres") {
-                        FilterChip(
-                            selected = selectedGenre == null,
-                            onClick = { onSelectGenre(null) },
-                            label = { Text("All Genres", fontSize = 11.sp) }
-                        )
-                    }
-                    items(availableGenres.distinctBy { "${it.id}_${it.name}" }, key = { "${it.id}_${it.name}" }) { genre ->
-                        FilterChip(
-                            selected = selectedGenre?.id == genre.id && selectedGenre.name == genre.name,
-                            onClick = {
-                                onSelectGenre(
-                                    if (selectedGenre?.id == genre.id && selectedGenre.name == genre.name) null else genre
-                                )
-                            },
-                            label = { Text(genre.name, fontSize = 11.sp) },
-                            modifier = Modifier.testTag("discover_explore_genre_${genre.id}")
-                        )
-                    }
-                }
-            }
-        }
-
-        // Scrollable Sort pills (never clips on compact phones)
-        item(key = "explore_sort", contentType = "chips") {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                item(key = "sort_label") {
-                    Text(
-                        text = "Sort:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                val sortOptions = listOf(
-                    "TOP_RATED" to "Top Rated",
-                    "QUALITY" to "Best Quality",
-                    "NEWEST" to "Newest",
-                    "SOURCES" to "Most Mirrors"
-                )
-                items(sortOptions, key = { it.first }) { (key, label) ->
-                    val active = sortMode == key
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { onUpdateSortMode(key) }
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
-                    }
-                }
-            }
+        // Only shows compact removable filter pills when filters/search are actually active — 0dp clutter by default!
+        item(key = "explore_active_filters", contentType = "chips") {
+            DiscoverActiveFilterStrip(
+                selectedCategory = selectedCategory,
+                selectedProvider = selectedProvider,
+                selectedGenre = selectedGenre,
+                advancedFilter = advancedFilter,
+                activeSearchQuery = activeSearchQuery,
+                onClearCategory = { onSelectCategory(DiscoverCategory.ALL) },
+                onClearProvider = { onSelectProvider(DiscoverProviderId.ALL_SOURCES) },
+                onClearGenre = { onSelectGenre(null) },
+                onClearSortAndQuality = { onUpdateSortMode("TOP_RATED") },
+                onClearSearch = onClearSearch,
+                onClearAll = onClearAllFilters
+            )
         }
 
         if (isLoading && sortedItems.isEmpty()) {
             item(key = "explore_skeleton", contentType = "skeleton") {
-                DiscoverFullSkeletonPlaceholder()
+                DiscoverFullSkeletonPlaceholder(columns = safeColumns, includeHero = false)
             }
         } else {
             itemsIndexed(
@@ -3121,7 +3605,7 @@ private fun DiscoverExploreTabContent(
                             )
                         }
                     }
-                    if (pair.size == 1) {
+                    repeat((safeColumns - pair.size).coerceAtLeast(0)) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
                 }
@@ -3133,6 +3617,7 @@ private fun DiscoverExploreTabContent(
                     hasMorePages = hasMorePages,
                     currentPage = currentPage,
                     loadMoreError = loadMoreError,
+                    columns = safeColumns,
                     onLoadMoreClick = onLoadMore
                 )
             }
@@ -3145,6 +3630,7 @@ private fun DiscoverExploreTabContent(
  */
 @Composable
 private fun DiscoverWatchlistTabContent(
+    onOpenMenuDrawer: () -> Unit = {},
     watchlistItems: List<DiscoverItem>,
     osWatchlist: List<OpenScreenWatchlistItem>,
     watchProgressList: List<DiscoverWatchProgress>,
@@ -3181,9 +3667,11 @@ private fun DiscoverWatchlistTabContent(
     onExportBackup: () -> Unit,
     onImportBackup: (String) -> Unit
 ) {
+    var activeSegment by remember { mutableStateOf("SAVED") }
     var filterMode by remember { mutableStateOf("ALL") }
     var osStatusFilter by remember { mutableStateOf<OpenScreenWatchStatus?>(null) }
     var osTypeFilter by remember { mutableStateOf<OpenScreenMediaType?>(null) }
+    var showBackupMenu by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var importJsonInput by remember { mutableStateOf("") }
 
@@ -3211,406 +3699,437 @@ private fun DiscoverWatchlistTabContent(
         modifier = Modifier
             .fillMaxSize()
             .testTag("discover_watchlist_tab_content"),
-        contentPadding = PaddingValues(bottom = 110.dp)
+        contentPadding = PaddingValues(bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "My Watchlist & Progress",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "${watchlistItems.size} saved titles • ${osWatchlist.size} tracked • ${watchProgressList.size} in progress",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = onExportBackup,
-                            shape = RoundedCornerShape(50),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Export", style = MaterialTheme.typography.labelSmall)
-                        }
-                        OutlinedButton(
-                            onClick = { showImportDialog = true },
-                            shape = RoundedCornerShape(50),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Import", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Ref 4 Filter pills: All Saved | Top Rated by You | Reviewed with Moods
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        "ALL" to "All Saved",
-                        "TOP_RATED" to "Top Rated by You",
-                        "REVIEWED" to "Mood Reviewed (${userReviews.size})"
-                    ).forEach { (key, label) ->
-                        val active = filterMode == key
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { filterMode = key }
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                            )
+        // Calm Top Bar + Overflow Backup Menu
+        item(key = "wl_top_bar") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                DiscoverCleanTopBar(
+                    title = "Watchlist",
+                    subtitle = "${watchlistItems.size} saved • ${osWatchlist.size} tracked",
+                    onOpenMenuDrawer = onOpenMenuDrawer,
+                    trailingContent = {
+                        Box {
+                            IconButton(
+                                onClick = { showBackupMenu = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("watchlist_backup_menu_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Backup and Watchlist Tools"
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showBackupMenu,
+                                onDismissRequest = { showBackupMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Export Backup JSON") },
+                                    leadingIcon = { Icon(Icons.Default.Upload, contentDescription = null) },
+                                    onClick = {
+                                        showBackupMenu = false
+                                        onExportBackup()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import Backup JSON") },
+                                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                                    onClick = {
+                                        showBackupMenu = false
+                                        showImportDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export File Backup") },
+                                    leadingIcon = { Icon(Icons.Default.SaveAlt, contentDescription = null) },
+                                    onClick = {
+                                        showBackupMenu = false
+                                        onExportSafBackup()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Restore File Backup") },
+                                    leadingIcon = { Icon(Icons.Default.Restore, contentDescription = null) },
+                                    onClick = {
+                                        showBackupMenu = false
+                                        onImportSafBackup()
+                                    }
+                                )
+                            }
                         }
                     }
-                }
+                )
+
+                // Clean 3-Segment Switcher keeps Watchlist calm and human-friendly
+                DiscoverCleanSegmentedRow(
+                    options = listOf(
+                        "SAVED" to "Saved (${watchlistItems.size})",
+                        "TRACKING" to "Tracking (${osWatchlist.size})",
+                        "TOOLS" to "Lists & Tools"
+                    ),
+                    selectedKey = activeSegment,
+                    onSelect = { activeSegment = it }
+                )
             }
         }
 
-        // Integrated 5-Status Episode Progress Tracker Deck (Watching / Plan to Watch / Completed / On Hold / Dropped)
-        if (osWatchlist.isNotEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Status & Episode Progress Tracker",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
+        when (activeSegment) {
+            "SAVED" -> {
+                // Compact filter chips for Saved
+                item(key = "wl_saved_filters") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(
+                            listOf(
+                                "ALL" to "All Saved",
+                                "TOP_RATED" to "Top Rated",
+                                "REVIEWED" to "Reviewed (${userReviews.size})"
+                            ),
+                            key = { it.first }
+                        ) { (key, label) ->
                             FilterChip(
-                                selected = osTypeFilter == null,
-                                onClick = { osTypeFilter = null },
-                                label = { Text("All Types", fontSize = 11.sp) }
-                            )
-                        }
-                        items(OpenScreenMediaType.entries) { mType ->
-                            FilterChip(
-                                selected = osTypeFilter == mType,
-                                onClick = { osTypeFilter = if (osTypeFilter == mType) null else mType },
-                                label = { Text(mType.displayName, fontSize = 11.sp) }
+                                selected = filterMode == key,
+                                onClick = { filterMode = key },
+                                label = { Text(label) }
                             )
                         }
                     }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
-                            FilterChip(
-                                selected = osStatusFilter == null,
-                                onClick = { osStatusFilter = null },
-                                label = { Text("All (${osWatchlist.size})", fontSize = 11.sp) }
-                            )
+                }
+
+                if (watchProgressList.isNotEmpty()) {
+                    item(key = "wl_continue_watching") {
+                        DiscoverContinueWatchingSection(
+                            progressList = watchProgressList,
+                            onResume = onResumeProgress
+                        )
+                    }
+                }
+
+                if (filteredList.isEmpty()) {
+                    item(key = "wl_empty") {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FavoriteBorder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(40.dp)
+                                )
+                                Text(
+                                    text = "Your Watchlist is Empty",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Tap the heart icon on any movie, series, or anime to save it here.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        items(OpenScreenWatchStatus.entries) { st ->
-                            val count = osWatchlist.count { it.status == st && (osTypeFilter == null || it.mediaType == osTypeFilter) }
-                            FilterChip(
-                                selected = osStatusFilter == st,
-                                onClick = { osStatusFilter = if (osStatusFilter == st) null else st },
-                                label = { Text("${st.shortLabel} ($count)", fontSize = 11.sp) }
-                            )
+                    }
+                } else {
+                    itemsIndexed(
+                        items = watchlistRows,
+                        key = { idx, pair -> "wl_grid_${idx}_${pair.first().id}" },
+                        contentType = { _, _ -> "poster_grid_row" }
+                    ) { _, pair ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            for (item in pair) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    DiscoverRankedPosterCard(
+                                        item = item,
+                                        isInWatchlist = watchlistKeys.contains(item.canonicalKey),
+                                        cardWidth = Dp.Unspecified,
+                                        onClick = { onOpenDetail(item) },
+                                        onQuickPlay = { onQuickPlay(item) },
+                                        onToggleWatchlist = { onToggleWatchlist(item) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
             }
 
-            items(filteredOsTracker, key = { "os_wl_${it.mediaType.key}_${it.id}" }) { osEntry ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onOpenOsWatchItemDetail(osEntry) }
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+            "TRACKING" -> {
+                item(key = "wl_tracker_filters") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        item(key = "trk_all") {
+                            FilterChip(
+                                selected = osStatusFilter == null,
+                                onClick = { osStatusFilter = null },
+                                label = { Text("All (${osWatchlist.size})") }
+                            )
+                        }
+                        items(OpenScreenWatchStatus.entries, key = { it.name }) { st ->
+                            val count = osWatchlist.count { it.status == st }
+                            FilterChip(
+                                selected = osStatusFilter == st,
+                                onClick = { osStatusFilter = if (osStatusFilter == st) null else st },
+                                label = { Text("${st.shortLabel} ($count)") }
+                            )
+                        }
+                    }
+                }
+
+                if (filteredOsTracker.isEmpty()) {
+                    item(key = "wl_tracker_empty") {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                var statusMenuOpen by remember { mutableStateOf(false) }
-                                Text(
-                                    text = osEntry.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlaylistAddCheck,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(36.dp)
                                 )
-                                Box {
-                                    Text(
-                                        text = "${osEntry.mediaType.displayName} • ${osEntry.status.label} ▾",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.clickable { statusMenuOpen = true }
-                                    )
-                                    DropdownMenu(
-                                        expanded = statusMenuOpen,
-                                        onDismissRequest = { statusMenuOpen = false }
-                                    ) {
-                                        OpenScreenWatchStatus.entries.forEach { option ->
-                                            DropdownMenuItem(
-                                                text = { Text(option.label) },
-                                                onClick = {
-                                                    statusMenuOpen = false
-                                                    onUpdateOsWatchStatus(osEntry, option)
+                                Text(
+                                    text = "No Tracked Shows Yet",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Open any movie, series, or anime and choose Watching or Plan to Watch to track episodes here.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(filteredOsTracker, key = { "os_wl_${it.mediaType.key}_${it.id}" }) { osEntry ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onOpenOsWatchItemDetail(osEntry) }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        var statusMenuOpen by remember { mutableStateOf(false) }
+                                        Text(
+                                            text = osEntry.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Box {
+                                            Text(
+                                                text = "${osEntry.mediaType.displayName} • ${osEntry.status.label} ▾",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.clickable { statusMenuOpen = true }
+                                            )
+                                            DropdownMenu(
+                                                expanded = statusMenuOpen,
+                                                onDismissRequest = { statusMenuOpen = false }
+                                            ) {
+                                                OpenScreenWatchStatus.entries.forEach { option ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(option.label) },
+                                                        onClick = {
+                                                            statusMenuOpen = false
+                                                            onUpdateOsWatchStatus(osEntry, option)
+                                                        }
+                                                    )
                                                 }
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onUpdateOsWatchProgress(osEntry, (osEntry.progressEp - 1).coerceAtLeast(0)) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(32.dp)
+                                        ) {
+                                            Text("-1", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Text(
+                                            text = if (osEntry.totalEps != null) "${osEntry.progressEp}/${osEntry.totalEps}" else "Ep ${osEntry.progressEp}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 4.dp)
+                                        )
+                                        FilledTonalButton(
+                                            onClick = { onUpdateOsWatchProgress(osEntry, osEntry.progressEp + 1) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(32.dp)
+                                        ) {
+                                            Text("+1", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        IconButton(
+                                            onClick = { onRemoveOsWatchItem(osEntry) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Remove ${osEntry.title}",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                osEntry.totalEps?.takeIf { it > 0 }?.let { total ->
+                                    LinearProgressIndicator(
+                                        progress = { (osEntry.progressEp.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(50))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                // "TOOLS" segment: Custom Collections, Local Library, AniFin Organizer & Stats cleanly grouped
+                item(key = "wl_collections") {
+                    CustomCollectionsSection(
+                        collections = customCollections,
+                        onCreateCollection = onCreateCollection,
+                        onDeleteCollection = onDeleteCollection,
+                        onImportLocalVideos = onImportLocalVideos,
+                        onExportSafBackup = onExportSafBackup,
+                        onImportSafBackup = onImportSafBackup
+                    )
+                }
+
+                if (roomLibraryItems.isNotEmpty()) {
+                    item(key = "wl_room_lib") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Local & Personal Library (${roomLibraryItems.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(roomLibraryItems, key = { it.libraryEntry.id }) { item ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier
+                                            .width(196.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { onPlayRoomLibraryItem(item) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = item.media.title,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = item.libraryEntry.watchStatus.replace('_', ' '),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Default.PlayCircleOutline,
+                                                contentDescription = "Play ${item.media.title}",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(22.dp)
                                             )
                                         }
                                     }
                                 }
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { onUpdateOsWatchProgress(osEntry, (osEntry.progressEp - 1).coerceAtLeast(0)) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Text("-1", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                                Text(
-                                    text = if (osEntry.totalEps != null) "${osEntry.progressEp}/${osEntry.totalEps} Ep" else "${osEntry.progressEp} Ep",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                FilledTonalButton(
-                                    onClick = { onUpdateOsWatchProgress(osEntry, osEntry.progressEp + 1) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Text("+1 Ep", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                                IconButton(
-                                    onClick = { onRemoveOsWatchItem(osEntry) },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Remove ${osEntry.title}",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-                        osEntry.totalEps?.takeIf { it > 0 }?.let { total ->
-                            LinearProgressIndicator(
-                                progress = { (osEntry.progressEp.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(50))
-                            )
                         }
                     }
                 }
-            }
-        }
 
-        // AniFin Anime-to-Jellyfin Naming & Organization Queue
-        item {
-            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                AniFinOrganizerQueueCard(
-                    queueItems = aniFinQueue,
-                    onSyncWithLibrary = onSyncAniFinLibrary,
-                    onExportManifest = onExportAniFinManifest,
-                    onClearCompleted = onClearAniFinCompleted,
-                    onRemoveItem = onRemoveAniFinItem,
-                    onDownloadOrOpenSource = onDownloadAniFinItem
-                )
-            }
-        }
+                item(key = "wl_anifin") {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        AniFinOrganizerQueueCard(
+                            queueItems = aniFinQueue,
+                            onSyncWithLibrary = onSyncAniFinLibrary,
+                            onExportManifest = onExportAniFinManifest,
+                            onClearCompleted = onClearAniFinCompleted,
+                            onRemoveItem = onRemoveAniFinItem,
+                            onDownloadOrOpenSource = onDownloadAniFinItem
+                        )
+                    }
+                }
 
-        // Phase 4: Personal Watch Analytics Dashboard, Genre Radar, Milestones & Smart Offline Queue
-        item {
-            WatchStatsAndOfflineQueuePanel(
-                summary = watchAnalyticsSummary,
-                offlineSyncProgress = offlineSyncProgress,
-                cachedItemCount = cachedItemCount,
-                cachedSizeKb = cachedSizeKb,
-                onRunOfflinePreCache = onRunOfflinePreCache
-            )
-        }
-
-        // Room-backed Custom Collections & SAF Import/Export Controls
-        item {
-            CustomCollectionsSection(
-                collections = customCollections,
-                onCreateCollection = onCreateCollection,
-                onDeleteCollection = onDeleteCollection,
-                onImportLocalVideos = onImportLocalVideos,
-                onExportSafBackup = onExportSafBackup,
-                onImportSafBackup = onImportSafBackup
-            )
-        }
-
-        // Room-Persisted Local SAF Videos & Personal Library Strip
-        if (roomLibraryItems.isNotEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Personal & Local Library (${roomLibraryItems.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 16.dp)
+                item(key = "wl_analytics") {
+                    WatchStatsAndOfflineQueuePanel(
+                        summary = watchAnalyticsSummary,
+                        offlineSyncProgress = offlineSyncProgress,
+                        cachedItemCount = cachedItemCount,
+                        cachedSizeKb = cachedSizeKb,
+                        onRunOfflinePreCache = onRunOfflinePreCache
                     )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(roomLibraryItems, key = { it.libraryEntry.id }) { item ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .width(196.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onPlayRoomLibraryItem(item) }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.media.title,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = item.libraryEntry.watchStatus.replace('_', ' '),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Default.PlayCircleOutline,
-                                        contentDescription = "Play ${item.media.title}",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Continue Watching Section
-        if (watchProgressList.isNotEmpty()) {
-            item {
-                DiscoverContinueWatchingSection(
-                    progressList = watchProgressList,
-                    onResume = onResumeProgress
-                )
-            }
-        }
-
-        if (filteredList.isEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FavoriteBorder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Your Watchlist is Empty",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Tap the heart icon or + My List on any movie, series, or anime to save it here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        } else {
-            itemsIndexed(
-                items = watchlistRows,
-                key = { idx, pair -> "wl_grid_${idx}_${pair.first().id}" },
-                contentType = { _, _ -> "poster_grid_row" }
-            ) { _, pair ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    for (item in pair) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            DiscoverRankedPosterCard(
-                                item = item,
-                                isInWatchlist = watchlistKeys.contains(item.canonicalKey),
-                                cardWidth = Dp.Unspecified,
-                                onClick = { onOpenDetail(item) },
-                                onQuickPlay = { onQuickPlay(item) },
-                                onToggleWatchlist = { onToggleWatchlist(item) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                    if (pair.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
                 }
             }
         }
@@ -3655,6 +4174,7 @@ private fun DiscoverWatchlistTabContent(
  */
 @Composable
 private fun DiscoverSourcesTabContent(
+    onOpenMenuDrawer: () -> Unit = {},
     selectedProvider: DiscoverProviderId,
     serverStatuses: List<DiscoverServerStatus>,
     tmdbActive: Boolean,
@@ -3735,22 +4255,16 @@ private fun DiscoverSourcesTabContent(
         modifier = Modifier
             .fillMaxSize()
             .testTag("discover_sources_tab_content"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "sources_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Sources & Servers",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold
-                )
-                Text(
-                    text = "Connect personal media servers or expand tools below.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            DiscoverCleanTopBar(
+                title = "Sources",
+                subtitle = "${connectedServers.count { it.enabled }} active servers • Expand tools below",
+                onOpenMenuDrawer = onOpenMenuDrawer,
+                modifier = Modifier.padding(horizontal = 0.dp)
+            )
         }
 
         // Primary Card: Self-Hosted Media Servers (always open)
@@ -4328,36 +4842,74 @@ private fun DiscoverHorizontalCarousel(
 }
 
 @Composable
-private fun DiscoverFullSkeletonPlaceholder() {
+private fun DiscoverFullSkeletonPlaceholder(
+    columns: Int = 2,
+    includeHero: Boolean = true
+) {
+    val safeCols = columns.coerceIn(2, 4)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .padding(16.dp)
+            .testTag("discover_shimmer_skeleton_placeholder"),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Hero skeleton with progress spinner
+        if (includeHero) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .clip(RoundedCornerShape(24.dp))
+            ) {
+                DiscoverShimmerSkeleton(modifier = Modifier.fillMaxSize())
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DiscoverShimmerSkeleton(
+                        modifier = Modifier
+                            .width(72.dp)
+                            .height(20.dp)
+                            .clip(RoundedCornerShape(50))
+                    )
+                    DiscoverShimmerSkeleton(
+                        modifier = Modifier
+                            .fillMaxWidth(0.65f)
+                            .height(22.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    DiscoverShimmerSkeleton(
+                        modifier = Modifier
+                            .width(126.dp)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(50))
+                    )
+                }
+            }
+        }
+
+        // Section title shimmer bar
         DiscoverShimmerSkeleton(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(290.dp)
-                .clip(RoundedCornerShape(26.dp)),
-            showLoader = true,
-            label = "Loading open media catalog..."
+                .width(148.dp)
+                .height(16.dp)
+                .clip(RoundedCornerShape(8.dp))
         )
 
-        // Carousel row skeletons
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            repeat(3) {
-                DiscoverShimmerSkeleton(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(195.dp)
-                        .clip(RoundedCornerShape(18.dp)),
-                    showLoader = false
-                )
+        // Two rows of adaptive poster shimmer cards
+        repeat(2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                repeat(safeCols) {
+                    DiscoverPosterShimmerCard(
+                        modifier = Modifier.weight(1f),
+                        posterHeight = 186.dp
+                    )
+                }
             }
         }
     }

@@ -37,6 +37,7 @@ import com.emptysol.aeroplayer.resolver.SeanimeAniListStatus
 import com.emptysol.aeroplayer.resolver.SeanimeMissingEpisodeEntry
 import com.emptysol.aeroplayer.ui.components.AeroAnimeServerDetailSyncPanel
 import com.emptysol.aeroplayer.ui.components.DiscoverAsyncImage
+import com.emptysol.aeroplayer.ui.components.DiscoverDetailEnrichingShimmer
 import com.emptysol.aeroplayer.ui.components.JellyfinDetailInsightsPanel
 import com.emptysol.aeroplayer.ui.components.ResolvedStreamsSection
 
@@ -88,6 +89,115 @@ fun DiscoverDetailBottomSheet(
     onSyncSeanimeAniList: (SeanimeAniListStatus, Int) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = null
+    ) {
+        DiscoverDetailPaneContent(
+            item = item,
+            isEnriching = isEnriching,
+            isInWatchlist = isInWatchlist,
+            existingReview = existingReview,
+            onDismiss = onDismiss,
+            onToggleWatchlist = onToggleWatchlist,
+            onSaveReview = onSaveReview,
+            onStreamUrl = onStreamUrl,
+            onStreamEpisodeQueue = onStreamEpisodeQueue,
+            onStreamTorrentSequential = onStreamTorrentSequential,
+            onDownloadDirect = onDownloadDirect,
+            onDownloadTorrent = onDownloadTorrent,
+            onSelectRelatedTitle = onSelectRelatedTitle,
+            mediaGraph = mediaGraph,
+            isLoadingMediaGraph = isLoadingMediaGraph,
+            onSelectStudioOrGenre = onSelectStudioOrGenre,
+            availableCollections = availableCollections,
+            onOpenReleaseComparison = onOpenReleaseComparison,
+            onOpenMetadataReview = onOpenMetadataReview,
+            onAddToCollection = onAddToCollection,
+            resolvedStreams = resolvedStreams,
+            isResolvingStreams = isResolvingStreams,
+            onRefreshResolvedStreams = onRefreshResolvedStreams,
+            onPlayResolvedStream = onPlayResolvedStream,
+            openScreenWatchStatus = openScreenWatchStatus,
+            watchedEpisodeKeys = watchedEpisodeKeys,
+            subDubAvailability = subDubAvailability,
+            onSelectOpenScreenWatchStatus = onSelectOpenScreenWatchStatus,
+            onToggleEpisodeWatched = onToggleEpisodeWatched,
+            onSelectTvSeason = onSelectTvSeason,
+            onResolveEpisodeStream = onResolveEpisodeStream,
+            jellyfinSegments = jellyfinSegments,
+            jellyfinPlaybackInfo = jellyfinPlaybackInfo,
+            isJellyfinPlayed = isJellyfinPlayed,
+            hasJellyseerrServer = hasJellyseerrServer,
+            onToggleJellyfinPlayed = onToggleJellyfinPlayed,
+            onQueueAniFinItem = onQueueAniFinItem,
+            onQueueAniFinEpisode = onQueueAniFinEpisode,
+            onRequestJellyseerr = onRequestJellyseerr,
+            hasAnimeServer = hasAnimeServer,
+            seanimeMissingEntry = seanimeMissingEntry,
+            seanimeCurrentProgress = seanimeCurrentProgress,
+            onSyncSeanimeAniList = onSyncSeanimeAniList
+        )
+    }
+}
+
+/**
+ * Adaptive reusable Detail content rendered inside either a smooth shared-element overlay
+ * (compact phones) or a live side-by-side Detail Pane (tablets & landscape wide screens).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DiscoverDetailPaneContent(
+    item: DiscoverItem,
+    isEnriching: Boolean,
+    isInWatchlist: Boolean,
+    existingReview: DiscoverUserReviewEntry?,
+    onDismiss: () -> Unit,
+    onToggleWatchlist: () -> Unit,
+    onSaveReview: (rating: Int, moods: List<String>, note: String) -> Unit,
+    onStreamUrl: (title: String, streamUrl: String, subtitleUrl: String?) -> Unit,
+    onStreamEpisodeQueue: (seasonTitle: String, selectedEpisode: DiscoverEpisode, seasonEpisodes: List<DiscoverEpisode>) -> Unit,
+    onStreamTorrentSequential: (title: String, torrentOrMagnetUrl: String) -> Unit,
+    onDownloadDirect: (title: String, downloadUrl: String) -> Unit,
+    onDownloadTorrent: (title: String, torrentOrMagnetUrl: String) -> Unit,
+    onSelectRelatedTitle: (String) -> Unit = {},
+    mediaGraph: MediaGraphSnapshot? = null,
+    isLoadingMediaGraph: Boolean = false,
+    onSelectStudioOrGenre: (String) -> Unit = onSelectRelatedTitle,
+    availableCollections: List<CustomCollectionWithCount> = emptyList(),
+    onOpenReleaseComparison: () -> Unit = {},
+    onOpenMetadataReview: () -> Unit = {},
+    onAddToCollection: (collectionId: String) -> Unit = {},
+    resolvedStreams: List<ResolvedStream> = emptyList(),
+    isResolvingStreams: Boolean = false,
+    onRefreshResolvedStreams: () -> Unit = {},
+    onPlayResolvedStream: (ResolvedStream) -> Unit = {},
+    openScreenWatchStatus: OpenScreenWatchStatus? = null,
+    watchedEpisodeKeys: Set<String> = emptySet(),
+    subDubAvailability: SubDubAvailability? = null,
+    onSelectOpenScreenWatchStatus: (OpenScreenWatchStatus?) -> Unit = {},
+    onToggleEpisodeWatched: (seasonNumber: Int, episodeNumber: Int) -> Unit = { _, _ -> },
+    onSelectTvSeason: (seasonNumber: Int) -> Unit = {},
+    onResolveEpisodeStream: (DiscoverEpisode) -> Unit = {},
+    jellyfinSegments: List<JellyfinMediaSegment> = emptyList(),
+    jellyfinPlaybackInfo: JellyfinPlaybackMediaInfo? = null,
+    isJellyfinPlayed: Boolean = false,
+    hasJellyseerrServer: Boolean = false,
+    onToggleJellyfinPlayed: () -> Unit = {},
+    onQueueAniFinItem: () -> Unit = {},
+    onQueueAniFinEpisode: (DiscoverEpisode) -> Unit = {},
+    onRequestJellyseerr: () -> Unit = {},
+    hasAnimeServer: Boolean = false,
+    seanimeMissingEntry: SeanimeMissingEpisodeEntry? = null,
+    seanimeCurrentProgress: Int = 0,
+    onSyncSeanimeAniList: (SeanimeAniListStatus, Int) -> Unit = { _, _ -> },
+    isSidePane: Boolean = false,
+    heroImageModifier: Modifier = Modifier,
+    modifier: Modifier = Modifier
+) {
     var selectedSourceIdx by remember(item.id, item.sources.size) { mutableIntStateOf(0) }
     var selectedSeasonIdx by remember(item.id, item.seasons.size) { mutableIntStateOf(0) }
     var seasonDropdownExpanded by remember(item.id) { mutableStateOf(false) }
@@ -98,16 +208,16 @@ fun DiscoverDetailBottomSheet(
     val selectedSeason = item.seasons.getOrNull(selectedSeasonIdx)
     val fallbackThumb = item.archiveIdentifier?.let { "https://archive.org/services/img/$it" }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = null
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (isSidePane) Modifier.fillMaxHeight() else Modifier)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .testTag(if (isSidePane) "discover_detail_side_pane" else "discover_detail_overlay")
     ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -117,13 +227,15 @@ fun DiscoverDetailBottomSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(248.dp)
+                        .height(if (isSidePane) 224.dp else 258.dp)
+                        .then(heroImageModifier)
                 ) {
                     DiscoverAsyncImage(
                         imageUrl = item.backdropUrl ?: item.posterUrl,
                         fallbackUrl = fallbackThumb,
                         title = item.title,
                         categoryLabel = item.category.label,
+                        showLoader = false,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -143,6 +255,7 @@ fun DiscoverDetailBottomSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(if (!isSidePane) Modifier.statusBarsPadding() else Modifier)
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -151,13 +264,14 @@ fun DiscoverDetailBottomSheet(
                             shape = CircleShape,
                             color = Color.Black.copy(alpha = 0.55f),
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(42.dp)
                                 .clip(CircleShape)
                                 .clickable { onDismiss() }
+                                .testTag("discover_detail_close_btn")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    imageVector = if (isSidePane) Icons.Default.Close else Icons.Default.KeyboardArrowDown,
                                     contentDescription = "Close Details",
                                     tint = Color.White
                                 )
@@ -401,26 +515,10 @@ fun DiscoverDetailBottomSheet(
                     )
                 }
             } else {
-                // Enriching live progress banner
+                // Enriching shimmer placeholder while resolving streams & episodes
                 if (isEnriching) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Text(
-                                text = "Resolving direct streams, subtitles, episodes & offline cache...",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    item(key = "detail_enriching_shimmer") {
+                        DiscoverDetailEnrichingShimmer()
                     }
                 }
 

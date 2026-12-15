@@ -39,6 +39,7 @@ class DiscoverRepository {
     private data class CachedFeed(val timestampMs: Long, val result: DiscoverFeedResult)
 
     private val feedCache = ConcurrentHashMap<String, CachedFeed>()
+    private val inFlightFeeds = ConcurrentHashMap<String, Deferred<DiscoverFeedResult>>()
     private val detailCache = ConcurrentHashMap<String, DiscoverItem>()
     private val prefetchScope = CoroutineScope(SupervisorJob() + LayerDispatchers.discoverNetworkDispatcher)
 
@@ -113,6 +114,12 @@ class DiscoverRepository {
                     return@withContext cached.result.copy(fromCache = true)
                 }
             }
+            inFlightFeeds[cacheKey]?.let { active ->
+                if (active.isActive) {
+                    val shared = runCatching { active.await() }.getOrNull()
+                    if (shared != null) return@withContext shared
+                }
+            }
         }
 
         val activeProviders = if (provider == DiscoverProviderId.ALL_SOURCES) {
@@ -125,42 +132,46 @@ class DiscoverRepository {
             listOf(provider)
         }
 
-        val healthList = mutableListOf<DiscoverServerHealth>()
-        val rawItems = mutableListOf<DiscoverItem>()
+        val openScreenTimeoutMs = if (safePage >= 2) 10_000L else 7_000L
+        val archiveTimeoutMs = if (safePage >= 2) 8_000L else 5_500L
 
-        supervisorScope {
-            val openScreenJob = if (provider == DiscoverProviderId.ALL_SOURCES &&
-                category != DiscoverCategory.BLENDER_4K &&
-                category != DiscoverCategory.NEWS_EVENTS
-            ) {
-                async<List<DiscoverItem>>(LayerDispatchers.discoverNetworkDispatcher) {
-                    withTimeoutOrNull(6_000L) {
-                        runCatching { fetchOpenScreenUnifiedCatalog(category, normQuery, safePage) }
-                            .getOrDefault(emptyList())
-                    }.orEmpty()
-                }
-            } else null
+        val loadDeferred = async {
+            val healthList = mutableListOf<DiscoverServerHealth>()
+            val rawItems = mutableListOf<DiscoverItem>()
 
-            val jobs = activeProviders.map { prov ->
-                async(LayerDispatchers.discoverNetworkDispatcher) {
-                    val startMs = System.currentTimeMillis()
-                    try {
-                        val fetched = when (prov) {
-                            DiscoverProviderId.BLENDER_STUDIO -> if (safePage == 1) fetchBlenderItems(category, normQuery) else emptyList()
-                            DiscoverProviderId.INTERNET_ARCHIVE -> {
-                                val curated = if (safePage == 1) fetchCuratedArchiveCinemaItems(category, normQuery) else emptyList()
-                                val remote = withTimeoutOrNull(5_000L) {
-                                    fetchInternetArchiveItems(category, normQuery, safePage)
-                                }.orEmpty()
-                                curated + remote
+            supervisorScope {
+                val openScreenJob = if (provider == DiscoverProviderId.ALL_SOURCES &&
+                    category != DiscoverCategory.BLENDER_4K &&
+                    category != DiscoverCategory.NEWS_EVENTS
+                ) {
+                    async<List<DiscoverItem>>(LayerDispatchers.discoverNetworkDispatcher) {
+                        withTimeoutOrNull(openScreenTimeoutMs) {
+                            runCatching { fetchOpenScreenUnifiedCatalog(category, normQuery, safePage) }
+                                .getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                } else null
+
+                val jobs = activeProviders.map { prov ->
+                    async(LayerDispatchers.discoverNetworkDispatcher) {
+                        val startMs = System.currentTimeMillis()
+                        try {
+                            val fetched = when (prov) {
+                                DiscoverProviderId.BLENDER_STUDIO -> if (safePage == 1) fetchBlenderItems(category, normQuery) else emptyList()
+                                DiscoverProviderId.INTERNET_ARCHIVE -> {
+                                    val curated = if (safePage == 1) fetchCuratedArchiveCinemaItems(category, normQuery) else emptyList()
+                                    val remote = withTimeoutOrNull(archiveTimeoutMs) {
+                                        fetchInternetArchiveItems(category, normQuery, safePage)
+                                    }.orEmpty()
+                                    curated + remote
+                                }
+                                DiscoverProviderId.CUSTOM_TORZNAB_RSS -> {
+                                    withTimeoutOrNull(archiveTimeoutMs) {
+                                        fetchCustomPluginItems(customPlugins.filter { it.enabled }, category, normQuery, safePage)
+                                    }.orEmpty()
+                                }
+                                DiscoverProviderId.ALL_SOURCES -> emptyList()
                             }
-                            DiscoverProviderId.CUSTOM_TORZNAB_RSS -> {
-                                withTimeoutOrNull(5_000L) {
-                                    fetchCustomPluginItems(customPlugins.filter { it.enabled }, category, normQuery, safePage)
-                                }.orEmpty()
-                            }
-                            DiscoverProviderId.ALL_SOURCES -> emptyList()
-                        }
                         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                         Pair(
                             fetched,
@@ -249,10 +260,18 @@ class DiscoverRepository {
             errorMessage = errorBanner
         )
 
-        if (!allFailed && filtered.isNotEmpty()) {
-            feedCache[cacheKey] = CachedFeed(System.currentTimeMillis(), result)
+            if (!allFailed && filtered.isNotEmpty()) {
+                feedCache[cacheKey] = CachedFeed(System.currentTimeMillis(), result)
+            }
+            result
         }
-        result
+
+        inFlightFeeds[cacheKey] = loadDeferred
+        try {
+            loadDeferred.await()
+        } finally {
+            inFlightFeeds.remove(cacheKey, loadDeferred)
+        }
     }
 
     /**
@@ -405,9 +424,7 @@ class DiscoverRepository {
                     }
                 }
                 val movieDeferred = async {
-                    if (openScreenClient.isTmdbConfigured() || page == 1) {
-                        openScreenClient.fetchMovieSection(if (page == 1) "trending" else "popular", page)
-                    } else emptyList()
+                    openScreenClient.fetchMovieSection(if (page == 1) "trending" else "popular", page)
                 }
                 val tvDeferred = async {
                     openScreenClient.fetchTvSection(if (page == 1) "popular" else "top_rated", page)

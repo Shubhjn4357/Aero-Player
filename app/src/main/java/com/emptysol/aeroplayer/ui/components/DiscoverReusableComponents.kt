@@ -117,47 +117,132 @@ enum class DiscoverAppTab(val label: String, val icon: ImageVector) {
 }
 
 /**
- * Reusable theme-aware animated Shimmer Skeleton with optional progress loader.
+ * Reusable theme-aware animated Shimmer Skeleton placeholder.
+ * Sweeps a smooth GPU-friendly highlight wave across the card without spinning progress bars.
  */
 @Composable
 fun DiscoverShimmerSkeleton(
     modifier: Modifier = Modifier,
-    showLoader: Boolean = true,
+    showLoader: Boolean = false,
     label: String? = null
 ) {
-    val baseColor = MaterialTheme.colorScheme.surfaceContainerHighest
-    val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-    val brush = remember(baseColor, highlightColor) {
-        Brush.linearGradient(
-            colors = listOf(baseColor, highlightColor, baseColor),
-            start = Offset(0f, 0f),
-            end = Offset(420f, 420f)
-        )
-    }
+    val transition = rememberInfiniteTransition(label = "discover_shimmer")
+    val shimmerTranslate by transition.animateFloat(
+        initialValue = -320f,
+        targetValue = 920f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_offset"
+    )
+    val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val highlightColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f)
+    val accentTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
+    val brush = Brush.linearGradient(
+        colors = listOf(baseColor, highlightColor, accentTint, highlightColor, baseColor),
+        start = Offset(shimmerTranslate - 220f, shimmerTranslate * 0.35f),
+        end = Offset(shimmerTranslate + 220f, shimmerTranslate * 0.35f + 220f)
+    )
 
     Box(
         modifier = modifier.background(brush),
         contentAlignment = Alignment.Center
     ) {
-        if (showLoader) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        if (showLoader && !label.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+                Text(
+                    text = label,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
-                if (!label.isNullOrBlank()) {
-                    Text(
-                        text = label,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
+        }
+    }
+}
+
+/**
+ * Editorial shimmer skeleton card representing a poster + title lines while feeds or pages load.
+ */
+@Composable
+fun DiscoverPosterShimmerCard(
+    modifier: Modifier = Modifier,
+    posterHeight: Dp = 190.dp
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        DiscoverShimmerSkeleton(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(posterHeight)
+                .clip(RoundedCornerShape(16.dp))
+        )
+        DiscoverShimmerSkeleton(
+            modifier = Modifier
+                .fillMaxWidth(0.82f)
+                .height(12.dp)
+                .clip(RoundedCornerShape(6.dp))
+        )
+        DiscoverShimmerSkeleton(
+            modifier = Modifier
+                .fillMaxWidth(0.52f)
+                .height(10.dp)
+                .clip(RoundedCornerShape(6.dp))
+        )
+    }
+}
+
+/**
+ * Animated shimmer skeleton block shown in the Detail view while live streams & episodes resolve.
+ */
+@Composable
+fun DiscoverDetailEnrichingShimmer(
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .testTag("discover_detail_enriching_shimmer"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DiscoverShimmerSkeleton(
+                modifier = Modifier
+                    .width(92.dp)
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(50))
+            )
+            DiscoverShimmerSkeleton(
+                modifier = Modifier
+                    .width(124.dp)
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(50))
+            )
+            DiscoverShimmerSkeleton(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(50))
+            )
+        }
+        repeat(2) {
+            DiscoverShimmerSkeleton(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(14.dp))
+            )
         }
     }
 }
@@ -1470,7 +1555,99 @@ fun DiscoverFloatingBottomDock(
 }
 
 /**
- * Dynamic Load-On-Demand Pagination Loader with lightweight loading state and one-tap retry.
+ * Adaptive Material 3 NavigationRail for tablets, foldables, and landscape screens (>= 700dp).
+ */
+@Composable
+fun DiscoverNavigationRail(
+    selectedTab: DiscoverAppTab,
+    watchlistCount: Int,
+    activePlayerTitle: String? = null,
+    onSelectTab: (DiscoverAppTab) -> Unit,
+    onSwitchToLibrary: () -> Unit,
+    onResumeActivePlayer: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    NavigationRail(
+        modifier = modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("discover_navigation_rail"),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        header = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
+            ) {
+                FilledTonalIconButton(
+                    onClick = onSwitchToLibrary,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("discover_rail_switch_to_library")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VideoLibrary,
+                        contentDescription = "Switch to Local Player Library",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (!activePlayerTitle.isNullOrBlank()) {
+                    FilledIconButton(
+                        onClick = onResumeActivePlayer,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("discover_rail_resume_player")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Resume Player: $activePlayerTitle"
+                        )
+                    }
+                }
+            }
+        }
+    ) {
+        Spacer(modifier = Modifier.height(6.dp))
+        DiscoverAppTab.entries.forEach { tab ->
+            val isSelected = selectedTab == tab
+            NavigationRailItem(
+                selected = isSelected,
+                onClick = { onSelectTab(tab) },
+                icon = {
+                    if (tab == DiscoverAppTab.WATCHLIST && watchlistCount > 0) {
+                        BadgedBox(
+                            badge = {
+                                Badge {
+                                    Text(
+                                        text = watchlistCount.coerceAtMost(99).toString(),
+                                        fontSize = 9.sp
+                                    )
+                                }
+                            }
+                        ) {
+                            Icon(imageVector = tab.icon, contentDescription = tab.label)
+                        }
+                    } else {
+                        Icon(imageVector = tab.icon, contentDescription = tab.label)
+                    }
+                },
+                label = {
+                    Text(
+                        text = tab.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                },
+                modifier = Modifier.testTag("discover_rail_${tab.name}")
+            )
+        }
+    }
+}
+
+/**
+ * Dynamic Load-On-Demand Pagination Loader with animated shimmer poster cards and one-tap retry.
  */
 @Composable
 fun DiscoverPaginationFooterLoader(
@@ -1478,6 +1655,7 @@ fun DiscoverPaginationFooterLoader(
     hasMorePages: Boolean,
     currentPage: Int,
     loadMoreError: String? = null,
+    columns: Int = 2,
     onLoadMoreClick: () -> Unit
 ) {
     if (!hasMorePages && !isLoadingMore && loadMoreError.isNullOrBlank()) return
@@ -1491,36 +1669,21 @@ fun DiscoverPaginationFooterLoader(
     ) {
         when {
             isLoadingMore -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .padding(vertical = 4.dp)
-                        .testTag("discover_loading_more_indicator")
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "Loading page ${currentPage + 1}...",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = "Loading page ${currentPage + 1}...",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("discover_loading_more_indicator")
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    repeat(2) {
-                        DiscoverShimmerSkeleton(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(168.dp)
-                                .clip(RoundedCornerShape(16.dp)),
-                            showLoader = false
+                    repeat(columns.coerceIn(2, 4)) {
+                        DiscoverPosterShimmerCard(
+                            modifier = Modifier.weight(1f),
+                            posterHeight = 168.dp
                         )
                     }
                 }

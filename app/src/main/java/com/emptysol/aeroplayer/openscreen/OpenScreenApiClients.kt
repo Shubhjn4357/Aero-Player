@@ -164,25 +164,46 @@ class OpenScreenCatalogClient(
     // MOVIES & TV SERIES (TMDB v3 with automatic TVMaze / Open-Catalog Fallback)
     // =========================================================================
 
-    suspend fun fetchMovieSection(section: String, page: Int = 1): List<OpenScreenMediaItem> =
-        OpenScreenApiCache.cachedFetch("os_movie_${section}_$page", OpenScreenApiCache.DEFAULT_TTL_MS) {
+    suspend fun fetchMovieSection(section: String, page: Int = 1): List<OpenScreenMediaItem> {
+        val safePage = page.coerceAtLeast(1)
+        return OpenScreenApiCache.cachedFetch("os_movie_${section}_p$safePage", OpenScreenApiCache.DEFAULT_TTL_MS) {
             withContext(Dispatchers.IO) {
                 if (isTmdbConfigured()) {
                     val path = when (section) {
-                        "trending" -> "trending/movie/day?page=$page"
-                        "top_rated" -> "movie/top_rated?page=$page"
-                        "now_playing" -> "movie/now_playing?page=$page"
-                        else -> "movie/popular?page=$page"
+                        "trending" -> "trending/movie/day?page=$safePage"
+                        "top_rated" -> "movie/top_rated?page=$safePage"
+                        "now_playing" -> "movie/now_playing?page=$safePage"
+                        else -> "movie/popular?page=$safePage"
                     }
                     val raw = executeTmdbGet(path)
                     if (!raw.isNullOrBlank()) {
                         return@withContext parseTmdbMovieList(raw)
                     }
                 }
-                // Legal public-domain / Blender 4K fallback when TMDB key isn't configured
-                if (page <= 1) fallbackOpenCatalogMovies(section) else emptyList()
+                // Zero-key open catalog: Page 1 pairs curated open cinema with live feature films;
+                // Page 2+ paginates live feature films so infinite scroll always yields fresh movies.
+                val liveFilms = fetchZeroKeyFeatureFilms(page = safePage, limit = if (safePage == 1) 12 else 18)
+                if (safePage == 1) {
+                    (fallbackOpenCatalogMovies(section) + liveFilms).distinctBy { it.id }
+                } else {
+                    liveFilms
+                }
             }
         }
+    }
+
+    private suspend fun fetchZeroKeyFeatureFilms(page: Int, limit: Int): List<OpenScreenMediaItem> {
+        val safePage = page.coerceAtLeast(1)
+        val url = "https://api.jikan.moe/v4/top/anime?type=movie&page=$safePage&limit=${limit.coerceIn(1, 25)}&sfw=true"
+        val raw = executeValidatedGet(url, ALLOWED_JIKAN_HOSTS) ?: return emptyList()
+        return parseJikanAnimeList(raw).map { film ->
+            film.copy(
+                id = "film_mal_${film.id}",
+                typeLabel = "MOVIE",
+                mediaType = OpenScreenMediaType.MOVIE
+            )
+        }
+    }
 
     suspend fun fetchTvSection(section: String, page: Int = 1): List<OpenScreenMediaItem> =
         OpenScreenApiCache.cachedFetch("os_tv_${section}_$page", OpenScreenApiCache.DEFAULT_TTL_MS) {
@@ -221,26 +242,33 @@ class OpenScreenCatalogClient(
     }
 
     suspend fun fetchByGenre(mediaType: OpenScreenMediaType, genre: OpenScreenGenre, page: Int = 1): List<OpenScreenMediaItem> {
+        val safePage = page.coerceAtLeast(1)
         return when (mediaType) {
-            OpenScreenMediaType.ANIME -> fetchAnimeByGenre(genre.id, page)
-            OpenScreenMediaType.MOVIE -> OpenScreenApiCache.cachedFetch("os_movie_genre_${genre.id}_$page", OpenScreenApiCache.DEFAULT_TTL_MS) {
+            OpenScreenMediaType.ANIME -> fetchAnimeByGenre(genre.id, safePage)
+            OpenScreenMediaType.MOVIE -> OpenScreenApiCache.cachedFetch("os_movie_genre_${genre.id}_$safePage", OpenScreenApiCache.DEFAULT_TTL_MS) {
                 withContext(Dispatchers.IO) {
                     if (isTmdbConfigured()) {
-                        val raw = executeTmdbGet("discover/movie?with_genres=${genre.id}&sort_by=popularity.desc&include_adult=false&page=$page")
+                        val raw = executeTmdbGet("discover/movie?with_genres=${genre.id}&sort_by=popularity.desc&include_adult=false&page=$safePage")
                         if (!raw.isNullOrBlank()) return@withContext parseTmdbMovieList(raw)
                     }
-                    fallbackOpenCatalogMovies("popular").filter { item ->
-                        item.genres.any { it.contains(genre.name, ignoreCase = true) }
-                    }.ifEmpty { fallbackOpenCatalogMovies("popular") }
+                    if (safePage == 1) {
+                        fallbackOpenCatalogMovies("popular").filter { item ->
+                            item.genres.any { it.contains(genre.name, ignoreCase = true) }
+                        }.ifEmpty { fallbackOpenCatalogMovies("popular") }
+                    } else {
+                        val live = fetchZeroKeyFeatureFilms(page = safePage, limit = 18)
+                        live.filter { item -> item.genres.any { it.contains(genre.name, ignoreCase = true) } }
+                            .ifEmpty { live }
+                    }
                 }
             }
-            OpenScreenMediaType.TV -> OpenScreenApiCache.cachedFetch("os_tv_genre_${genre.id}_$page", OpenScreenApiCache.DEFAULT_TTL_MS) {
+            OpenScreenMediaType.TV -> OpenScreenApiCache.cachedFetch("os_tv_genre_${genre.id}_$safePage", OpenScreenApiCache.DEFAULT_TTL_MS) {
                 withContext(Dispatchers.IO) {
                     if (isTmdbConfigured()) {
-                        val raw = executeTmdbGet("discover/tv?with_genres=${genre.id}&sort_by=popularity.desc&include_adult=false&page=$page")
+                        val raw = executeTmdbGet("discover/tv?with_genres=${genre.id}&sort_by=popularity.desc&include_adult=false&page=$safePage")
                         if (!raw.isNullOrBlank()) return@withContext parseTmdbTvList(raw)
                     }
-                    val shows = fetchTvMazeShows("popular", page.coerceAtLeast(1))
+                    val shows = fetchTvMazeShows("popular", safePage)
                     shows.filter { s -> s.genres.any { it.contains(genre.name, ignoreCase = true) } }
                         .ifEmpty { shows }
                 }

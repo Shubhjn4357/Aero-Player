@@ -2659,6 +2659,7 @@ fun PlayerScreen(
 
     BackHandler {
         when {
+            isPipActive -> isPipActive = false
             showCinemaProHudSheet -> showCinemaProHudSheet = false
             showVideoPointsBottomSheet -> showVideoPointsBottomSheet = false
             showFileBrowserForSubtitle -> showFileBrowserForSubtitle = false
