@@ -93,6 +93,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -778,7 +779,12 @@ fun DiscoverScreen(
             )
             if (gen != feedGeneration) return@LaunchedEffect
             if (res.items.isNotEmpty() || instant.isEmpty()) {
-                loadedItems = res.items
+                // If user already scrolled and loaded Page 2+ while Page 1 was hydrating, merge instead of wiping Page 2!
+                loadedItems = if (currentPage > 1 && loadedItems.isNotEmpty()) {
+                    DiscoverDeduplicatorAndMatcher.mergeAndDeduplicate(res.items + loadedItems)
+                } else {
+                    res.items
+                }
             }
             serverStatuses = res.serverStatuses
             tmdbActive = res.tmdbActive
@@ -3057,7 +3063,18 @@ private fun DiscoverHomeTabContent(
         uniqueItems.filter { it.category == DiscoverCategory.ANIME || it.category == DiscoverCategory.INDIE_ANIMATION }.take(14)
     }
     val safeColumns = gridColumns.coerceIn(2, 4)
-    val browseMoreRows = remember(uniqueItems, safeColumns) { uniqueItems.chunked(safeColumns) }
+    val browseMoreRows = remember(uniqueItems, heroItem, topRankedHits, selectedCategory, activeSearchQuery, safeColumns) {
+        val gridItems = if (selectedCategory == DiscoverCategory.ALL && activeSearchQuery.isBlank()) {
+            val featuredIds = buildSet {
+                heroItem?.id?.let { add(it) }
+                topRankedHits.forEach { add(it.id) }
+            }
+            uniqueItems.filterNot { it.id in featuredIds }.ifEmpty { uniqueItems }
+        } else {
+            uniqueItems
+        }
+        gridItems.chunked(safeColumns)
+    }
 
     LazyColumn(
         state = listState,
@@ -3066,7 +3083,7 @@ private fun DiscoverHomeTabContent(
             .testTag("discover_feed_list"),
         contentPadding = PaddingValues(bottom = 96.dp)
     ) {
-        // Calm, Single-Row Clean Top Bar (Menu Drawer + Title + Search + Filter + Mode Switch)
+        // Calm, Single-Row Clean Top Bar (Menu Drawer + Title + Search + Filter + Compact Library Icon)
         item(key = "home_header", contentType = "header") {
             DiscoverCleanTopBar(
                 title = "Discover",
@@ -3078,12 +3095,18 @@ private fun DiscoverHomeTabContent(
                 activeFilterCount = activeFilterCount,
                 onOpenFilterSheet = onOpenFilterSheet,
                 trailingContent = {
-                    AeroModeSwitchPillBar(
-                        isDiscoverModeActive = true,
-                        onSelectPlayerMode = onSwitchToLibrary,
-                        onSelectDiscoverMode = {},
-                        modifier = Modifier.testTag("discover_switch_to_library")
-                    )
+                    IconButton(
+                        onClick = onSwitchToLibrary,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("discover_switch_to_library")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VideoLibrary,
+                            contentDescription = "Switch to Local Player Library",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
                 },
                 searchQuery = searchQuery,
                 onSearchQueryChange = onSearchQueryChange,
@@ -3419,7 +3442,7 @@ private fun DiscoverHomeTabContent(
                 }
             }
 
-            // Pagination Footer with smooth shimmer loading & one-tap retry
+            // Pagination Footer with smooth shimmer loading, auto-load on visible & one-tap retry
             item(key = "home_pagination_footer", contentType = "footer") {
                 DiscoverPaginationFooterLoader(
                     isLoadingMore = isLoadingMore,
@@ -3427,6 +3450,7 @@ private fun DiscoverHomeTabContent(
                     currentPage = currentPage,
                     loadMoreError = loadMoreError,
                     columns = safeColumns,
+                    autoLoadOnVisible = !isLoading,
                     onLoadMoreClick = onLoadMore
                 )
             }
@@ -3618,6 +3642,7 @@ private fun DiscoverExploreTabContent(
                     currentPage = currentPage,
                     loadMoreError = loadMoreError,
                     columns = safeColumns,
+                    autoLoadOnVisible = !isLoading,
                     onLoadMoreClick = onLoadMore
                 )
             }
@@ -3915,7 +3940,7 @@ private fun DiscoverWatchlistTabContent(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.PlaylistAddCheck,
+                                    imageVector = Icons.AutoMirrored.Filled.PlaylistAddCheck,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(36.dp)

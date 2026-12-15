@@ -1656,9 +1656,19 @@ fun DiscoverPaginationFooterLoader(
     currentPage: Int,
     loadMoreError: String? = null,
     columns: Int = 2,
+    autoLoadOnVisible: Boolean = true,
     onLoadMoreClick: () -> Unit
 ) {
+    val latestOnLoadMore by rememberUpdatedState(onLoadMoreClick)
     if (!hasMorePages && !isLoadingMore && loadMoreError.isNullOrBlank()) return
+
+    // Bulletproof composition-based infinite-scroll trigger:
+    // the moment this LazyColumn footer enters the viewport, automatically load the next page.
+    LaunchedEffect(autoLoadOnVisible, hasMorePages, isLoadingMore, loadMoreError, currentPage) {
+        if (autoLoadOnVisible && hasMorePages && !isLoadingMore && loadMoreError.isNullOrBlank()) {
+            latestOnLoadMore()
+        }
+    }
 
     Column(
         modifier = Modifier
