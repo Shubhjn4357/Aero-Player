@@ -75,7 +75,11 @@ class AeroVpnService : VpnService() {
     }
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler)
 
+    @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
+    @Volatile
+    private var activeTunnelToken: Long = 0L
+    private val tunnelTokenGen = AtomicLong(0L)
     private var tunnelJob: Job? = null
     private val forwardedCounter = AtomicLong(0L)
     private val blockedCounter = AtomicLong(0L)
@@ -169,6 +173,8 @@ class AeroVpnService : VpnService() {
                 return
             }
 
+            val tunnelToken = tunnelTokenGen.incrementAndGet()
+            activeTunnelToken = tunnelToken
             tunInterface = pfd
             forwardedCounter.set(0L)
             blockedCounter.set(0L)
@@ -191,6 +197,7 @@ class AeroVpnService : VpnService() {
             tunnelJob = serviceScope.launch {
                 runDnsTunLoop(
                     pfd = pfd,
+                    tunnelToken = tunnelToken,
                     fallbackDns = primaryDns,
                     blockTrackers = blockTrackers
                 )
@@ -205,8 +212,18 @@ class AeroVpnService : VpnService() {
         }
     }
 
+    private fun isTunnelOwned(tunnelToken: Long, pfd: ParcelFileDescriptor): Boolean {
+        return isSameActiveTunnel(
+            serviceActive = serviceScope.isActive,
+            activeToken = activeTunnelToken,
+            expectedToken = tunnelToken,
+            sameDescriptor = tunInterface === pfd
+        )
+    }
+
     private fun runDnsTunLoop(
         pfd: ParcelFileDescriptor,
+        tunnelToken: Long,
         fallbackDns: String,
         blockTrackers: Boolean
     ) {
@@ -214,12 +231,13 @@ class AeroVpnService : VpnService() {
         val output = FileOutputStream(pfd.fileDescriptor)
         val packet = ByteArray(32767)
 
-        while (serviceScope.isActive && tunInterface != null) {
+        while (isTunnelOwned(tunnelToken, pfd)) {
             val length = try {
                 input.read(packet)
             } catch (_: Throwable) {
                 break
             }
+            if (!isTunnelOwned(tunnelToken, pfd)) break
             if (length <= 0) {
                 continue
             }
@@ -277,8 +295,12 @@ class AeroVpnService : VpnService() {
                             dstPort = srcPort,
                             payload = dnsResponse
                         )
-                        synchronized(output) {
-                            output.write(replyPacket)
+                        if (isTunnelOwned(tunnelToken, pfd)) {
+                            synchronized(output) {
+                                if (isTunnelOwned(tunnelToken, pfd)) {
+                                    output.write(replyPacket)
+                                }
+                            }
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -318,13 +340,15 @@ class AeroVpnService : VpnService() {
     }
 
     private fun stopTunnel(clearError: Boolean) {
+        activeTunnelToken = 0L
         tunnelJob?.cancel()
         tunnelJob = null
+        val oldInterface = tunInterface
+        tunInterface = null
         try {
-            tunInterface?.close()
+            oldInterface?.close()
         } catch (_: Throwable) {
         }
-        tunInterface = null
         _state.value = _state.value.copy(
             isRunning = false,
             connectedAtMs = 0L,
@@ -480,6 +504,15 @@ class AeroVpnService : VpnService() {
                     nm.createNotificationChannel(channel)
                 }
             }
+        }
+
+        fun isSameActiveTunnel(
+            serviceActive: Boolean,
+            activeToken: Long,
+            expectedToken: Long,
+            sameDescriptor: Boolean
+        ): Boolean {
+            return serviceActive && expectedToken > 0L && activeToken == expectedToken && sameDescriptor
         }
 
         fun isValidIpv4(ip: String): Boolean {

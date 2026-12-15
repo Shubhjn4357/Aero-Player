@@ -646,12 +646,14 @@ fun RemoteAndVpnTab(
                                 )
                             }
                         }
-                    } else if (!inbuiltState.errorMessage.isNullOrBlank()) {
-                        Text(
-                            text = inbuiltState.errorMessage!!,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.error
-                        )
+                    } else {
+                        inbuiltState.errorMessage?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                            Text(
+                                text = errMsg,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
 
                     Text(

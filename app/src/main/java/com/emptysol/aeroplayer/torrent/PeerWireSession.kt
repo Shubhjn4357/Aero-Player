@@ -266,7 +266,7 @@ class TorrentDownloadCoordinator(
                                 )
                             } finally {
                                 activePeerKeys.remove(key)
-                                activeWorkerJobs.remove(key)
+                                coroutineContext[Job]?.let { activeWorkerJobs.remove(key, it) }
                             }
                         }
                         activeWorkerJobs[key] = job
@@ -449,7 +449,7 @@ class TorrentDownloadCoordinator(
                                 connectOutboundPeer(ep, verifyChannel)
                             } finally {
                                 activePeerKeys.remove(ep.key)
-                                activeWorkerJobs.remove(ep.key)
+                                coroutineContext[Job]?.let { activeWorkerJobs.remove(ep.key, it) }
                             }
                         }
                         activeWorkerJobs[ep.key] = workerJob
@@ -484,7 +484,7 @@ class TorrentDownloadCoordinator(
                             try {
                                 runWebSeedWorker(wsUrl, verifyChannel)
                             } finally {
-                                activeWebSeedJobs.remove(wsUrl)
+                                coroutineContext[Job]?.let { activeWebSeedJobs.remove(wsUrl, it) }
                             }
                         }
                         activeWebSeedJobs[wsUrl] = wsJob
@@ -1111,10 +1111,11 @@ class TorrentDownloadCoordinator(
                                     onUtMetadataId = { peerUtMetadataId = it },
                                     onReqq = { r -> if (r > 0) remoteReqq = r.coerceIn(16, 250) }
                                 )
-                                if (metainfo == null && peerUtMetadataId != null && metadataTotalSize > 0) {
+                                val utMetaId = peerUtMetadataId
+                                if (metainfo == null && utMetaId != null && metadataTotalSize > 0) {
                                     val piecesNeeded = (metadataTotalSize + 16383) / 16384
                                     for (i in 0 until piecesNeeded) {
-                                        sendUtMetadataRequest(out, peerUtMetadataId!!, i)
+                                        sendUtMetadataRequest(out, utMetaId, i)
                                     }
                                     out.flush()
                                 }
@@ -1222,8 +1223,8 @@ class TorrentDownloadCoordinator(
                     }
                 } else {
                     if (rank == 0) {
-                        highCandidates!!.add(p)
-                    } else if (normalCandidates!!.size < 128) {
+                        highCandidates?.add(p)
+                    } else if (normalCandidates != null && normalCandidates.size < 128) {
                         normalCandidates.add(p)
                     }
                 }
@@ -1231,8 +1232,8 @@ class TorrentDownloadCoordinator(
 
             if (!seqMode) {
                 bestIdx = when {
-                    highCandidates != null && highCandidates.isNotEmpty() -> highCandidates.random()
-                    normalCandidates != null && normalCandidates.isNotEmpty() -> normalCandidates.random()
+                    !highCandidates.isNullOrEmpty() -> highCandidates.random()
+                    !normalCandidates.isNullOrEmpty() -> normalCandidates.random()
                     else -> -1
                 }
             }

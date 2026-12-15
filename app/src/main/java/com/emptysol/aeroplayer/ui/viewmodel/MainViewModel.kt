@@ -136,6 +136,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
     val isInPipMode = MutableStateFlow(false)
+    val currentActiveRoute = MutableStateFlow(com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN)
+    val isAudioOnlyModeActive = MutableStateFlow(false)
 
     val volumeOverlayPercent = MutableStateFlow<Float?>(null)
     val volumeOverlayTime = MutableStateFlow<Long>(0L)
@@ -185,12 +187,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         get() = _exoPlayerInstance != null
     val exoPlayer: ExoPlayer
         get() {
-            if (_exoPlayerInstance == null) {
-                _exoPlayerInstance = buildExoPlayer(_preferSoftwareVideoDecoder.value)
-                isExoSurfaceCleared = false
-                PlayerControlBridge.exoPlayerRef = WeakReference(_exoPlayerInstance)
-            }
-            return _exoPlayerInstance!!
+            val current = _exoPlayerInstance
+            if (current != null) return current
+            val created = buildExoPlayer(_preferSoftwareVideoDecoder.value)
+            _exoPlayerInstance = created
+            isExoSurfaceCleared = false
+            PlayerControlBridge.exoPlayerRef = WeakReference(created)
+            return created
         }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -385,11 +388,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         get() = _vlcPlayerInstance != null
     val vlcPlayer: com.emptysol.aeroplayer.player.VlcPlayerWrapper
         get() {
-            if (_vlcPlayerInstance == null) {
-                _vlcPlayerInstance = com.emptysol.aeroplayer.player.VlcPlayerWrapper(getApplication())
-                PlayerControlBridge.vlcPlayerRef = WeakReference(_vlcPlayerInstance)
-            }
-            return _vlcPlayerInstance!!
+            val current = _vlcPlayerInstance
+            if (current != null) return current
+            val created = com.emptysol.aeroplayer.player.VlcPlayerWrapper(getApplication())
+            _vlcPlayerInstance = created
+            PlayerControlBridge.vlcPlayerRef = WeakReference(created)
+            return created
         }
 
     var lastLoadedPlayerUri: String? = null
@@ -1127,29 +1131,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearPendingDeleteIntent() {
         _pendingDeleteIntent.value = null
+        pendingDeleteItemsList = emptyList()
+    }
+
+    private fun deletePhysicalAndProviderEntry(context: Context, item: MediaEntity) {
+        try {
+            val uri = android.net.Uri.parse(item.uriString)
+            if (uri.scheme == "content") {
+                val docDeleted = try {
+                    if (android.provider.DocumentsContract.isDocumentUri(context, uri)) {
+                        android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
+                    } else {
+                        false
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+                if (!docDeleted) {
+                    try {
+                        context.contentResolver.delete(uri, null, null)
+                    } catch (_: Exception) {
+                    }
+                }
+            } else if (uri.scheme == "file" || uri.scheme == null) {
+                val path = uri.path ?: item.path
+                if (path.isNotBlank()) {
+                    val f = java.io.File(path)
+                    if (f.exists()) f.delete()
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("MainViewModel", "Error deleting URI ${item.uriString}", e)
+        }
+        try {
+            if (item.path.isNotBlank()) {
+                val f = java.io.File(item.path)
+                if (f.exists()) f.delete()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun onDeleteRequestGranted() {
         viewModelScope.launch(Dispatchers.IO) {
+            val context: Context = getApplication()
             val toDelete = pendingDeleteItemsList.toList()
             pendingDeleteItemsList = emptyList()
             toDelete.forEach { item ->
-                try {
-                    val uri = android.net.Uri.parse(item.uriString)
-                    if (uri.scheme == "file" || uri.scheme == null) {
-                        val path = uri.path ?: item.path
-                        if (path.isNotBlank()) {
-                            val f = java.io.File(path)
-                            if (f.exists()) f.delete()
-                        }
-                    }
-                } catch (e: Exception) {}
-                try {
-                    if (item.path.isNotBlank()) {
-                        val f = java.io.File(item.path)
-                        if (f.exists()) f.delete()
-                    }
-                } catch (e: Exception) {}
+                deletePhysicalAndProviderEntry(context, item)
                 mediaRepository.deleteMedia(item.uriString)
                 historyRepository.deleteHistory(item.uriString)
             }
@@ -1169,12 +1198,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
                     val uri = android.net.Uri.parse(uriString)
-                    if (uri.scheme == "file" || uri.scheme == null) {
+                    if (uri.scheme == "content") {
+                        val ctx: Context = getApplication()
+                        try {
+                            if (android.provider.DocumentsContract.isDocumentUri(ctx, uri)) {
+                                android.provider.DocumentsContract.deleteDocument(ctx.contentResolver, uri)
+                            } else {
+                                ctx.contentResolver.delete(uri, null, null)
+                            }
+                        } catch (_: Exception) {
+                        }
+                    } else if (uri.scheme == "file" || uri.scheme == null) {
                         val path = uri.path ?: uriString
                         val f = java.io.File(path)
                         if (f.exists()) f.delete()
                     }
-                } catch (e: Exception) {}
+                } catch (_: Exception) {
+                }
                 mediaRepository.deleteMedia(uriString)
                 historyRepository.deleteHistory(uriString)
             }
@@ -1193,37 +1233,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val context: Context = getApplication()
             val contentUris = mutableListOf<android.net.Uri>()
+            val pendingContentItems = mutableListOf<MediaEntity>()
             val nonContentItems = mutableListOf<MediaEntity>()
 
             items.forEach { item ->
                 val uri = android.net.Uri.parse(item.uriString)
                 if (uri.scheme == "content" && (item.uriString.contains("media", ignoreCase = true) || item.uriString.contains("providers", ignoreCase = true))) {
                     contentUris.add(uri)
+                    pendingContentItems.add(item)
                 } else {
                     nonContentItems.add(item)
                 }
             }
 
-            // Immediately delete physical files and local DB entries for non-content or file:// items
+            // Immediately delete physical files, SAF docs, and local DB entries for non-MediaStore items
             nonContentItems.forEach { item ->
-                try {
-                    val uri = android.net.Uri.parse(item.uriString)
-                    if (uri.scheme == "file" || uri.scheme == null) {
-                        val path = uri.path ?: item.path
-                        if (path.isNotBlank()) {
-                            val f = java.io.File(path)
-                            if (f.exists()) f.delete()
-                        }
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.e("MainViewModel", "Error deleting file", e)
-                }
-                try {
-                    if (item.path.isNotBlank()) {
-                        val f = java.io.File(item.path)
-                        if (f.exists()) f.delete()
-                    }
-                } catch (e: Exception) {}
+                deletePhysicalAndProviderEntry(context, item)
                 mediaRepository.deleteMedia(item.uriString)
                 historyRepository.deleteHistory(item.uriString)
             }
@@ -1232,35 +1257,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     try {
                         val pi = MediaStore.createDeleteRequest(context.contentResolver, contentUris)
-                        pendingDeleteItemsList = items
+                        pendingDeleteItemsList = pendingContentItems
                         _pendingDeleteIntent.value = pi
                     } catch (e: Exception) {
-                        // Fallback direct delete & db cleanup
-                        items.forEach { item ->
-                            try {
-                                context.contentResolver.delete(android.net.Uri.parse(item.uriString), null, null)
-                            } catch (ex: Exception) {}
-                            try {
-                                if (item.path.isNotBlank()) {
-                                    val f = java.io.File(item.path)
-                                    if (f.exists()) f.delete()
-                                }
-                            } catch (ex: Exception) {}
+                        pendingContentItems.forEach { item ->
+                            deletePhysicalAndProviderEntry(context, item)
                             mediaRepository.deleteMedia(item.uriString)
                             historyRepository.deleteHistory(item.uriString)
                         }
                     }
                 } else {
-                    items.forEach { item ->
-                        try {
-                            context.contentResolver.delete(android.net.Uri.parse(item.uriString), null, null)
-                        } catch (e: Exception) {}
-                        try {
-                            if (item.path.isNotBlank()) {
-                                val f = java.io.File(item.path)
-                                if (f.exists()) f.delete()
-                            }
-                        } catch (e: Exception) {}
+                    pendingContentItems.forEach { item ->
+                        deletePhysicalAndProviderEntry(context, item)
                         mediaRepository.deleteMedia(item.uriString)
                         historyRepository.deleteHistory(item.uriString)
                     }

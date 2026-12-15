@@ -313,10 +313,11 @@ class MediaPlaybackService : Service() {
             isVideo = item?.isVideo ?: PlayerControlBridge.activeMediaIsVideo
         )
 
+        val pos = PlayerControlBridge.getCurrentPositionMs()
         mediaSession?.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(actions)
-                .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                .setState(state, pos, 1.0f)
                 .build()
         )
 
@@ -392,10 +393,11 @@ class MediaPlaybackService : Service() {
                 hasActiveMedia = item != null || PlayerControlBridge.hasActiveMedia,
                 isVideo = item?.isVideo ?: PlayerControlBridge.activeMediaIsVideo
             )
+            val pos = PlayerControlBridge.getCurrentPositionMs()
             session.setPlaybackState(
                 PlaybackStateCompat.Builder()
                     .setActions(actions)
-                    .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                    .setState(state, pos, 1.0f)
                     .build()
             )
         }
@@ -435,10 +437,11 @@ class MediaPlaybackService : Service() {
                     isVideo = item?.isVideo ?: PlayerControlBridge.activeMediaIsVideo
                 )
 
+                val pos = PlayerControlBridge.getCurrentPositionMs()
                 session.setPlaybackState(
                     PlaybackStateCompat.Builder()
                         .setActions(actions)
-                        .setState(state, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                        .setState(state, pos, 1.0f)
                         .build()
                 )
                 session.isActive = true
@@ -485,13 +488,13 @@ class MediaPlaybackService : Service() {
         fun stopPlaybackService(context: Context) {
             isServiceRunning = false
             try {
-                val intent = Intent(context, MediaPlaybackService::class.java).apply {
-                    action = ACTION_STOP_SERVICE
-                }
-                context.startService(intent)
-            } catch (e: Exception) {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.cancel(NOTIFICATION_ID)
+                context.stopService(Intent(context, MediaPlaybackService::class.java))
+            } catch (_: Exception) {
+            }
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(NOTIFICATION_ID)
+            } catch (_: Exception) {
             }
             activeNotification = null
             currentMediaItem = null

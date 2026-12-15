@@ -182,41 +182,53 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: android.content.Intent?) {
         if (intent == null || !::mainViewModel.isInitialized) return
-        val action = intent.action ?: return
-        val uri: android.net.Uri? = when (action) {
-            android.content.Intent.ACTION_VIEW -> intent.data
-            android.content.Intent.ACTION_SEND -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM)
-                }
+        val action = intent.action
+        val dataUri = intent.data?.takeIf { it != android.net.Uri.EMPTY }
+        val streamUri: android.net.Uri? = if (action == android.content.Intent.ACTION_SEND) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM)
             }
-            else -> intent.data
+        } else {
+            null
         }
+        val effectiveUri = dataUri ?: streamUri?.takeIf { it != android.net.Uri.EMPTY }
+        val openTabExtra = intent.getStringExtra("open_tab")
+        val openTorrentVpnExtra = intent.getBooleanExtra(com.emptysol.aeroplayer.service.AeroVpnService.EXTRA_OPEN_TORRENT_VPN, false)
+        val navigateToPlayerExtra = intent.getBooleanExtra("NAVIGATE_TO_PLAYER", false)
 
-        if (uri != null && uri != android.net.Uri.EMPTY) {
-            val uriStr = uri.toString()
-            val isMagnetOrTorrent = uriStr.startsWith("magnet:", ignoreCase = true) ||
-                uriStr.lowercase().endsWith(".torrent") ||
-                intent.type.equals("application/x-bittorrent", ignoreCase = true)
+        val target = com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.classify(
+            action = action,
+            dataUri = dataUri?.toString(),
+            streamUri = streamUri?.toString(),
+            mimeType = intent.type,
+            openTabExtra = openTabExtra,
+            openTorrentVpnExtra = openTorrentVpnExtra,
+            navigateToPlayerExtra = navigateToPlayerExtra
+        )
 
-            if (isMagnetOrTorrent) {
+        when (target) {
+            is com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.DeepLinkTarget.OpenTorrentInput -> {
                 requestedScreenState.value = "Torrents"
                 intent.data = null
+                intent.removeExtra(android.content.Intent.EXTRA_STREAM)
                 lifecycleScope.launch(Dispatchers.IO) {
-                    mainViewModel.torrentEngineManager.addTorrentFromInput(uriStr)
+                    mainViewModel.torrentEngineManager.addTorrentFromInput(target.uriString)
                 }
-            } else {
-                val mimeType = intent.type
+            }
+            is com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.DeepLinkTarget.OpenMedia -> {
+                val mediaUri = effectiveUri ?: android.net.Uri.parse(target.uriString)
+                val mimeType = target.mimeType
                 intent.data = null
                 intent.action = null
+                intent.removeExtra(android.content.Intent.EXTRA_STREAM)
                 lifecycleScope.launch(Dispatchers.IO) {
                     try {
                         val mediaEntity = com.emptysol.aeroplayer.util.CategoryMetadataManager.createMediaEntityFromIntent(
                             context = applicationContext,
-                            uri = uri,
+                            uri = mediaUri,
                             intentMimeType = mimeType
                         )
                         withContext(Dispatchers.Main) {
@@ -227,13 +239,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        } else if (intent.getStringExtra("open_tab") == "Torrents") {
-            requestedTorrentTabState.value = "DOWNLOADS"
-            requestedScreenState.value = "Torrents"
-        } else if (intent.getBooleanExtra(com.emptysol.aeroplayer.service.AeroVpnService.EXTRA_OPEN_TORRENT_VPN, false)) {
-            requestedScreenState.value = "VpnManager"
-        } else if (intent.getStringExtra("open_tab") == "Downloads") {
-            requestedScreenState.value = "DownloadManager"
+            is com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.DeepLinkTarget.OpenScreen -> {
+                if (target.torrentTab != null) {
+                    requestedTorrentTabState.value = target.torrentTab
+                }
+                requestedScreenState.value = target.route
+                intent.removeExtra("open_tab")
+                intent.removeExtra(com.emptysol.aeroplayer.service.AeroVpnService.EXTRA_OPEN_TORRENT_VPN)
+                intent.removeExtra("NAVIGATE_TO_PLAYER")
+                intent.removeExtra("MEDIA_URI")
+            }
+            com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.DeepLinkTarget.None -> Unit
         }
     }
 
@@ -255,8 +271,29 @@ class MainActivity : ComponentActivity() {
             val prefs = mainViewModel.preferencesState.value
             val currentItem = mainViewModel.currentPlayingItem.value
             val isPlaying = mainViewModel.isPlaying.value
-            if (currentItem != null && currentItem.isVideo && isPlaying && prefs.backgroundMode == "LAUNCH_PIP_MODE") {
+            val shouldEnterPip = com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.shouldEnterPipOnUserLeave(
+                currentRoute = mainViewModel.currentActiveRoute.value,
+                isAudioOnly = mainViewModel.isAudioOnlyModeActive.value || mainViewModel.audioOnlyPlaybackRequested,
+                hasPlayingItem = currentItem != null,
+                isVideo = currentItem?.isVideo == true,
+                isPlaying = isPlaying,
+                backgroundMode = prefs.backgroundMode
+            )
+            if (shouldEnterPip) {
                 enterPictureInPictureModeCompat()
+            }
+        }
+    }
+
+    internal fun syncAutoEnterPip(shouldAutoEnter: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setAutoEnterEnabled(shouldAutoEnter)
+                        .build()
+                )
+            } catch (_: Exception) {
             }
         }
     }
@@ -435,9 +472,6 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
         try {
             kotlinx.coroutines.delay(200)
             permissionLauncher.launch(permissions)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !android.os.Environment.isExternalStorageManager()) {
-                showAllFilesAccessDialog = true
-            }
         } catch (e: Throwable) {
             android.util.Log.e("MainActivity", "Permission request error: ${e.message}")
         }
@@ -446,23 +480,28 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
     LaunchedEffect(isOnboardingCompleted) {
         if (isOnboardingCompleted) {
             viewModel.scanLocalMedia()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                !android.os.Environment.isExternalStorageManager() &&
+                !appSp.getBoolean("all_files_prompt_dismissed", false)
+            ) {
+                showAllFilesAccessDialog = true
+            }
         }
-    }
-
-    // Always scan automatically on app resume
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-        viewModel.scanLocalMedia()
     }
 
     if (showAllFilesAccessDialog && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !android.os.Environment.isExternalStorageManager()) {
         AlertDialog(
-            onDismissRequest = { showAllFilesAccessDialog = false },
+            onDismissRequest = {
+                showAllFilesAccessDialog = false
+                appSp.edit().putBoolean("all_files_prompt_dismissed", true).apply()
+            },
             title = { Text("All Files Access Required", fontWeight = FontWeight.Bold) },
             text = { Text("Aero Player requires All Files Access permission to browse, play, rename, and delete media files seamlessly across your storage.") },
             confirmButton = {
                 Button(
                     onClick = {
                         showAllFilesAccessDialog = false
+                        appSp.edit().putBoolean("all_files_prompt_dismissed", true).apply()
                         try {
                             val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
                                 data = android.net.Uri.parse("package:${context.packageName}")
@@ -478,7 +517,12 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAllFilesAccessDialog = false }) {
+                TextButton(
+                    onClick = {
+                        showAllFilesAccessDialog = false
+                        appSp.edit().putBoolean("all_files_prompt_dismissed", true).apply()
+                    }
+                ) {
                     Text("Later")
                 }
             }
@@ -512,6 +556,33 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
     val pendingExternalScreen by MainActivity.requestedScreenState.collectAsState()
     val pendingTorrentTab by MainActivity.requestedTorrentTabState.collectAsState()
 
+    val isPlaying by viewModel.isPlaying.collectAsState()
+    val isAudioOnly by viewModel.isAudioOnlyModeActive.collectAsState()
+
+    LaunchedEffect(currentScreen) {
+        viewModel.currentActiveRoute.value = currentScreen
+    }
+
+    LaunchedEffect(currentScreen, currentPlayingItem, isPlaying, isAudioOnly, prefs.backgroundMode) {
+        val mainActivity = activity as? MainActivity ?: return@LaunchedEffect
+        val shouldAutoEnter = com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.shouldEnterPipOnUserLeave(
+            currentRoute = currentScreen,
+            isAudioOnly = isAudioOnly || viewModel.audioOnlyPlaybackRequested,
+            hasPlayingItem = currentPlayingItem != null,
+            isVideo = currentPlayingItem?.isVideo == true,
+            isPlaying = isPlaying,
+            backgroundMode = prefs.backgroundMode
+        )
+        mainActivity.syncAutoEnterPip(shouldAutoEnter)
+    }
+
+    // Scan local library on app resume only when onboarding is completed and not actively in PlayerScreen
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        if (isOnboardingCompleted && currentScreen != com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER) {
+            viewModel.scanLocalMedia()
+        }
+    }
+
     LaunchedEffect(prefs.defaultLaunchMode, prefs.lastActiveAppMode) {
         if (!hasAppliedInitialLaunchPref &&
             (navStack.current == com.emptysol.aeroplayer.ui.navigation.AeroRoute.MAIN ||
@@ -534,20 +605,27 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
         }
     }
 
-    LaunchedEffect(pendingExternalScreen) {
+    LaunchedEffect(pendingExternalScreen, currentPlayingItem) {
         when (pendingExternalScreen) {
-            "Torrents" -> {
+            "Player", com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER -> {
+                if (currentPlayingItem != null) {
+                    navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER)
+                    isOnboardingCompleted = true
+                }
+                MainActivity.requestedScreenState.value = null
+            }
+            "Torrents", com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS -> {
                 torrentHubInitialTab = pendingTorrentTab
                 navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.TORRENTS)
                 isOnboardingCompleted = true
                 MainActivity.requestedScreenState.value = null
             }
-            "VpnManager" -> {
+            "VpnManager", com.emptysol.aeroplayer.ui.navigation.AeroRoute.VPN_MANAGER -> {
                 navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.VPN_MANAGER)
                 isOnboardingCompleted = true
                 MainActivity.requestedScreenState.value = null
             }
-            "DownloadManager" -> {
+            "DownloadManager", com.emptysol.aeroplayer.ui.navigation.AeroRoute.DOWNLOAD_MANAGER -> {
                 navStack = navStack.push(com.emptysol.aeroplayer.ui.navigation.AeroRoute.DOWNLOAD_MANAGER)
                 isOnboardingCompleted = true
                 MainActivity.requestedScreenState.value = null

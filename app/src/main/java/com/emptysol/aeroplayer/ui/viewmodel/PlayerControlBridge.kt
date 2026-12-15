@@ -1,6 +1,8 @@
 package com.emptysol.aeroplayer.ui.viewmodel
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import androidx.media3.exoplayer.ExoPlayer
 import com.emptysol.aeroplayer.player.SleepPlaybackPolicy
@@ -102,13 +104,41 @@ object PlayerControlBridge {
         )
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun runOnMainThread(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    fun getCurrentPositionMs(): Long {
+        return try {
+            if (activeEngineType == "VLC") {
+                vlcPlayerRef?.get()?.currentPositionMs?.takeIf { it >= 0L }
+                    ?: android.support.v4.media.session.PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN
+            } else if (Looper.myLooper() == Looper.getMainLooper()) {
+                exoPlayerRef?.get()?.currentPosition?.takeIf { it >= 0L }
+                    ?: android.support.v4.media.session.PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN
+            } else {
+                android.support.v4.media.session.PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN
+            }
+        } catch (_: Throwable) {
+            android.support.v4.media.session.PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN
+        }
+    }
+
     fun isCurrentlyPlaying(): Boolean {
         return try {
             if (activeEngineType == "VLC") {
                 vlcPlayerRef?.get()?.isPlaying == true
-            } else {
+            } else if (Looper.myLooper() == Looper.getMainLooper()) {
                 val exo = exoPlayerRef?.get()
                 exo != null && (exo.isPlaying || exo.playWhenReady)
+            } else {
+                viewModelRef?.get()?.isPlaying?.value ?: MediaPlaybackService.isPlaybackActive
             }
         } catch (_: Throwable) {
             false
@@ -147,20 +177,22 @@ object PlayerControlBridge {
                 onPlayerStateChanged(true)
             }
         } else {
-            exoPlayerRef?.get()?.let { player ->
-                if (player.playerError != null || player.playbackState == androidx.media3.common.Player.STATE_IDLE) {
-                    player.prepare()
-                }
-                if (player.playbackState == androidx.media3.common.Player.STATE_ENDED) {
-                    player.seekTo(0)
-                } else {
-                    val curPos = player.currentPosition
-                    if (curPos > 0L) {
-                        player.seekTo(curPos)
+            runOnMainThread {
+                exoPlayerRef?.get()?.let { player ->
+                    if (player.playerError != null || player.playbackState == androidx.media3.common.Player.STATE_IDLE) {
+                        player.prepare()
                     }
+                    if (player.playbackState == androidx.media3.common.Player.STATE_ENDED) {
+                        player.seekTo(0)
+                    } else {
+                        val curPos = player.currentPosition
+                        if (curPos > 0L) {
+                            player.seekTo(curPos)
+                        }
+                    }
+                    if (!player.isPlaying) player.play()
+                    onPlayerStateChanged(true)
                 }
-                if (!player.isPlaying) player.play()
-                onPlayerStateChanged(true)
             }
         }
     }
@@ -181,10 +213,13 @@ object PlayerControlBridge {
         }
         if (activeEngineType == "VLC") {
             vlcPlayerRef?.get()?.let { if (it.isPlaying) it.pause() }
+            onPlayerStateChanged(false)
         } else {
-            exoPlayerRef?.get()?.let { if (it.isPlaying || it.playWhenReady) it.pause() }
+            runOnMainThread {
+                exoPlayerRef?.get()?.let { if (it.isPlaying || it.playWhenReady) it.pause() }
+                onPlayerStateChanged(false)
+            }
         }
-        onPlayerStateChanged(false)
     }
 
     fun playPause(context: Context? = null) {
@@ -220,24 +255,26 @@ object PlayerControlBridge {
                 }
             }
         } else {
-            exoPlayerRef?.get()?.let { player ->
-                if (player.isPlaying || player.playWhenReady) {
-                    player.pause()
-                    onPlayerStateChanged(false)
-                } else {
-                    if (player.playerError != null || player.playbackState == androidx.media3.common.Player.STATE_IDLE) {
-                        player.prepare()
-                    }
-                    if (player.playbackState == androidx.media3.common.Player.STATE_ENDED) {
-                        player.seekTo(0)
+            runOnMainThread {
+                exoPlayerRef?.get()?.let { player ->
+                    if (player.isPlaying || player.playWhenReady) {
+                        player.pause()
+                        onPlayerStateChanged(false)
                     } else {
-                        val curPos = player.currentPosition
-                        if (curPos > 0L) {
-                            player.seekTo(curPos)
+                        if (player.playerError != null || player.playbackState == androidx.media3.common.Player.STATE_IDLE) {
+                            player.prepare()
                         }
+                        if (player.playbackState == androidx.media3.common.Player.STATE_ENDED) {
+                            player.seekTo(0)
+                        } else {
+                            val curPos = player.currentPosition
+                            if (curPos > 0L) {
+                                player.seekTo(curPos)
+                            }
+                        }
+                        player.play()
+                        onPlayerStateChanged(true)
                     }
-                    player.play()
-                    onPlayerStateChanged(true)
                 }
             }
         }
@@ -288,9 +325,11 @@ object PlayerControlBridge {
                 player.seekTo(target)
             }
         } else {
-            exoPlayerRef?.get()?.let { player ->
-                val target = (player.currentPosition + offsetMs).coerceAtLeast(0L)
-                player.seekTo(target)
+            runOnMainThread {
+                exoPlayerRef?.get()?.let { player ->
+                    val target = (player.currentPosition + offsetMs).coerceAtLeast(0L)
+                    player.seekTo(target)
+                }
             }
         }
     }
@@ -307,17 +346,22 @@ object PlayerControlBridge {
         if (activeEngineType == "VLC") {
             vlcPlayerRef?.get()?.seekTo(targetMs.coerceAtLeast(0L))
         } else {
-            exoPlayerRef?.get()?.seekTo(targetMs.coerceAtLeast(0L))
+            runOnMainThread {
+                exoPlayerRef?.get()?.seekTo(targetMs.coerceAtLeast(0L))
+            }
         }
     }
 
     fun stop() {
         if (activeEngineType == "VLC") {
             vlcPlayerRef?.get()?.stop()
+            onPlayerStateChanged(false)
         } else {
-            exoPlayerRef?.get()?.stop()
+            runOnMainThread {
+                exoPlayerRef?.get()?.stop()
+                onPlayerStateChanged(false)
+            }
         }
-        onPlayerStateChanged(false)
     }
 
     fun toggleSubtitles() {

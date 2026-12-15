@@ -538,14 +538,23 @@ class TorrentEngineManager(
                     val req = Request.Builder().url(trimmed).get().build()
                     val bytes = okHttpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching .torrent")
-                        resp.body?.bytes() ?: throw IllegalStateException("Empty .torrent file")
+                        val body = resp.body ?: throw IllegalStateException("Empty .torrent file")
+                        val contentLength = body.contentLength()
+                        if (contentLength > MAX_TORRENT_FILE_BYTES) {
+                            throw IllegalStateException(".torrent file exceeds 10 MB safety limit")
+                        }
+                        body.byteStream().use { stream ->
+                            readBoundedBytes(stream, MAX_TORRENT_FILE_BYTES)
+                        }
                     }
                     enqueueTorrentBytes(bytes, trimmed)
                 }
                 trimmed.startsWith("content://", true) || trimmed.startsWith("file://", true) -> {
                     val uri = Uri.parse(trimmed)
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: File(uri.path ?: trimmed).readBytes()
+                    val bytes = (context.contentResolver.openInputStream(uri)
+                        ?: File(uri.path ?: trimmed).inputStream()).use { stream ->
+                        readBoundedBytes(stream, MAX_TORRENT_FILE_BYTES)
+                    }
                     enqueueTorrentBytes(bytes, trimmed)
                 }
                 else -> Result.failure(IllegalArgumentException("Provide a magnet:? link or .torrent file/URL"))
@@ -886,8 +895,10 @@ class TorrentEngineManager(
                     }
                 }
             } finally {
-                activeCoordinators.remove(task.infoHash)
-                activeJobs.remove(task.infoHash)
+                activeCoordinators.remove(task.infoHash, coordinator)
+                coroutineContext[Job]?.let { job ->
+                    activeJobs.remove(task.infoHash, job)
+                }
             }
         }
     }
@@ -1315,6 +1326,24 @@ class TorrentEngineManager(
             } catch (_: Exception) {
                 emptyList()
             }
+        }
+
+        const val MAX_TORRENT_FILE_BYTES: Int = 10 * 1024 * 1024 // 10 MB safety ceiling
+
+        fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int = MAX_TORRENT_FILE_BYTES): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalStateException(".torrent file exceeds ${maxBytes / (1024 * 1024)} MB safety limit")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
         }
     }
 }

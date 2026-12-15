@@ -3,9 +3,11 @@ package com.emptysol.aeroplayer.player.subtitle
 import android.content.Context
 import android.util.Log
 import androidx.media3.common.text.Cue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
  * O(log N) binary-search synchronization, and dynamic styling across both LibVLC and ExoPlayer pipelines.
  */
 class UnifiedSubtitleEngine(
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main + Job())
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 ) {
     companion object {
         private const val TAG = "UnifiedSubtitleEngine"
@@ -44,6 +46,7 @@ class UnifiedSubtitleEngine(
     private var lastQueryPositionMs: Long = -1L
 
     private val loadGeneration = AtomicLong(0L)
+    private val secondaryLoadGeneration = AtomicLong(0L)
     private var loadJob: Job? = null
     private var secondaryLoadJob: Job? = null
 
@@ -60,11 +63,13 @@ class UnifiedSubtitleEngine(
         trackName: String = "Secondary Subtitle"
     ) {
         secondaryLoadJob?.cancel()
+        val generation = secondaryLoadGeneration.incrementAndGet()
         secondaryLoadJob = scope.launch {
             try {
                 val cues = withContext(Dispatchers.IO) {
                     SubtitleParser.parseFromUri(context, uriString, encoding)
                 }
+                if (generation != secondaryLoadGeneration.get()) return@launch
                 applySecondaryParsedCues(
                     cues = cues,
                     track = SubtitleTrack(
@@ -75,6 +80,8 @@ class UnifiedSubtitleEngine(
                         uriString = uriString
                     )
                 )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Throwable) {
                 Log.w(TAG, "Silently handled secondary subtitle load error for $uriString: ${e.message}")
             }
@@ -87,11 +94,13 @@ class UnifiedSubtitleEngine(
         trackName: String = "Secondary Subtitle"
     ) {
         secondaryLoadJob?.cancel()
+        val generation = secondaryLoadGeneration.incrementAndGet()
         secondaryLoadJob = scope.launch {
             try {
                 val cues = withContext(Dispatchers.Default) {
                     SubtitleParser.parseText(content, formatHint)
                 }
+                if (generation != secondaryLoadGeneration.get()) return@launch
                 applySecondaryParsedCues(
                     cues = cues,
                     track = SubtitleTrack(
@@ -101,6 +110,8 @@ class UnifiedSubtitleEngine(
                         isBitmap = false
                     )
                 )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Throwable) {
                 Log.w(TAG, "Silently handled secondary subtitle text load error: ${e.message}")
             }
@@ -128,6 +139,7 @@ class UnifiedSubtitleEngine(
     }
 
     fun clearSecondarySubtitle() {
+        secondaryLoadGeneration.incrementAndGet()
         secondaryLoadJob?.cancel()
         secondaryParsedCues = emptyList()
         secondaryMaxCueDurationMs = 0L
@@ -165,6 +177,8 @@ class UnifiedSubtitleEngine(
                     ),
                     source = uriString
                 )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Throwable) {
                 Log.w(TAG, "Silently handled subtitle load error for $uriString: ${e.message}")
             }
@@ -198,6 +212,8 @@ class UnifiedSubtitleEngine(
                     ),
                     source = trackName
                 )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Throwable) {
                 Log.w(TAG, "Silently handled subtitle text load error: ${e.message}")
             }
@@ -398,6 +414,7 @@ class UnifiedSubtitleEngine(
      */
     fun clear() {
         loadGeneration.incrementAndGet()
+        secondaryLoadGeneration.incrementAndGet()
         loadJob?.cancel()
         secondaryLoadJob?.cancel()
         parsedCues = emptyList()

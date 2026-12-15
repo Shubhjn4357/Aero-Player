@@ -222,6 +222,15 @@ fun PlayerScreen(
         )
     }
 
+    LaunchedEffect(playAsAudioOnly) {
+        viewModel.isAudioOnlyModeActive.value = playAsAudioOnly
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.isAudioOnlyModeActive.value = false
+        }
+    }
+
     var exoVideoSize by remember(exoPlayerGen) { mutableStateOf(exoPlayer.videoSize) }
 
     val isExoSurfaceHealthy: () -> Boolean = {
@@ -811,11 +820,12 @@ fun PlayerScreen(
             }
         }
 
-        val isIdxBitmapExternal = externalSubToLoad?.lowercase()?.endsWith(".idx") == true
-        if (externalSubToLoad != null && !isIdxBitmapExternal) {
+        val subUriToLoad = externalSubToLoad
+        val isIdxBitmapExternal = subUriToLoad?.lowercase()?.endsWith(".idx") == true
+        if (subUriToLoad != null && !isIdxBitmapExternal) {
             viewModel.subtitleEngine.loadExternalSubtitle(
                 context = context,
-                uriString = externalSubToLoad!!,
+                uriString = subUriToLoad,
                 encoding = prefs.subtitleEncoding
             )
         }
@@ -1639,9 +1649,11 @@ fun PlayerScreen(
                                 android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
                             )
                         }
-                        if (frame != null) {
+                        if (frame != null && kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
                             thumbnailCache.put(exactKey, frame)
-                            scrubbingBitmap = frame
+                            if (isScrubbing) {
+                                scrubbingBitmap = frame
+                            }
                         }
                     } catch (e: Throwable) {
                         // Handled safely
@@ -2611,8 +2623,10 @@ fun PlayerScreen(
                 if (hasParsedSubs && resolvedPos >= 0L) {
                     viewModel.subtitleEngine.updatePosition(resolvedPos)
                 }
-                if (abRepeatEnabled && pointA != null && pointB != null && resolvedPos >= pointB!!) {
-                    performSeek(pointA!!)
+                val loopStartA = pointA
+                val loopEndB = pointB
+                if (abRepeatEnabled && loopStartA != null && loopEndB != null && resolvedPos >= loopEndB) {
+                    performSeek(loopStartA)
                 }
                 // Pre-warm next episode in queue during the final 20 seconds for seamless transition
                 if (rawDur > 30_000L && resolvedPos >= rawDur - 20_000L) {
@@ -4654,9 +4668,10 @@ fun PlayerScreen(
                                                                 .background(Color.DarkGray.copy(alpha = 0.4f)),
                                                             contentAlignment = Alignment.Center
                                                         ) {
-                                                            if (scrubbingBitmap != null) {
+                                                            val previewBitmap = scrubbingBitmap
+                                                            if (previewBitmap != null) {
                                                                 androidx.compose.foundation.Image(
-                                                                    bitmap = scrubbingBitmap!!.asImageBitmap(),
+                                                                    bitmap = previewBitmap.asImageBitmap(),
                                                                     contentDescription = "Scrubbing frame preview",
                                                                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                                                     modifier = Modifier.fillMaxSize()
@@ -5735,11 +5750,12 @@ fun PlayerScreen(
             pointB = pointB,
             abRepeatEnabled = abRepeatEnabled,
             onCycleAbPoint = {
-                if (pointA == null) {
+                val currentStartA = pointA
+                if (currentStartA == null) {
                     pointA = currentPosition
                     android.widget.Toast.makeText(context, "Start (A) set", android.widget.Toast.LENGTH_SHORT).show()
                 } else if (pointB == null) {
-                    if (currentPosition > pointA!!) {
+                    if (currentPosition > currentStartA) {
                         pointB = currentPosition
                         abRepeatEnabled = true
                         android.widget.Toast.makeText(context, "Loop started", android.widget.Toast.LENGTH_SHORT).show()
@@ -7457,23 +7473,24 @@ fun PlayerScreen(
                      ?.replace("AC3", "AC3")
 
                  val parts = mutableListOf<String>()
-                 
-                 if (!format.label.isNullOrBlank()) {
-                     parts.add(format.label!!)
+                 val fmtLabel = format.label
+
+                 if (!fmtLabel.isNullOrBlank()) {
+                     parts.add(fmtLabel)
                  }
-                 
-                 if (!langName.isNullOrBlank() && (format.label == null || !format.label!!.contains(langName, ignoreCase = true))) {
+
+                 if (!langName.isNullOrBlank() && (fmtLabel == null || !fmtLabel.contains(langName, ignoreCase = true))) {
                      parts.add("[$langName]")
                  }
-                 
-                 if (!channels.isNullOrBlank() && (format.label == null || !format.label!!.contains(channels, ignoreCase = true))) {
+
+                 if (!channels.isNullOrBlank() && (fmtLabel == null || !fmtLabel.contains(channels, ignoreCase = true))) {
                      parts.add(channels)
                  }
-                 
+
                  if (!mime.isNullOrBlank()) {
                      parts.add(mime)
                  }
-                 
+
                  return if (parts.isNotEmpty()) parts.joinToString("  -  ") else "Audio Track ${index + 1}"
              }
 
@@ -7484,17 +7501,18 @@ fun PlayerScreen(
                          ?: locale.displayLanguage.takeIf { it.isNotBlank() && it != langCode }
                          ?: langCode.uppercase()
                  }
-                 
+
                  val parts = mutableListOf<String>()
-                 
-                 if (!format.label.isNullOrBlank()) {
-                     parts.add(format.label!!)
+                 val fmtLabel = format.label
+
+                 if (!fmtLabel.isNullOrBlank()) {
+                     parts.add(fmtLabel)
                  }
-                 
-                 if (!langName.isNullOrBlank() && (format.label == null || !format.label!!.contains(langName, ignoreCase = true))) {
+
+                 if (!langName.isNullOrBlank() && (fmtLabel == null || !fmtLabel.contains(langName, ignoreCase = true))) {
                      parts.add("[$langName]")
                  }
-                 
+
                  val roleFlagsList = mutableListOf<String>()
                  if (format.roleFlags and androidx.media3.common.C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0 ||
                      format.roleFlags and androidx.media3.common.C.ROLE_FLAG_EASY_TO_READ != 0) {
@@ -7506,14 +7524,15 @@ fun PlayerScreen(
                  if (roleFlagsList.isNotEmpty()) {
                      parts.add(roleFlagsList.joinToString(", "))
                  }
-                 
+
                  return if (parts.isNotEmpty()) parts.joinToString("  -  ") else "Subtitle ${index + 1}"
              }
 
              fun getFullVideoTrackName(format: androidx.media3.common.Format, index: Int): String {
                  val parts = mutableListOf<String>()
-                 if (!format.label.isNullOrBlank()) {
-                     parts.add(format.label!!)
+                 val fmtLabel = format.label
+                 if (!fmtLabel.isNullOrBlank()) {
+                     parts.add(fmtLabel)
                  }
                  if (format.width > 0 && format.height > 0) {
                      parts.add("${format.width}x${format.height}")

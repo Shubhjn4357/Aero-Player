@@ -520,8 +520,9 @@ class DiscoverRepository {
             }
 
             // 1. Resolve native playable files, subtitles, screenshots & multi-episode packs from Internet Archive
-            if (!current.archiveIdentifier.isNullOrBlank()) {
-                current = enrichFromInternetArchiveMetadata(current, current.archiveIdentifier!!)
+            val archiveId = current.archiveIdentifier
+            if (!archiveId.isNullOrBlank()) {
+                current = enrichFromInternetArchiveMetadata(current, archiveId)
             }
 
             // 2. Confidence-gated external metadata enrichment (Jikan -> TVMaze -> Optional TMDB)

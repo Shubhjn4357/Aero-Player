@@ -572,8 +572,9 @@ private fun buildMediaEntityFromDownload(item: DirectDownloadItem): MediaEntity?
 
 private fun resolveDownloadFolder(item: DirectDownloadItem): String {
     val parsed = Uri.parse(item.localUri)
-    if (parsed.scheme == "file" && !parsed.path.isNullOrBlank()) {
-        val parent = File(parsed.path!!).parentFile
+    val parsedPath = parsed.path
+    if (parsed.scheme == "file" && !parsedPath.isNullOrBlank()) {
+        val parent = File(parsedPath).parentFile
         if (parent != null && parent.exists()) return parent.absolutePath
     }
     return Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath

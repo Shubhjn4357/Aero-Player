@@ -57,9 +57,9 @@ fun MoreTabContent(
         )
     }
 
-    if (activePlaylistStream != null) {
+    activePlaylistStream?.let { streamItem ->
         com.emptysol.aeroplayer.ui.components.StreamPlaylistViewerSheet(
-            streamItem = activePlaylistStream!!,
+            streamItem = streamItem,
             onDismiss = { activePlaylistStream = null },
             onPlayItem = onPlayItem
         )

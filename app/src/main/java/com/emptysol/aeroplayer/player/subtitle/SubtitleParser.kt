@@ -450,8 +450,18 @@ object SubtitleParser {
             }
             val m = SBV_TIME_REGEX.matcher(line)
             if (m.matches()) {
-                val startMs = parseTimecode(m.group(1)!!, m.group(2)!!, m.group(3)!!, m.group(4)!!)
-                val endMs = parseTimecode(m.group(5)!!, m.group(6)!!, m.group(7)!!, m.group(8)!!)
+                val startMs = parseTimecode(
+                    m.group(1).orEmpty(),
+                    m.group(2).orEmpty(),
+                    m.group(3).orEmpty(),
+                    m.group(4).orEmpty()
+                )
+                val endMs = parseTimecode(
+                    m.group(5).orEmpty(),
+                    m.group(6).orEmpty(),
+                    m.group(7).orEmpty(),
+                    m.group(8).orEmpty()
+                )
                 i++
                 val textBuilder = StringBuilder()
                 while (i < lines.size && lines[i].isNotEmpty() && !SBV_TIME_REGEX.matcher(lines[i]).matches()) {

@@ -370,10 +370,36 @@ object NetworkCastScanner {
     }
 }
 
+fun sanitizeDownloadFileName(rawUrl: String, fallbackTimeMs: Long = System.currentTimeMillis()): String {
+    val cleanUrl = rawUrl.trim().substringBefore('#').substringBefore('?')
+    val rawSegment = cleanUrl.substringAfterLast('/', "").trim()
+    val decoded = try {
+        java.net.URLDecoder.decode(rawSegment, "UTF-8")
+    } catch (_: Throwable) {
+        rawSegment
+    }
+    var safe = decoded
+        .replace("..", "_")
+        .replace(Regex("[/\\\\:*?\"<>|\\x00-\\x1F]"), "_")
+        .trim('.', ' ', '_')
+    if (safe.isBlank()) {
+        safe = "download_$fallbackTimeMs"
+    }
+    if (safe.length > 120) {
+        val ext = safe.substringAfterLast('.', "")
+        safe = if (ext.isNotBlank() && ext.length <= 10) {
+            safe.take(120 - ext.length - 1).trimEnd('.') + "." + ext
+        } else {
+            safe.take(120)
+        }
+    }
+    return safe
+}
+
 fun downloadFileFromWeb(context: Context, url: String) {
     try {
         val uri = Uri.parse(url)
-        val fileName = uri.lastPathSegment ?: "download_${System.currentTimeMillis()}"
+        val fileName = sanitizeDownloadFileName(url)
         val request = DownloadManager.Request(uri).apply {
             setTitle(fileName)
             setDescription("Downloading media file")
