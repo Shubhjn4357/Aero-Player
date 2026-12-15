@@ -190,7 +190,7 @@ jobs:
           # Verify compiled APK manifest version matches resolved release version
           AAPT2_BIN=$(find "${ANDROID_HOME}/build-tools" -name "aapt2" 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$AAPT2_BIN" ]; then
-            BADGING=$("$AAPT2_BIN" dump badging "$APK_SRC" | head -n 1)
+            BADGING=$("$AAPT2_BIN" dump badging "$APK_SRC" | sed -n '1p')
             echo "Compiled APK badging: ${BADGING}"
             if [[ "$BADGING" != *"versionName='${EXPECTED_VER}'"* ]] || [[ "$BADGING" != *"versionCode='${EXPECTED_CODE}'"* ]]; then
               echo "ERROR: Compiled APK version mismatch! Expected versionName=${EXPECTED_VER}, versionCode=${EXPECTED_CODE}"

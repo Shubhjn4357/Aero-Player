@@ -116,6 +116,7 @@ app/src/main/java/com/emptysol/aeroplayer/ui/components/StreamPlaylistViewerShee
 app/src/main/java/com/emptysol/aeroplayer/ui/components/UnifiedSubtitleOverlay.kt
 app/src/main/java/com/emptysol/aeroplayer/ui/components/VlcPlayerView.kt
 app/src/main/java/com/emptysol/aeroplayer/ui/navigation/AeroNavigationStack.kt
+app/src/main/java/com/emptysol/aeroplayer/ui/navigation/IntentDeepLinkPolicy.kt
 app/src/main/java/com/emptysol/aeroplayer/ui/screens/AboutScreen.kt
 app/src/main/java/com/emptysol/aeroplayer/ui/screens/AiringScheduleScreen.kt
 app/src/main/java/com/emptysol/aeroplayer/ui/screens/CatalogExplorerSheet.kt
