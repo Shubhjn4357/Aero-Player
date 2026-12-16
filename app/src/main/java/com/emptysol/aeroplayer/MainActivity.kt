@@ -670,10 +670,9 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                 val enteringPlayer = targetState == com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER
                 val exitingPlayer = initialState == com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER
                 when {
-                    // Avoid scaleIn/scaleOut RenderNode transforms around active SurfaceView/TextureView hosts
+                    // Never wrap SurfaceView/TextureView PlayerScreen hosts inside alpha fade RenderNodes
                     enteringPlayer || exitingPlayer -> {
-                        fadeIn(animationSpec = androidx.compose.animation.core.tween(160))
-                            .togetherWith(fadeOut(animationSpec = androidx.compose.animation.core.tween(130)))
+                        EnterTransition.None.togetherWith(ExitTransition.None)
                     }
                     else -> {
                         fadeIn(animationSpec = androidx.compose.animation.core.tween(150))

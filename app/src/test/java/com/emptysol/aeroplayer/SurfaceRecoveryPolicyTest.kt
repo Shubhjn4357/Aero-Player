@@ -92,4 +92,129 @@ class SurfaceRecoveryPolicyTest {
             )
         )
     }
+
+    @Test
+    fun evaluateMidPlaybackFrameFreeze_detectsFrozenFramesWhileClockAdvances() {
+        var state = PlaybackReliabilityPolicy.VideoFrameFreezeState()
+
+        // Baseline sample at 10s with 240 rendered frames
+        val t0 = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = state,
+            isVideo = true,
+            playAsAudioOnly = false,
+            isPlaying = true,
+            isBuffering = false,
+            hasActiveVideoTrack = true,
+            isSurfaceAttachedAndValid = true,
+            positionMs = 10_000L,
+            renderedFrameCount = 240L,
+            nowWallMs = 1_000L
+        )
+        org.junit.Assert.assertFalse(t0.isFrozen)
+        state = t0.nextState
+
+        // Healthy frame advance -> clears freeze streak and confirms live progress
+        val t1 = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = state,
+            isVideo = true,
+            playAsAudioOnly = false,
+            isPlaying = true,
+            isBuffering = false,
+            hasActiveVideoTrack = true,
+            isSurfaceAttachedAndValid = true,
+            positionMs = 11_500L,
+            renderedFrameCount = 276L,
+            nowWallMs = 2_500L
+        )
+        org.junit.Assert.assertFalse(t1.isFrozen)
+        org.junit.Assert.assertTrue(t1.hasLiveFrameProgress)
+        state = t1.nextState
+
+        // Tick 1 of freeze: clock advances to 13.0s, renderedFrameCount stays 276
+        val freezeTick1 = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = state,
+            isVideo = true,
+            playAsAudioOnly = false,
+            isPlaying = true,
+            isBuffering = false,
+            hasActiveVideoTrack = true,
+            isSurfaceAttachedAndValid = true,
+            positionMs = 13_000L,
+            renderedFrameCount = 276L,
+            nowWallMs = 4_000L
+        )
+        org.junit.Assert.assertFalse(freezeTick1.isFrozen)
+        state = freezeTick1.nextState
+
+        // Tick 2 of freeze: clock advances to 14.5s, renderedFrameCount still 276 -> frozen!
+        val freezeTick2 = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = state,
+            isVideo = true,
+            playAsAudioOnly = false,
+            isPlaying = true,
+            isBuffering = false,
+            hasActiveVideoTrack = true,
+            isSurfaceAttachedAndValid = true,
+            positionMs = 14_500L,
+            renderedFrameCount = 276L,
+            nowWallMs = 5_500L
+        )
+        org.junit.Assert.assertTrue(freezeTick2.isFrozen)
+    }
+
+    @Test
+    fun evaluateMidPlaybackFrameFreeze_resetsOnPauseBufferingAndBackwardSeek() {
+        val frozenTick1 = PlaybackReliabilityPolicy.VideoFrameFreezeState(
+            lastSampleWallMs = 4_000L,
+            lastPositionMs = 13_000L,
+            lastRenderedFrameCount = 276L,
+            frozenTickCount = 1
+        )
+
+        val paused = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = frozenTick1,
+            isVideo = true,
+            playAsAudioOnly = false,
+            isPlaying = false,
+            isBuffering = false,
+            hasActiveVideoTrack = true,
+            isSurfaceAttachedAndValid = true,
+            positionMs = 13_000L,
+            renderedFrameCount = 276L,
+            nowWallMs = 5_500L
+        )
+        org.junit.Assert.assertFalse(paused.isFrozen)
+        assertEquals(0, paused.nextState.frozenTickCount)
+
+        val backwardSeek = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = frozenTick1,
+            isVideo = true,
+            playAsAudioOnly = false,
+            isPlaying = true,
+            isBuffering = false,
+            hasActiveVideoTrack = true,
+            isSurfaceAttachedAndValid = true,
+            positionMs = 5_000L,
+            renderedFrameCount = 276L,
+            nowWallMs = 5_500L
+        )
+        org.junit.Assert.assertFalse(backwardSeek.isFrozen)
+        assertEquals(0, backwardSeek.nextState.frozenTickCount)
+    }
+
+    @Test
+    fun buildResilientLibVlcOptions_andForceSoftwareFlag_workTogether() {
+        val swOpts = PlaybackReliabilityPolicy.buildResilientLibVlcOptions(
+            forceSoftwareDecoder = true,
+            subtitleEncoding = "UTF-8"
+        )
+        org.junit.Assert.assertTrue(swOpts.contains("--codec=avcodec,all"))
+        org.junit.Assert.assertTrue(swOpts.contains("--no-mediacodec-dr"))
+        org.junit.Assert.assertFalse(
+            PlaybackReliabilityPolicy.shouldUseVlcHardwareDecoding(
+                hwAccelerationPref = "Auto",
+                forceSoftwareFallback = true
+            )
+        )
+    }
 }

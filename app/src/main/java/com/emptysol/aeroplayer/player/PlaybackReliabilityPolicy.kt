@@ -64,6 +64,7 @@ object PlaybackReliabilityPolicy {
         options.add("--avcodec-threads=0")
         if (forceSoftwareDecoder) {
             options.add("--codec=avcodec,all")
+            options.add("--no-mediacodec-dr")
         }
         options.add("--no-sub-autodetect-file")
         val encoding = if (subtitleEncoding.isBlank()) "UTF-8" else subtitleEncoding
@@ -124,6 +125,111 @@ object PlaybackReliabilityPolicy {
         REBIND_SURFACE,
         RESET_ENGINE_SOFTWARE,
         SWITCH_FALLBACK_ENGINE
+    }
+
+    /**
+     * Tracks mid-playback frame progression so frozen frames (audio/position advancing while
+     * rendered video frames stay stuck) are caught even after frame 1 originally painted.
+     */
+    data class VideoFrameFreezeState(
+        val lastSampleWallMs: Long = 0L,
+        val lastPositionMs: Long = -1L,
+        val lastRenderedFrameCount: Long = -1L,
+        val frozenTickCount: Int = 0
+    )
+
+    data class FrameFreezeEvaluation(
+        val isFrozen: Boolean,
+        val hasLiveFrameProgress: Boolean,
+        val nextState: VideoFrameFreezeState
+    )
+
+    fun evaluateMidPlaybackFrameFreeze(
+        state: VideoFrameFreezeState,
+        isVideo: Boolean,
+        playAsAudioOnly: Boolean,
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+        hasActiveVideoTrack: Boolean,
+        isSurfaceAttachedAndValid: Boolean,
+        positionMs: Long,
+        renderedFrameCount: Long,
+        nowWallMs: Long,
+        requiredFrozenTicks: Int = 2
+    ): FrameFreezeEvaluation {
+        if (!isVideo || playAsAudioOnly || !isPlaying || isBuffering || !hasActiveVideoTrack) {
+            return FrameFreezeEvaluation(
+                isFrozen = false,
+                hasLiveFrameProgress = false,
+                nextState = VideoFrameFreezeState()
+            )
+        }
+
+        if (state.lastSampleWallMs <= 0L || state.lastPositionMs < 0L || renderedFrameCount < state.lastRenderedFrameCount) {
+            return FrameFreezeEvaluation(
+                isFrozen = false,
+                hasLiveFrameProgress = renderedFrameCount > 0L && isSurfaceAttachedAndValid,
+                nextState = VideoFrameFreezeState(
+                    lastSampleWallMs = nowWallMs,
+                    lastPositionMs = positionMs,
+                    lastRenderedFrameCount = renderedFrameCount,
+                    frozenTickCount = 0
+                )
+            )
+        }
+
+        // If position jumped backwards (user scrubbed/looped), reset baseline cleanly
+        if (positionMs + 250L < state.lastPositionMs) {
+            return FrameFreezeEvaluation(
+                isFrozen = false,
+                hasLiveFrameProgress = false,
+                nextState = VideoFrameFreezeState(
+                    lastSampleWallMs = nowWallMs,
+                    lastPositionMs = positionMs,
+                    lastRenderedFrameCount = renderedFrameCount,
+                    frozenTickCount = 0
+                )
+            )
+        }
+
+        if (renderedFrameCount > state.lastRenderedFrameCount && isSurfaceAttachedAndValid) {
+            return FrameFreezeEvaluation(
+                isFrozen = false,
+                hasLiveFrameProgress = true,
+                nextState = VideoFrameFreezeState(
+                    lastSampleWallMs = nowWallMs,
+                    lastPositionMs = positionMs,
+                    lastRenderedFrameCount = renderedFrameCount,
+                    frozenTickCount = 0
+                )
+            )
+        }
+
+        val wallDelta = nowWallMs - state.lastSampleWallMs
+        val posDelta = positionMs - state.lastPositionMs
+
+        // If playback clock is not advancing yet (still buffering/seeking), wait without counting as frozen
+        if (wallDelta < 1200L || posDelta < 800L) {
+            return FrameFreezeEvaluation(
+                isFrozen = false,
+                hasLiveFrameProgress = false,
+                nextState = state
+            )
+        }
+
+        val newStreak = state.frozenTickCount + 1
+        val effectiveThreshold = if (!isSurfaceAttachedAndValid) 1 else requiredFrozenTicks.coerceAtLeast(1)
+        val frozen = newStreak >= effectiveThreshold
+        return FrameFreezeEvaluation(
+            isFrozen = frozen,
+            hasLiveFrameProgress = false,
+            nextState = VideoFrameFreezeState(
+                lastSampleWallMs = nowWallMs,
+                lastPositionMs = positionMs,
+                lastRenderedFrameCount = renderedFrameCount,
+                frozenTickCount = newStreak
+            )
+        )
     }
 
     /**

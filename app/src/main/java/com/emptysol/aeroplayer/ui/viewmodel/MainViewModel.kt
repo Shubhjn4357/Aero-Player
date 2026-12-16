@@ -245,6 +245,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .setEnableAudioFloatOutput(false)
 
             if (effectivePreferSoftware) {
+                renderersFactory.forceDisableMediaCodecAsynchronousQueueing()
                 renderersFactory.setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
                     val allCodecs = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT
                         .getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)

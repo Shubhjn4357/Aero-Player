@@ -308,6 +308,12 @@ class VlcPlayerWrapper(private val context: Context) {
     @Volatile
     private var forceSoftwareDecoderMode: Boolean = false
 
+    val isSoftwareDecoderForced: Boolean
+        get() = forceSoftwareDecoderMode
+
+    @Volatile
+    private var currentMediaPath: String? = null
+
     @Volatile
     private var lastAttachedUseTextureView: Boolean = true
 
@@ -497,6 +503,7 @@ class VlcPlayerWrapper(private val context: Context) {
                     MediaPlayer.Event.Stopped -> {
                         isPlaying = false
                         isBuffering = false
+                        activeVoutCount = 0
                         onIsPlayingChanged?.invoke(false)
                         onBufferingChanged?.invoke(false)
                         onPlaybackStateChanged?.invoke(false, false)
@@ -568,6 +575,7 @@ class VlcPlayerWrapper(private val context: Context) {
                     MediaPlayer.Event.EndReached -> {
                         isPlaying = false
                         isBuffering = false
+                        activeVoutCount = 0
                         if (isSwitchingMedia || activeEventSessionToken != mediaSessionToken.get()) {
                             return@setEventListener
                         }
@@ -582,16 +590,19 @@ class VlcPlayerWrapper(private val context: Context) {
                         android.util.Log.e("VLC_ERROR", "LibVLC encountered a critical playback error for uri: $currentPlayingUri")
                         isPlaying = false
                         isBuffering = false
+                        activeVoutCount = 0
                         onIsPlayingChanged?.invoke(false)
                         onBufferingChanged?.invoke(false)
                         val currentUri = currentPlayingUri
                         if (!hasRetriedWithSoftwareDecoder && currentUri != null) {
                             hasRetriedWithSoftwareDecoder = true
+                            forceSoftwareDecoderMode = true
                             Log.w(TAG, "LibVLC encountered an error with hardware acceleration, falling back to software decoding")
+                            val savedPath = currentMediaPath
                             playerScope.launch(Dispatchers.IO) {
                                 playMediaUriInternal(
                                     uriString = currentUri,
-                                    path = null,
+                                    path = savedPath,
                                     hardwareAccelerated = false,
                                     initialSeekMs = currentPositionMs.coerceAtLeast(pendingInitialSeekMs),
                                     subtitleSizeSp = currentSubtitleSizeSp,
@@ -759,6 +770,26 @@ class VlcPlayerWrapper(private val context: Context) {
     }
 
     /**
+     * Reads LibVLC's live displayed-picture / decoded-video progress counter safely,
+     * releasing the acquired native IMedia reference on every call.
+     */
+    fun getRenderedVideoFrameCount(): Long {
+        val player = mediaPlayer ?: return 0L
+        return try {
+            val media = player.media ?: return 0L
+            try {
+                val stats = media.stats ?: return 0L
+                val displayed = stats.displayedPictures.toLong()
+                if (displayed > 0L) displayed else stats.decodedVideo.toLong().coerceAtLeast(0L)
+            } finally {
+                media.release()
+            }
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    /**
      * Cleanly detaches both VLCVideoLayout and raw SurfaceView attachments and resets vout tracking.
      */
     fun detachAllViews() {
@@ -886,7 +917,24 @@ class VlcPlayerWrapper(private val context: Context) {
                 } catch (_: Exception) {}
                 return
             }
+
+            // Do not bind LibVLC's vlcVout to an unattached 0x0 VLCVideoLayout (onLayoutAttachedToWindow will attach once in Window)
+            if (!layout.isAttachedToWindow) {
+                if (previousLayout !== layout && player.vlcVout.areViewsAttached()) {
+                    player.detachViews()
+                    if (player.vlcVout.areViewsAttached()) {
+                        player.vlcVout.detachViews()
+                    }
+                }
+                return
+            }
+
+            val swappedHostWhilePlaying = isPlaying && previousLayout != null &&
+                (previousLayout !== layout || previousUseTexture != useTextureView)
             if (player.vlcVout.areViewsAttached()) {
+                if (swappedHostWhilePlaying) {
+                    try { player.setVideoTrackEnabled(false) } catch (_: Exception) {}
+                }
                 player.detachViews()
                 if (player.vlcVout.areViewsAttached()) {
                     player.vlcVout.detachViews()
@@ -897,6 +945,13 @@ class VlcPlayerWrapper(private val context: Context) {
                 player.setVideoTrackEnabled(true)
                 player.updateVideoSurfaces()
             } catch (_: Exception) {}
+            if (swappedHostWhilePlaying && currentPositionMs > 0L) {
+                layout.postDelayed({
+                    if (attachedLayout === layout && isPlaying && hasActiveVideoTrack() && activeVoutCount <= 0) {
+                        refreshVideoSurfaceAndKickIfNeeded()
+                    }
+                }, 140L)
+            }
             layout.post {
                 layout.requestLayout()
                 layout.invalidate()
@@ -908,12 +963,28 @@ class VlcPlayerWrapper(private val context: Context) {
 
     fun onLayoutAttachedToWindow(layout: VLCVideoLayout, useTextureView: Boolean) {
         try {
-            if (attachedLayout !== layout) {
-                attachLayout(layout, useTextureView = useTextureView)
-                return
-            }
-            val player = mediaPlayer ?: return
-            if (!player.vlcVout.areViewsAttached()) {
+            val previousLayout = attachedLayout
+            attachedLayout = layout
+            lastAttachedUseTextureView = useTextureView
+            val player = mediaPlayer ?: run {
+                initLibVlcSync()
+                mediaPlayer
+            } ?: return
+
+            val needsAttach = !player.vlcVout.areViewsAttached() ||
+                previousLayout !== layout ||
+                !isVideoSurfaceAttachedAndValid()
+            if (needsAttach) {
+                val swappedWhilePlaying = isPlaying && hasActiveVideoTrack()
+                if (player.vlcVout.areViewsAttached()) {
+                    if (swappedWhilePlaying) {
+                        try { player.setVideoTrackEnabled(false) } catch (_: Exception) {}
+                    }
+                    player.detachViews()
+                    if (player.vlcVout.areViewsAttached()) {
+                        player.vlcVout.detachViews()
+                    }
+                }
                 player.attachViews(layout, null, true, useTextureView)
             }
             player.setVideoTrackEnabled(true)
@@ -1016,6 +1087,10 @@ class VlcPlayerWrapper(private val context: Context) {
                 while (!isVideoSurfaceAttachedAndValid() && waited < 550L) {
                     kotlinx.coroutines.delay(35L)
                     waited += 35L
+                }
+                val forceTrackRebind = isPlaying && hasActiveVideoTrack() && (activeVoutCount <= 0 || !isVideoSurfaceAttachedAndValid())
+                if (forceTrackRebind) {
+                    try { player.setVideoTrackEnabled(false) } catch (_: Exception) {}
                 }
                 attachAvailableSurfaceOnMain(player)
                 if (kickSeekOnResume) {
@@ -1248,6 +1323,7 @@ class VlcPlayerWrapper(private val context: Context) {
             lastSeekTargetMs = if (initialSeekMs > 0L) initialSeekMs else -1L
             lastSeekTimestampMs = if (initialSeekMs > 0L) android.os.SystemClock.elapsedRealtime() else 0L
             currentPlayingUri = uriString
+            currentMediaPath = path
             pendingInitialSeekMs = initialSeekMs
             targetAudioTrackId = initialAudioTrackId
             targetSubtitleTrackId = initialSubtitleTrackId

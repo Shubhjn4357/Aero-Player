@@ -250,16 +250,24 @@ fun PlayerScreen(
 
     val bindExoPlayerView: (PlayerView, Boolean) -> Unit = { pv, forceReattach ->
         try {
-            if (android.os.Build.VERSION.SDK_INT >= 34) {
+            if (android.os.Build.VERSION.SDK_INT >= 34 && pv.videoSurfaceView is android.view.SurfaceView) {
                 pv.setEnableComposeSurfaceSyncWorkaround(true)
             }
-            pv.setKeepContentOnPlayerReset(true)
+            pv.setKeepContentOnPlayerReset(false)
             val surfaceWasCleared = viewModel.isExoSurfaceCleared
             if (forceReattach || surfaceWasCleared) {
                 if (pv.player === exoPlayer) {
                     pv.player = null
                 }
                 pv.player = exoPlayer
+                when (val sv = pv.videoSurfaceView) {
+                    is android.view.SurfaceView -> if (sv.holder?.surface?.isValid == true) {
+                        exoPlayer.setVideoSurfaceView(sv)
+                    }
+                    is android.view.TextureView -> if (sv.isAvailable) {
+                        exoPlayer.setVideoTextureView(sv)
+                    }
+                }
                 viewModel.isExoSurfaceCleared = false
             } else if (pv.player !== exoPlayer) {
                 pv.player = exoPlayer
@@ -267,6 +275,45 @@ fun PlayerScreen(
             pv.onResume()
             pv.requestLayout()
         } catch (_: Throwable) {}
+    }
+
+    val latestBindExoPlayerView by rememberUpdatedState(bindExoPlayerView)
+    val latestIsExoSurfaceHealthy by rememberUpdatedState(isExoSurfaceHealthy)
+    val latestExoPlayer by rememberUpdatedState(exoPlayer)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+
+    val installExoViewSurfaceListeners: (PlayerView) -> Unit = { pv ->
+        if (pv.getTag(TAG_EXO_SURFACE_LISTENER) != true) {
+            pv.setTag(TAG_EXO_SURFACE_LISTENER, true)
+            pv.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: android.view.View) {
+                    v.post {
+                        if (activePlayerViewRef === pv && latestEffectiveEngine == "ExoPlayer") {
+                            if (pv.player !== latestExoPlayer || !latestIsExoSurfaceHealthy()) {
+                                latestBindExoPlayerView(pv, true)
+                            }
+                        }
+                    }
+                }
+
+                override fun onViewDetachedFromWindow(v: android.view.View) = Unit
+            })
+            pv.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                val w = right - left
+                val h = bottom - top
+                val oldW = oldRight - oldLeft
+                val oldH = oldBottom - oldTop
+                if (w > 0 && h > 0 && (oldW <= 0 || oldH <= 0)) {
+                    pv.post {
+                        if (activePlayerViewRef === pv && latestEffectiveEngine == "ExoPlayer") {
+                            if (pv.player !== latestExoPlayer || (!latestIsExoSurfaceHealthy() && latestIsPlaying)) {
+                                latestBindExoPlayerView(pv, true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Forces PlayerView to detach and re-attach its SurfaceView/TextureView to ExoPlayer.
@@ -680,6 +727,7 @@ fun PlayerScreen(
         isNewSession = false
         if (viewModel.lastLoadedPlayerUri != activeMediaItem.uriString || viewModel.lastLoadedEngineType != effectiveEngine) {
             hasRenderedFirstVideoFrame = false
+            blackScreenRecoveryStage = 0
         }
 
         // Determine seek start point: if engine switched mid-playback, seamlessly continue from last pos
@@ -939,7 +987,7 @@ fun PlayerScreen(
                         subtitleBgOpacity = if (prefs.subtitleBackgroundEnabled) 0.8f else 0.0f,
                         subtitleFontStyle = if (prefs.subtitleBold) "Bold" else prefs.subtitleFontStyle,
                         hardwareAccelerated = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy
-                            .shouldUseVlcHardwareDecoding(prefs.hwAcceleration)
+                            .shouldUseVlcHardwareDecoding(prefs.hwAcceleration, vlcPlayer.isSoftwareDecoderForced)
                     )
                     // Strict mutual exclusion between LibVLC native SPU and UnifiedSubtitleOverlay to eliminate double subtitles
                     if (isIdxBitmapExternal) {
@@ -1091,8 +1139,9 @@ fun PlayerScreen(
         }
     }
 
-    // Continuous Video Surface Health Guard: catches black screens caused when video/audio timer
-    // keeps advancing while PlayerView / VLCVideoLayout lost its surface or rendered zero video frames.
+    // Continuous Video Surface Health & Frame-Freeze Guard: catches BOTH black screens
+    // (detached surface / zero rendered frames) AND mid-playback frame freezes (audio/clock
+    // advancing while rendered video frame count stops progressing).
     LaunchedEffect(
         activeMediaItem.uriString,
         effectiveEngine,
@@ -1102,28 +1151,77 @@ fun PlayerScreen(
         activePlayerViewRef
     ) {
         if (!activeMediaItem.isVideo || playAsAudioOnly || !isPlaying) return@LaunchedEffect
+        var freezeState = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.VideoFrameFreezeState()
         while (true) {
             kotlinx.coroutines.delay(1500L)
-            if (!isPlaying || playbackErrorMsg != null) continue
+            if (!isPlaying || playbackErrorMsg != null) {
+                freezeState = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.VideoFrameFreezeState()
+                continue
+            }
+            val nowWallMs = android.os.SystemClock.elapsedRealtime()
             if (effectiveEngine == "ExoPlayer") {
                 val pv = activePlayerViewRef
-                if (pv != null && (pv.player !== exoPlayer || viewModel.isExoSurfaceCleared)) {
-                    android.util.Log.w("PlayerScreen", "Surface health guard: rebinding cleared/detached Exo PlayerView")
+                if (pv != null && (pv.player !== exoPlayer || viewModel.isExoSurfaceCleared || !isExoSurfaceHealthy())) {
+                    android.util.Log.w("PlayerScreen", "Surface health guard: rebinding cleared/unhealthy Exo PlayerView")
                     bindExoPlayerView(pv, true)
                 }
-                val renderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-                if (exoPlayer.isPlaying && exoPlayer.currentPosition > 2200L && exoPlayer.videoFormat != null && renderedFrames == 0) {
+                val renderedFrames = (exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0).toLong()
+                val hasActiveVideo = exoPlayer.videoFormat != null
+                if (exoPlayer.isPlaying && exoPlayer.currentPosition > 2200L && hasActiveVideo && renderedFrames == 0L) {
                     hasRenderedFirstVideoFrame = false
                 }
+                val eval = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+                    state = freezeState,
+                    isVideo = activeMediaItem.isVideo,
+                    playAsAudioOnly = playAsAudioOnly,
+                    isPlaying = exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY,
+                    isBuffering = isBuffering || exoPlayer.playbackState == Player.STATE_BUFFERING,
+                    hasActiveVideoTrack = hasActiveVideo,
+                    isSurfaceAttachedAndValid = isExoSurfaceHealthy(),
+                    positionMs = exoPlayer.currentPosition,
+                    renderedFrameCount = renderedFrames,
+                    nowWallMs = nowWallMs
+                )
+                freezeState = eval.nextState
+                if (eval.hasLiveFrameProgress) {
+                    hasRenderedFirstVideoFrame = true
+                    if (blackScreenRecoveryStage != 0) blackScreenRecoveryStage = 0
+                } else if (eval.isFrozen) {
+                    android.util.Log.w("PlayerScreen", "ExoPlayer mid-playback frame freeze detected at ${exoPlayer.currentPosition}ms (frames=$renderedFrames)")
+                    hasRenderedFirstVideoFrame = false
+                    freezeState = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.VideoFrameFreezeState()
+                }
             } else {
-                if (vlcPlayer.isPlaying && vlcPlayer.hasActiveVideoTrack()) {
-                    if (!vlcPlayer.isVideoSurfaceAttachedAndValid()) {
-                        android.util.Log.w("PlayerScreen", "Surface health guard: rebinding invalid/detached LibVLC layout")
-                        hasRenderedFirstVideoFrame = false
-                        vlcPlayer.refreshVideoSurfaceAndKickIfNeeded()
-                    } else if (vlcPlayer.activeVoutCount <= 0 && vlcPlayer.currentPositionMs > 1800L) {
-                        hasRenderedFirstVideoFrame = false
-                    }
+                val hasActiveVideo = vlcPlayer.hasActiveVideoTrack()
+                val surfaceValid = vlcPlayer.isVideoSurfaceAttachedAndValid()
+                if (vlcPlayer.isPlaying && hasActiveVideo && !surfaceValid) {
+                    android.util.Log.w("PlayerScreen", "Surface health guard: rebinding invalid/detached LibVLC layout")
+                    hasRenderedFirstVideoFrame = false
+                    vlcPlayer.refreshVideoSurfaceAndKickIfNeeded()
+                } else if (vlcPlayer.isPlaying && hasActiveVideo && vlcPlayer.activeVoutCount <= 0 && vlcPlayer.currentPositionMs > 1800L) {
+                    hasRenderedFirstVideoFrame = false
+                }
+                val renderedFrames = vlcPlayer.getRenderedVideoFrameCount()
+                val eval = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+                    state = freezeState,
+                    isVideo = activeMediaItem.isVideo,
+                    playAsAudioOnly = playAsAudioOnly,
+                    isPlaying = vlcPlayer.isPlaying,
+                    isBuffering = isBuffering || vlcPlayer.isBuffering,
+                    hasActiveVideoTrack = hasActiveVideo,
+                    isSurfaceAttachedAndValid = surfaceValid && vlcPlayer.activeVoutCount > 0,
+                    positionMs = vlcPlayer.currentPositionMs,
+                    renderedFrameCount = renderedFrames,
+                    nowWallMs = nowWallMs
+                )
+                freezeState = eval.nextState
+                if (eval.hasLiveFrameProgress && vlcPlayer.activeVoutCount > 0) {
+                    hasRenderedFirstVideoFrame = true
+                    if (blackScreenRecoveryStage != 0) blackScreenRecoveryStage = 0
+                } else if (eval.isFrozen) {
+                    android.util.Log.w("PlayerScreen", "LibVLC mid-playback frame freeze detected at ${vlcPlayer.currentPositionMs}ms (frames=$renderedFrames)")
+                    hasRenderedFirstVideoFrame = false
+                    freezeState = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.VideoFrameFreezeState()
                 }
             }
         }
@@ -1234,12 +1332,17 @@ fun PlayerScreen(
                     blackScreenRecoveryStage = 2
                     android.util.Log.w("PlayerScreen", "VLC black-screen watchdog Stage 1: resetting LibVLC in software decoder mode at ${resumePos}ms")
                     vlcPlayer.resetEngine(forceSoftwareDecoding = true)
+                    val vlcRecoverySubTrack = if (!subEngineState.isEnabled || (viewModel.subtitleEngine.hasParsedCues() && !subEngineState.isBitmapSubtitleActive)) -1 else -2
                     vlcPlayer.loadMedia(
                         uriString = activeMediaItem.uriString,
                         path = activeMediaItem.path,
                         hardwareAccelerated = false,
-                        initialSeekMs = resumePos
+                        initialSeekMs = resumePos,
+                        initialSubtitleTrackId = vlcRecoverySubTrack
                     )
+                    if (vlcRecoverySubTrack == -1) {
+                        vlcPlayer.disableInternalSpu()
+                    }
                 }
                 com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.SurfaceRecoveryAction.SWITCH_FALLBACK_ENGINE -> {
                     blackScreenRecoveryStage = 3
@@ -2867,6 +2970,7 @@ fun PlayerScreen(
                                             keepScreenOn = true
                                             setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                                             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                                            installExoViewSurfaceListeners(this)
                                             bindExoPlayerView(this, false)
                                             layoutParams = FrameLayout.LayoutParams(
                                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2884,6 +2988,7 @@ fun PlayerScreen(
                                         if (activePlayerViewRef !== view) {
                                             activePlayerViewRef = view
                                         }
+                                        installExoViewSurfaceListeners(view)
                                         bindExoPlayerView(view, false)
                                         if (view.resizeMode != resizeMode) {
                                             view.resizeMode = resizeMode
@@ -2896,11 +3001,18 @@ fun PlayerScreen(
                                         }
                                     },
                                     onRelease = { view ->
+                                        val replacementHost = activePlayerViewRef?.takeIf { it !== view }
                                         if (view.player === exoPlayer) {
                                             view.player = null
                                         }
                                         if (activePlayerViewRef === view) {
                                             activePlayerViewRef = null
+                                        } else {
+                                            replacementHost?.post {
+                                                if (activePlayerViewRef === replacementHost && latestEffectiveEngine == "ExoPlayer") {
+                                                    latestBindExoPlayerView(replacementHost, true)
+                                                }
+                                            }
                                         }
                                     },
                                     modifier = Modifier.fillMaxSize()
@@ -3491,6 +3603,7 @@ fun PlayerScreen(
                                         keepScreenOn = true
                                         setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                                        installExoViewSurfaceListeners(this)
                                         bindExoPlayerView(this, false)
                                         this.resizeMode = exoResizeMode
                                         layoutParams = FrameLayout.LayoutParams(
@@ -3532,6 +3645,7 @@ fun PlayerScreen(
                                     if (activePlayerViewRef !== view) {
                                         activePlayerViewRef = view
                                     }
+                                    installExoViewSurfaceListeners(view)
                                     bindExoPlayerView(view, false)
                                     if (view.resizeMode != exoResizeMode) {
                                         view.resizeMode = exoResizeMode
@@ -3572,11 +3686,18 @@ fun PlayerScreen(
                                     }
                                 },
                                 onRelease = { view ->
+                                    val replacementHost = activePlayerViewRef?.takeIf { it !== view }
                                     if (view.player === exoPlayer) {
                                         view.player = null
                                     }
                                     if (activePlayerViewRef === view) {
                                         activePlayerViewRef = null
+                                    } else {
+                                        replacementHost?.post {
+                                            if (activePlayerViewRef === replacementHost && latestEffectiveEngine == "ExoPlayer") {
+                                                latestBindExoPlayerView(replacementHost, true)
+                                            }
+                                        }
                                     }
                                 },
                                 modifier = Modifier.fillMaxSize()
@@ -10062,6 +10183,7 @@ fun parseMediaUri(uriString: String): android.net.Uri {
 
 private const val TAG_SUBTITLE_STYLE_HASH = 0x7F0A0FFF
 private const val TAG_ASPECT_RATIO_OVERRIDE = 0x7F0A0FFE
+private const val TAG_EXO_SURFACE_LISTENER = 0x7F0A0FFD
 
 fun applySubtitleStyleToPlayerView(
     view: androidx.media3.ui.PlayerView,

@@ -41,8 +41,6 @@ fun VlcPlayerView(
     // Key by (vlcPlayer, useTextureView) so toggling between TextureView and SurfaceView
     // cleanly swaps in a fresh VLCVideoLayout instead of inflating both ViewStubs into one host.
     key(vlcPlayer, useTextureView) {
-        var boundLayout by remember { mutableStateOf<VLCVideoLayout?>(null) }
-
         AndroidView(
             factory = { context ->
                 VLCVideoLayout(context).apply {
@@ -51,7 +49,6 @@ fun VlcPlayerView(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                    boundLayout = this
                     vlcPlayer.attachLayout(this, useTextureView = latestUseTextureView)
                     vlcPlayer.setAspectRatio(latestAspectRatio)
                     vlcPlayer.setScale(latestScale)
@@ -71,7 +68,7 @@ fun VlcPlayerView(
                         val h = bottom - top
                         val oldW = oldRight - oldLeft
                         val oldH = oldBottom - oldTop
-                        if (w > 0 && h > 0 && (w != oldW || h != oldH)) {
+                        if (w > 0 && h > 0 && (w != oldW || h != oldH || !vlcPlayer.isVideoSurfaceAttachedAndValid())) {
                             if (oldW <= 0 || oldH <= 0 || vlcPlayer.activeVoutCount <= 0 || !vlcPlayer.isVideoSurfaceAttachedAndValid()) {
                                 post {
                                     vlcPlayer.onLayoutAttachedToWindow(this@apply, latestUseTextureView)
@@ -84,9 +81,6 @@ fun VlcPlayerView(
                 }
             },
             update = { layout ->
-                if (boundLayout !== layout) {
-                    boundLayout = layout
-                }
                 if (!vlcPlayer.isLayoutAttached(layout, useTextureView = latestUseTextureView)) {
                     vlcPlayer.attachLayout(layout, useTextureView = latestUseTextureView)
                     vlcPlayer.setAspectRatio(latestAspectRatio)
@@ -95,21 +89,8 @@ fun VlcPlayerView(
             },
             onRelease = { layout ->
                 vlcPlayer.detachLayout(layout)
-                if (boundLayout === layout) {
-                    boundLayout = null
-                }
             },
             modifier = modifier
         )
-
-        DisposableEffect(vlcPlayer, useTextureView) {
-            onDispose {
-                val layoutToDetach = boundLayout
-                if (layoutToDetach != null) {
-                    vlcPlayer.detachLayout(layoutToDetach)
-                    boundLayout = null
-                }
-            }
-        }
     }
 }
