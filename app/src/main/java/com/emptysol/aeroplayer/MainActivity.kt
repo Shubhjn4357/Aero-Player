@@ -672,11 +672,11 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
                 when {
                     // Never wrap SurfaceView/TextureView PlayerScreen hosts inside alpha fade RenderNodes
                     enteringPlayer || exitingPlayer -> {
-                        EnterTransition.None.togetherWith(ExitTransition.None)
+                        EnterTransition.None.togetherWith(ExitTransition.None) using null
                     }
                     else -> {
                         fadeIn(animationSpec = androidx.compose.animation.core.tween(150))
-                            .togetherWith(fadeOut(animationSpec = androidx.compose.animation.core.tween(110)))
+                            .togetherWith(fadeOut(animationSpec = androidx.compose.animation.core.tween(110))) using null
                     }
                 }
             },

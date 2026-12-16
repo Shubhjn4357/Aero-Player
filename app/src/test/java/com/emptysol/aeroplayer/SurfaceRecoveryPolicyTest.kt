@@ -217,4 +217,51 @@ class SurfaceRecoveryPolicyTest {
             )
         )
     }
+
+    @Test
+    fun zeroCopySurfaceHysteresis_preventsSurfaceViewThrashingDuringZoom() {
+        // Active zoom drops immediately to TextureView
+        val scaled = com.emptysol.aeroplayer.player.ZeroCopySurfacePolicy.shouldUseZeroCopySurfaceWithHysteresis(
+            preferenceEnabled = true,
+            videoScale = 1.05f,
+            rotateAngle = 0f,
+            hasActiveColorGrading = false,
+            isPipOrPopup = false,
+            isZoomGestureActive = true,
+            currentlyUsingZeroCopy = true
+        )
+        org.junit.Assert.assertFalse(scaled)
+
+        // Slight return near 1.01f while zoom gesture is still active stays on TextureView (no thrash)
+        val jitterDuringZoom = com.emptysol.aeroplayer.player.ZeroCopySurfacePolicy.shouldUseZeroCopySurfaceWithHysteresis(
+            preferenceEnabled = true,
+            videoScale = 1.01f,
+            rotateAngle = 0f,
+            hasActiveColorGrading = false,
+            isPipOrPopup = false,
+            isZoomGestureActive = true,
+            currentlyUsingZeroCopy = false
+        )
+        org.junit.Assert.assertFalse(jitterDuringZoom)
+
+        // Only restores zero-copy SurfaceView once gesture finishes cleanly near 1.0x
+        val settled = com.emptysol.aeroplayer.player.ZeroCopySurfacePolicy.shouldUseZeroCopySurfaceWithHysteresis(
+            preferenceEnabled = true,
+            videoScale = 1.0f,
+            rotateAngle = 0f,
+            hasActiveColorGrading = false,
+            isPipOrPopup = false,
+            isZoomGestureActive = false,
+            currentlyUsingZeroCopy = false
+        )
+        org.junit.Assert.assertTrue(settled)
+    }
+
+    @Test
+    fun aeroStreamHttpClientHolder_reusesSingletonPool() {
+        val c1 = com.emptysol.aeroplayer.player.AeroStreamHttpClientHolder.client
+        val c2 = com.emptysol.aeroplayer.player.AeroStreamHttpClientHolder.client
+        org.junit.Assert.assertSame(c1, c2)
+        org.junit.Assert.assertSame(c1.connectionPool, c2.connectionPool)
+    }
 }

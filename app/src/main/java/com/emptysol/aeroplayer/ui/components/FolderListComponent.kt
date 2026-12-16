@@ -158,11 +158,11 @@ fun FolderListComponent(
                 if (targetState != null) {
                     (slideInHorizontally(animationSpec = tween(140)) { it } + fadeIn(animationSpec = tween(120))).togetherWith(
                         slideOutHorizontally(animationSpec = tween(140)) { -it } + fadeOut(animationSpec = tween(120))
-                    )
+                    ) using null
                 } else {
                     (slideInHorizontally(animationSpec = tween(140)) { -it } + fadeIn(animationSpec = tween(120))).togetherWith(
                         slideOutHorizontally(animationSpec = tween(140)) { it } + fadeOut(animationSpec = tween(120))
-                    )
+                    ) using null
                 }
             },
             label = "folder_view_transition"

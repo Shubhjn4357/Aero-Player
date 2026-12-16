@@ -3,13 +3,19 @@ package com.emptysol.aeroplayer.player
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -22,10 +28,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.util.Collections
 import java.util.concurrent.TimeUnit
+import kotlin.math.min
 
 enum class NetworkLinkTier {
     WIFI_UNMETERED,
@@ -159,6 +172,178 @@ object AdaptiveBufferPolicy {
 }
 
 /**
+ * Shared HTTP/2 + TLS socket pool reused across ExoPlayer playback and NextMediaPrewarmer
+ * so episode/stream transitions skip redundant TCP/TLS handshakes.
+ */
+object AeroStreamHttpClientHolder {
+    const val DEFAULT_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; AeroPlayer/${BuildConfig.VERSION_NAME}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+    val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+}
+
+/**
+ * Lightweight Media3 DataSource backed by AeroStreamHttpClientHolder's HTTP/2 OkHttpClient.
+ * Respects per-URL StreamHeaderRegistry headers and HTTP byte-range seeking.
+ */
+@OptIn(UnstableApi::class)
+internal class OkHttpStreamDataSource(
+    private val client: OkHttpClient,
+    private val userAgent: String = AeroStreamHttpClientHolder.DEFAULT_USER_AGENT
+) : BaseDataSource(/* isNetwork= */ true) {
+
+    private var currentDataSpec: DataSpec? = null
+    private var response: Response? = null
+    private var responseStream: InputStream? = null
+    private var opened = false
+    private var bytesToRead: Long = C.LENGTH_UNSET.toLong()
+    private var bytesRead: Long = 0L
+
+    override fun open(dataSpec: DataSpec): Long {
+        currentDataSpec = dataSpec
+        bytesRead = 0L
+        transferInitializing(dataSpec)
+
+        val url = dataSpec.uri.toString()
+        val reqBuilder = Request.Builder().url(url)
+
+        val headers = LinkedHashMap<String, String>()
+        headers["User-Agent"] = userAgent
+        dataSpec.httpRequestHeaders.forEach { (k, v) -> headers[k] = v }
+        StreamHeaderRegistry.getHeadersForUrl(url).forEach { (k, v) -> headers[k] = v }
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+
+        val pos = dataSpec.position
+        val len = dataSpec.length
+        if (pos != 0L || len != C.LENGTH_UNSET.toLong()) {
+            val rangeHeader = buildString {
+                append("bytes=").append(pos).append('-')
+                if (len != C.LENGTH_UNSET.toLong()) {
+                    append(pos + len - 1L)
+                }
+            }
+            reqBuilder.header("Range", rangeHeader)
+        }
+
+        val httpBody = dataSpec.httpBody?.toRequestBody(null)
+        when (dataSpec.httpMethod) {
+            DataSpec.HTTP_METHOD_POST -> reqBuilder.post(httpBody ?: ByteArray(0).toRequestBody(null))
+            DataSpec.HTTP_METHOD_HEAD -> reqBuilder.head()
+            else -> reqBuilder.get()
+        }
+
+        val executed = try {
+            client.newCall(reqBuilder.build()).execute()
+        } catch (ioe: IOException) {
+            throw HttpDataSource.HttpDataSourceException.createForIOException(
+                ioe,
+                dataSpec,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN
+            )
+        }
+
+        response = executed
+        val code = executed.code
+        if (!executed.isSuccessful) {
+            executed.close()
+            response = null
+            if (code == 416) {
+                throw DataSourceException(DataSourceException.POSITION_OUT_OF_RANGE)
+            }
+            throw HttpDataSource.HttpDataSourceException(
+                "HTTP $code",
+                dataSpec,
+                code,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN
+            )
+        }
+
+        val body = executed.body
+        responseStream = body?.byteStream()
+        val contentLength = body?.contentLength() ?: C.LENGTH_UNSET.toLong()
+        bytesToRead = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            dataSpec.length
+        } else if (contentLength >= 0L) {
+            contentLength
+        } else {
+            C.LENGTH_UNSET.toLong()
+        }
+
+        opened = true
+        transferStarted(dataSpec)
+        return bytesToRead
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        val stream = responseStream ?: return C.RESULT_END_OF_INPUT
+        if (bytesToRead != C.LENGTH_UNSET.toLong()) {
+            val remaining = bytesToRead - bytesRead
+            if (remaining <= 0L) return C.RESULT_END_OF_INPUT
+        }
+        val toRead = if (bytesToRead == C.LENGTH_UNSET.toLong()) {
+            length
+        } else {
+            min(length.toLong(), bytesToRead - bytesRead).toInt().coerceAtLeast(0)
+        }
+        if (toRead == 0) return C.RESULT_END_OF_INPUT
+
+        val readCount = try {
+            stream.read(buffer, offset, toRead)
+        } catch (ioe: IOException) {
+            val spec = currentDataSpec ?: DataSpec(Uri.EMPTY)
+            throw HttpDataSource.HttpDataSourceException.createForIOException(
+                ioe,
+                spec,
+                HttpDataSource.HttpDataSourceException.TYPE_READ
+            )
+        }
+        if (readCount == -1) return C.RESULT_END_OF_INPUT
+        bytesRead += readCount
+        bytesTransferred(readCount)
+        return readCount
+    }
+
+    override fun getUri(): Uri? {
+        val finalUrl = response?.request?.url?.toString()
+        return if (finalUrl != null) Uri.parse(finalUrl) else currentDataSpec?.uri
+    }
+
+    override fun getResponseHeaders(): Map<String, List<String>> {
+        return response?.headers?.toMultimap() ?: Collections.emptyMap()
+    }
+
+    override fun close() {
+        currentDataSpec = null
+        try {
+            responseStream?.close()
+        } catch (_: Throwable) {
+        } finally {
+            responseStream = null
+            try {
+                response?.close()
+            } catch (_: Throwable) {
+            } finally {
+                response = null
+                if (opened) {
+                    opened = false
+                    transferEnded()
+                }
+            }
+        }
+    }
+}
+
+/**
  * Bounded 200 MB LRU disk cache for Media3 ExoPlayer network streams.
  * Speeds up scrubbing, instant replay, and resilience across brief internet hiccups.
  */
@@ -166,9 +351,18 @@ object AdaptiveBufferPolicy {
 object ExoStreamCacheHolder {
     private const val MAX_CACHE_BYTES = 200L * 1024L * 1024L // 200 MB LRU cap
     private const val CACHE_DIR_NAME = "aero_exo_stream_cache"
+    private val warmupScope = CoroutineScope(SupervisorJob() + LayerDispatchers.playerIoDispatcher)
 
     @Volatile
     private var cacheInstance: SimpleCache? = null
+
+    fun prewarmAsync(context: Context) {
+        if (cacheInstance != null) return
+        val appContext = context.applicationContext
+        warmupScope.launch {
+            getOrNull(appContext)
+        }
+    }
 
     fun getOrNull(context: Context): SimpleCache? {
         cacheInstance?.let { return it }
@@ -190,33 +384,20 @@ object ExoStreamCacheHolder {
         }
     }
 
+    internal fun buildUpstreamDataSourceFactory(context: Context): DataSource.Factory {
+        val appContext = context.applicationContext
+        val pooledHttpFactory = DataSource.Factory {
+            OkHttpStreamDataSource(
+                client = AeroStreamHttpClientHolder.client,
+                userAgent = AeroStreamHttpClientHolder.DEFAULT_USER_AGENT
+            )
+        }
+        return DefaultDataSource.Factory(appContext, pooledHttpFactory)
+    }
+
     fun buildDataSourceFactory(context: Context): DataSource.Factory {
         val appContext = context.applicationContext
-        val baseHttpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(18_000)
-            .setUserAgent(
-                "Mozilla/5.0 (Linux; Android 14; AeroPlayer/${BuildConfig.VERSION_NAME}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-            )
-        val headerAwareHttpFactory = DataSource.Factory {
-            val delegate = baseHttpFactory.createDataSource()
-            object : DataSource by delegate {
-                override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-                    val customHeaders = StreamHeaderRegistry.getHeadersForUrl(dataSpec.uri.toString())
-                    if (customHeaders.isEmpty()) {
-                        return delegate.open(dataSpec)
-                    }
-                    val merged = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders)
-                    customHeaders.forEach { (k, v) -> merged[k] = v }
-                    val updatedSpec = dataSpec.buildUpon()
-                        .setHttpRequestHeaders(merged)
-                        .build()
-                    return delegate.open(updatedSpec)
-                }
-            }
-        }
-        val upstreamFactory = DefaultDataSource.Factory(appContext, headerAwareHttpFactory)
+        val upstreamFactory = buildUpstreamDataSourceFactory(appContext)
         val cache = getOrNull(appContext) ?: return upstreamFactory
         return CacheDataSource.Factory()
             .setCache(cache)
@@ -227,38 +408,54 @@ object ExoStreamCacheHolder {
 
 /**
  * Lightweight pre-warmer for the next item in the play queue during the final seconds of playback.
- * Warms DNS/TLS and inspects sidecar subtitles off the main thread without mutating active player state.
+ * Pre-caches opening stream chunks into ExoStreamCacheHolder when available and keeps HTTP/2 connections warm.
  */
+@OptIn(UnstableApi::class)
 object NextMediaPrewarmer {
+    private const val PRECACHE_BYTES = 512L * 1024L // Pre-cache first 512 KB into SimpleCache
     private val prewarmScope = CoroutineScope(SupervisorJob() + LayerDispatchers.playerIoDispatcher)
-    private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(6, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
 
     @Volatile
     private var lastPrewarmedUri: String? = null
 
-    fun prewarmNext(uriString: String?, localPath: String?) {
+    fun prewarmNext(uriString: String?, localPath: String?, context: Context? = null) {
         val target = uriString?.trim().orEmpty()
         if (target.isEmpty() || target == lastPrewarmedUri) return
         lastPrewarmedUri = target
 
+        val appContext = context?.applicationContext
         prewarmScope.launch {
             try {
                 if (target.startsWith("http://", ignoreCase = true) ||
                     target.startsWith("https://", ignoreCase = true)
                 ) {
-                    val req = Request.Builder()
-                        .url(target)
-                        .header("Range", "bytes=0-1023")
-                        .get()
-                        .build()
-                    probeClient.newCall(req).execute().use { resp ->
-                        // Read small range so TCP/TLS connection stays hot in OkHttp pool
-                        resp.body?.bytes()
+                    val lower = target.substringBefore('?').lowercase()
+                    val isManifest = lower.endsWith(".m3u8") || lower.endsWith(".mpd")
+                    val cache = if (!isManifest && appContext != null) ExoStreamCacheHolder.getOrNull(appContext) else null
+                    if (cache != null && appContext != null) {
+                        val cacheDataSource = CacheDataSource.Factory()
+                            .setCache(cache)
+                            .setUpstreamDataSourceFactory(ExoStreamCacheHolder.buildUpstreamDataSourceFactory(appContext))
+                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                            .createDataSource()
+                        val dataSpec = DataSpec.Builder()
+                            .setUri(target)
+                            .setPosition(0L)
+                            .setLength(PRECACHE_BYTES)
+                            .build()
+                        CacheWriter(cacheDataSource, dataSpec, ByteArray(64 * 1024), null).cache()
+                    } else {
+                        val reqBuilder = Request.Builder()
+                            .url(target)
+                            .header("Range", "bytes=0-4095")
+                            .header("User-Agent", AeroStreamHttpClientHolder.DEFAULT_USER_AGENT)
+                            .get()
+                        StreamHeaderRegistry.getHeadersForUrl(target).forEach { (k, v) ->
+                            reqBuilder.header(k, v)
+                        }
+                        AeroStreamHttpClientHolder.client.newCall(reqBuilder.build()).execute().use { resp ->
+                            resp.body?.bytes()
+                        }
                     }
                 } else if (!localPath.isNullOrBlank()) {
                     // Touch file metadata so kernel page cache warms inode lookup
@@ -335,6 +532,30 @@ object ZeroCopySurfacePolicy {
         if (videoScale > 1.02f || videoScale < 0.98f) return false
         if (kotlin.math.abs(rotateAngle % 360f) > 0.5f) return false
         if (hasActiveColorGrading) return false
+        return true
+    }
+
+    /**
+     * Hysteresis-latched surface selection: immediately switches to TextureView when scaling/transforms
+     * begin, and avoids tearing/rebuilding back to SurfaceView until zoom gestures finish cleanly near 1.0x.
+     */
+    fun shouldUseZeroCopySurfaceWithHysteresis(
+        preferenceEnabled: Boolean,
+        videoScale: Float,
+        rotateAngle: Float,
+        hasActiveColorGrading: Boolean,
+        isPipOrPopup: Boolean,
+        isZoomGestureActive: Boolean,
+        currentlyUsingZeroCopy: Boolean
+    ): Boolean {
+        if (!preferenceEnabled || isPipOrPopup || hasActiveColorGrading) return false
+        if (kotlin.math.abs(rotateAngle % 360f) > 0.5f) return false
+        if (videoScale > 1.02f || videoScale < 0.98f) return false
+        if (!currentlyUsingZeroCopy) {
+            if (isZoomGestureActive || videoScale > 1.005f || videoScale < 0.995f) {
+                return false
+            }
+        }
         return true
     }
 }

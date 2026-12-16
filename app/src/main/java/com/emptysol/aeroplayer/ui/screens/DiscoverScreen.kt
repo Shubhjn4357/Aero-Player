@@ -81,8 +81,6 @@ import com.emptysol.aeroplayer.ui.navigation.DiscoverTabBackStack
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -107,7 +105,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoverScreen(
     onSwitchToLibrary: () -> Unit,
@@ -1211,8 +1209,7 @@ fun DiscoverScreen(
             else -> 2
         }
 
-        SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
-            val sharedTransitionScope = this
+        Box(modifier = Modifier.fillMaxSize()) {
             Row(modifier = Modifier.fillMaxSize()) {
                 if (isRailLayout) {
                     DiscoverNavigationRail(
@@ -1295,7 +1292,7 @@ fun DiscoverScreen(
                                 targetState = activeTab,
                                 transitionSpec = {
                                     fadeIn(animationSpec = tween(170))
-                                        .togetherWith(fadeOut(animationSpec = tween(120)))
+                                        .togetherWith(fadeOut(animationSpec = tween(120))) using null
                                 },
                                 label = "discover_tab_transition"
                             ) { currentTab ->
@@ -2339,7 +2336,6 @@ fun DiscoverScreen(
                     scaleOut(targetScale = 0.94f, animationSpec = tween(160)) +
                     slideOutVertically(targetOffsetY = { it / 10 }, animationSpec = tween(160))
             ) {
-                val animatedVisibilityScope = this
                 selectedItemForSheet?.let { detailItem ->
                     val osMedia = remember(detailItem) { detailItem.toOpenScreenMediaItem() }
                     val osWatchEntry = remember(osWatchlist, osMedia.id, osMedia.mediaType) {
@@ -2353,13 +2349,6 @@ fun DiscoverScreen(
                         watchlistKeys.contains(detailItem.canonicalKey) ||
                         osWatchEntry != null
                     val existingRev = userReviews[detailItem.id] ?: userReviews[detailItem.canonicalKey]
-                    val sharedHeroMod = with(sharedTransitionScope) {
-                        val key = activeDetailTransitionKey ?: "discover_detail_${detailItem.id}"
-                        Modifier.sharedBounds(
-                            sharedContentState = rememberSharedContentState(key = key),
-                            animatedVisibilityScope = animatedVisibilityScope
-                        )
-                    }
                     Surface(
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -2370,7 +2359,6 @@ fun DiscoverScreen(
                             isInWatchlist = isSaved,
                             existingReview = existingRev,
                             isSidePane = false,
-                            heroImageModifier = sharedHeroMod,
                             onDismiss = {
                                 selectedItemForSheet = null
                                 activeDetailTransitionKey = null

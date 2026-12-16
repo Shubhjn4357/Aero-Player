@@ -1949,11 +1949,11 @@ fun MainScreen(
                         if (targetState == "More") {
                             (slideInHorizontally { width -> width } + fadeIn()).togetherWith(
                                 slideOutHorizontally { width -> -width } + fadeOut()
-                            )
+                            ) using null
                         } else {
                             (slideInHorizontally { width -> -width } + fadeIn()).togetherWith(
                                 slideOutHorizontally { width -> width } + fadeOut()
-                            )
+                            ) using null
                         }
                     },
                     label = "tab_slide_transition",

@@ -479,7 +479,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _mediaList.value = cached
             }
         }
-        // Defer background torrent/network monitoring until after the first UI frame renders for fast cold start
+        // Defer background torrent/network monitoring & stream cache SQLite warmup until after the first UI frame renders
+        com.emptysol.aeroplayer.player.ExoStreamCacheHolder.prewarmAsync(application)
         viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
             kotlinx.coroutines.delay(1200L)
             torrentEngineManager.startMonitoring()

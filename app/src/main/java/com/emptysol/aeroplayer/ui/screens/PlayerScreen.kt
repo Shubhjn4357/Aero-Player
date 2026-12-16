@@ -1624,8 +1624,14 @@ fun PlayerScreen(
     var isLockControlVisible by remember { mutableStateOf(true) }
     var scrubbingBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
-    // LRU Cache for preloaded video keyframe thumbnails (up to 120 bitmaps)
-    val thumbnailCache = remember { androidx.collection.LruCache<String, android.graphics.Bitmap>(120) }
+    // Byte-capped LRU Cache for preloaded video keyframe thumbnails (16 MB cap prevents OOM spikes on high-res extracts)
+    val thumbnailCache = remember {
+        object : androidx.collection.LruCache<String, android.graphics.Bitmap>(16 * 1024) {
+            override fun sizeOf(key: String, value: android.graphics.Bitmap): Int {
+                return (value.allocationByteCount / 1024).coerceAtLeast(1)
+            }
+        }
+    }
 
     // Async thumbnail extractor during scrubbing (highly optimized, preloaded, cached seek frame system)
     var cachedRetriever by remember { mutableStateOf<android.media.MediaMetadataRetriever?>(null) }
@@ -1736,7 +1742,7 @@ fun PlayerScreen(
 
             val retriever = cachedRetriever
             if (retriever != null) {
-                delay(50) // Smooth debounce for fast drag seeking without blocking thread
+                delay(85) // Debounce fast drag scrubbing without queueing redundant decoder seeks
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     try {
                         val frame = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
@@ -2737,7 +2743,7 @@ fun PlayerScreen(
                     val nextIdx = viewModel.currentQueueIndex.value + 1
                     if (nextIdx in queue.indices) {
                         val nextItem = queue[nextIdx]
-                        com.emptysol.aeroplayer.player.NextMediaPrewarmer.prewarmNext(nextItem.uriString, nextItem.path)
+                        com.emptysol.aeroplayer.player.NextMediaPrewarmer.prewarmNext(nextItem.uriString, nextItem.path, context)
                     }
                 }
             }
@@ -3536,175 +3542,39 @@ fun PlayerScreen(
                     }
             ) {
                 if (activeMediaItem.isVideo && !playAsAudioOnly) {
-                    val useZeroCopySurface = com.emptysol.aeroplayer.player.ZeroCopySurfacePolicy.shouldUseZeroCopySurface(
+                    var lastZeroCopySurfaceDecision by remember { mutableStateOf(zeroCopySurfacePref) }
+                    val useZeroCopySurface = com.emptysol.aeroplayer.player.ZeroCopySurfacePolicy.shouldUseZeroCopySurfaceWithHysteresis(
                         preferenceEnabled = zeroCopySurfacePref,
                         videoScale = videoScale,
                         rotateAngle = rotateAngle,
                         hasActiveColorGrading = cinemaProHudState.hasActiveVideoGrade,
-                        isPipOrPopup = isPipActive || isInPipMode
+                        isPipOrPopup = isPipActive || isInPipMode,
+                        isZoomGestureActive = gestureSessionType == "zoom",
+                        currentlyUsingZeroCopy = lastZeroCopySurfaceDecision
                     )
-                    if (effectiveEngine == "VLC") {
-                        val vlcAspectRatio = when (resizeMode) {
-                            AspectRatioFrameLayout.RESIZE_MODE_FIT -> null
-                            AspectRatioFrameLayout.RESIZE_MODE_FILL -> null
-                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> null
-                            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> "16:9"
-                            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT -> "4:3"
-                            100 -> "21:9"
-                            else -> null
-                        }
-                        val vlcScale = if (videoScale > 1.02f) {
-                            videoScale
-                        } else if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
-                            1.35f
-                        } else {
-                            0f
-                        }
-                        VlcPlayerView(
-                            vlcPlayer = vlcPlayer,
-                            modifier = Modifier.fillMaxSize(),
-                            aspectRatio = vlcAspectRatio,
-                            scale = vlcScale,
-                            useTextureView = !useZeroCopySurface
-                        )
-                    } else {
-                        val exoResizeMode = when (resizeMode) {
-                            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH,
-                            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT,
-                            100 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            else -> resizeMode
-                        }
-                        LaunchedEffect(activePlayerViewRef, exoPlayerGen, isPipActive, effectiveEngine, playAsAudioOnly, activeMediaItem.isVideo) {
-                            if (effectiveEngine != "VLC" && activeMediaItem.isVideo && !playAsAudioOnly) {
-                                activePlayerViewRef?.let { pv ->
-                                    bindExoPlayerView(pv, viewModel.isExoSurfaceCleared)
-                                }
-                            }
-                        }
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            key(exoPlayerGen, useZeroCopySurface) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    val layoutRes = if (useZeroCopySurface) {
-                                        com.emptysol.aeroplayer.R.layout.view_exo_player_surface
-                                    } else {
-                                        com.emptysol.aeroplayer.R.layout.view_exo_player
-                                    }
-                                    val view = android.view.LayoutInflater.from(ctx).inflate(
-                                        layoutRes,
-                                        null,
-                                        false
-                                    ) as PlayerView
-                                    view.apply {
-                                        useController = false
-                                        keepScreenOn = true
-                                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                                        installExoViewSurfaceListeners(this)
-                                        bindExoPlayerView(this, false)
-                                        this.resizeMode = exoResizeMode
-                                        layoutParams = FrameLayout.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                        val contentFrame = findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
-                                        if (contentFrame != null) {
-                                            when (resizeMode) {
-                                                AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> contentFrame.setAspectRatio(16f / 9f)
-                                                AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT -> contentFrame.setAspectRatio(4f / 3f)
-                                                100 -> contentFrame.setAspectRatio(21f / 9f)
-                                                AspectRatioFrameLayout.RESIZE_MODE_FILL -> contentFrame.setAspectRatio(0f)
-                                                else -> {
-                                                    val vs = exoVideoSize
-                                                    val vFormat = exoPlayer.videoFormat
-                                                    val naturalAspect = if (vs.width > 0 && vs.height > 0) {
-                                                        (vs.width.toFloat() * (if (vs.pixelWidthHeightRatio > 0f) vs.pixelWidthHeightRatio else 1.0f)) / vs.height.toFloat()
-                                                    } else if (vFormat != null && vFormat.width > 0 && vFormat.height > 0) {
-                                                        (vFormat.width.toFloat() / vFormat.height.toFloat()) * (if (vFormat.pixelWidthHeightRatio > 0f) vFormat.pixelWidthHeightRatio else 1.0f)
-                                                    } else {
-                                                        0f
-                                                    }
-                                                    if (naturalAspect > 0f) {
-                                                        contentFrame.setAspectRatio(naturalAspect)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        applySubtitleStyleToPlayerView(
-                                            view = this,
-                                            prefs = prefs,
-                                            isBitmapActive = subEngineState.isEnabled && subEngineState.isBitmapSubtitleActive
-                                        )
-                                        activePlayerViewRef = this
-                                    }
-                                },
-                                update = { view ->
-                                    if (activePlayerViewRef !== view) {
-                                        activePlayerViewRef = view
-                                    }
-                                    installExoViewSurfaceListeners(view)
-                                    bindExoPlayerView(view, false)
-                                    if (view.resizeMode != exoResizeMode) {
-                                        view.resizeMode = exoResizeMode
-                                    }
-                                    val vs = exoVideoSize
-                                    val aspectTag = java.util.Objects.hash(resizeMode, vs.width, vs.height, vs.pixelWidthHeightRatio)
-                                    if (view.getTag(TAG_ASPECT_RATIO_OVERRIDE) != aspectTag) {
-                                        view.setTag(TAG_ASPECT_RATIO_OVERRIDE, aspectTag)
-                                        val contentFrame = view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
-                                        if (contentFrame != null) {
-                                            when (resizeMode) {
-                                                AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> contentFrame.setAspectRatio(16f / 9f)
-                                                AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT -> contentFrame.setAspectRatio(4f / 3f)
-                                                100 -> contentFrame.setAspectRatio(21f / 9f)
-                                                AspectRatioFrameLayout.RESIZE_MODE_FILL -> contentFrame.setAspectRatio(0f)
-                                                else -> {
-                                                    val vFormat = exoPlayer.videoFormat
-                                                    val naturalAspect = if (vs.width > 0 && vs.height > 0) {
-                                                        (vs.width.toFloat() * (if (vs.pixelWidthHeightRatio > 0f) vs.pixelWidthHeightRatio else 1.0f)) / vs.height.toFloat()
-                                                    } else if (vFormat != null && vFormat.width > 0 && vFormat.height > 0) {
-                                                        (vFormat.width.toFloat() / vFormat.height.toFloat()) * (if (vFormat.pixelWidthHeightRatio > 0f) vFormat.pixelWidthHeightRatio else 1.0f)
-                                                    } else {
-                                                        0f
-                                                    }
-                                                    if (naturalAspect > 0f) {
-                                                        contentFrame.setAspectRatio(naturalAspect)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        view.requestLayout()
-                                    }
-                                    val isBitmapActive = subEngineState.isEnabled && subEngineState.isBitmapSubtitleActive
-                                    val subStyleTag = java.util.Objects.hash(isBitmapActive, prefs.subtitleSize, prefs.subtitleOpacity, prefs.subtitleVerticalOffset)
-                                    if (view.getTag(TAG_SUBTITLE_STYLE_HASH) != subStyleTag) {
-                                        view.setTag(TAG_SUBTITLE_STYLE_HASH, subStyleTag)
-                                        applySubtitleStyleToPlayerView(view, prefs, isBitmapActive = isBitmapActive)
-                                    }
-                                },
-                                onRelease = { view ->
-                                    val replacementHost = activePlayerViewRef?.takeIf { it !== view }
-                                    if (view.player === exoPlayer) {
-                                        view.player = null
-                                    }
-                                    if (activePlayerViewRef === view) {
-                                        activePlayerViewRef = null
-                                    } else {
-                                        replacementHost?.post {
-                                            if (activePlayerViewRef === replacementHost && latestEffectiveEngine == "ExoPlayer") {
-                                                latestBindExoPlayerView(replacementHost, true)
-                                            }
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            }
-                        }
-                    }
+                    SideEffect { lastZeroCopySurfaceDecision = useZeroCopySurface }
+                    PlayerVideoSurfaceHost(
+                        effectiveEngine = effectiveEngine,
+                        useZeroCopySurface = useZeroCopySurface,
+                        resizeMode = resizeMode,
+                        videoScale = videoScale,
+                        exoPlayer = exoPlayer,
+                        exoPlayerGen = exoPlayerGen,
+                        exoVideoSize = exoVideoSize,
+                        vlcPlayer = vlcPlayer,
+                        activePlayerViewRef = activePlayerViewRef,
+                        onActivePlayerViewRefChange = { activePlayerViewRef = it },
+                        isPipActive = isPipActive,
+                        playAsAudioOnly = playAsAudioOnly,
+                        isVideo = activeMediaItem.isVideo,
+                        isExoSurfaceClearedProvider = { viewModel.isExoSurfaceCleared },
+                        bindExoPlayerView = bindExoPlayerView,
+                        latestBindExoPlayerView = latestBindExoPlayerView,
+                        installExoViewSurfaceListeners = installExoViewSurfaceListeners,
+                        latestEffectiveEngineProvider = { latestEffectiveEngine },
+                        prefs = prefs,
+                        isBitmapSubtitleActive = subEngineState.isEnabled && subEngineState.isBitmapSubtitleActive
+                    )
                 } else {
                     AudioVinylPlayer(
                         item = activeMediaItem,
@@ -5010,9 +4880,9 @@ fun PlayerScreen(
                                         }
 
                                         // Episode Auto-Queue "Next Episode" Floating Pill during final 30s of video
-                                        val liveQueue by viewModel.playQueue.collectAsState()
-                                        val liveQueueIdx by viewModel.currentQueueIndex.collectAsState()
-                                        val allVideos by viewModel.mediaList.collectAsState()
+                                        val liveQueue by viewModel.playQueue.collectAsStateWithLifecycle()
+                                        val liveQueueIdx by viewModel.currentQueueIndex.collectAsStateWithLifecycle()
+                                        val allVideos by viewModel.mediaList.collectAsStateWithLifecycle()
                                         val nextEpisodeCandidate = remember(activeMediaItem.uriString, liveQueue, liveQueueIdx, allVideos) {
                                             if (liveQueue.size > 1 && liveQueueIdx in 0 until liveQueue.lastIndex) {
                                                 liveQueue[liveQueueIdx + 1]
@@ -5205,12 +5075,6 @@ fun PlayerScreen(
                                             )
                                             Column(
                                                 modifier = Modifier
-                                                    .animateContentSize(
-                                                        animationSpec = spring(
-                                                            dampingRatio = Spring.DampingRatioLowBouncy,
-                                                            stiffness = Spring.StiffnessMediumLow
-                                                        )
-                                                    )
                                                     .wrapContentSize()
                                                     .clip(RoundedCornerShape(24.dp))
                                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
@@ -5365,12 +5229,6 @@ fun PlayerScreen(
                                             )
                                             Row(
                                                 modifier = Modifier
-                                                    .animateContentSize(
-                                                        animationSpec = spring(
-                                                            dampingRatio = Spring.DampingRatioLowBouncy,
-                                                            stiffness = Spring.StiffnessMediumLow
-                                                        )
-                                                    )
                                                     .wrapContentSize()
                                                     .clip(CircleShape)
                                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
@@ -10747,4 +10605,198 @@ fun PlayingEqualizerIndicator(
         )
     }
 }
+
+/**
+ * Isolated video surface host composable for ExoPlayer / LibVLC.
+ * Intentionally excludes timeline ticker states (currentPosition/scrubPosition/isControlsVisible)
+ * so periodic playback UI ticks never re-compose the native AndroidView/VlcPlayerView host.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun PlayerVideoSurfaceHost(
+    effectiveEngine: String,
+    useZeroCopySurface: Boolean,
+    resizeMode: Int,
+    videoScale: Float,
+    exoPlayer: ExoPlayer,
+    exoPlayerGen: Int,
+    exoVideoSize: androidx.media3.common.VideoSize,
+    vlcPlayer: VlcPlayerWrapper,
+    activePlayerViewRef: PlayerView?,
+    onActivePlayerViewRefChange: (PlayerView?) -> Unit,
+    isPipActive: Boolean,
+    playAsAudioOnly: Boolean,
+    isVideo: Boolean,
+    isExoSurfaceClearedProvider: () -> Boolean,
+    bindExoPlayerView: (PlayerView, Boolean) -> Unit,
+    latestBindExoPlayerView: (PlayerView, Boolean) -> Unit,
+    installExoViewSurfaceListeners: (PlayerView) -> Unit,
+    latestEffectiveEngineProvider: () -> String,
+    prefs: com.emptysol.aeroplayer.data.database.PreferenceEntity,
+    isBitmapSubtitleActive: Boolean
+) {
+    val latestRefProvider by rememberUpdatedState(activePlayerViewRef)
+    if (effectiveEngine == "VLC") {
+        val vlcAspectRatio = when (resizeMode) {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT -> null
+            AspectRatioFrameLayout.RESIZE_MODE_FILL -> null
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> null
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> "16:9"
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT -> "4:3"
+            100 -> "21:9"
+            else -> null
+        }
+        val vlcScale = if (videoScale > 1.02f) {
+            videoScale
+        } else if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+            1.35f
+        } else {
+            0f
+        }
+        VlcPlayerView(
+            vlcPlayer = vlcPlayer,
+            modifier = Modifier.fillMaxSize(),
+            aspectRatio = vlcAspectRatio,
+            scale = vlcScale,
+            useTextureView = !useZeroCopySurface
+        )
+    } else {
+        val exoResizeMode = when (resizeMode) {
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH,
+            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT,
+            100 -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            else -> resizeMode
+        }
+        LaunchedEffect(activePlayerViewRef, exoPlayerGen, isPipActive, effectiveEngine, playAsAudioOnly, isVideo) {
+            if (effectiveEngine != "VLC" && isVideo && !playAsAudioOnly) {
+                activePlayerViewRef?.let { pv ->
+                    bindExoPlayerView(pv, isExoSurfaceClearedProvider())
+                }
+            }
+        }
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            key(exoPlayerGen, useZeroCopySurface) {
+                AndroidView(
+                    factory = { ctx ->
+                        val layoutRes = if (useZeroCopySurface) {
+                            com.emptysol.aeroplayer.R.layout.view_exo_player_surface
+                        } else {
+                            com.emptysol.aeroplayer.R.layout.view_exo_player
+                        }
+                        val view = android.view.LayoutInflater.from(ctx).inflate(
+                            layoutRes,
+                            null,
+                            false
+                        ) as PlayerView
+                        view.apply {
+                            useController = false
+                            keepScreenOn = true
+                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                            installExoViewSurfaceListeners(this)
+                            bindExoPlayerView(this, false)
+                            this.resizeMode = exoResizeMode
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            val contentFrame = findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+                            if (contentFrame != null) {
+                                when (resizeMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> contentFrame.setAspectRatio(16f / 9f)
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT -> contentFrame.setAspectRatio(4f / 3f)
+                                    100 -> contentFrame.setAspectRatio(21f / 9f)
+                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> contentFrame.setAspectRatio(0f)
+                                    else -> {
+                                        val vs = exoVideoSize
+                                        val vFormat = exoPlayer.videoFormat
+                                        val naturalAspect = if (vs.width > 0 && vs.height > 0) {
+                                            (vs.width.toFloat() * (if (vs.pixelWidthHeightRatio > 0f) vs.pixelWidthHeightRatio else 1.0f)) / vs.height.toFloat()
+                                        } else if (vFormat != null && vFormat.width > 0 && vFormat.height > 0) {
+                                            (vFormat.width.toFloat() / vFormat.height.toFloat()) * (if (vFormat.pixelWidthHeightRatio > 0f) vFormat.pixelWidthHeightRatio else 1.0f)
+                                        } else {
+                                            0f
+                                        }
+                                        if (naturalAspect > 0f) {
+                                            contentFrame.setAspectRatio(naturalAspect)
+                                        }
+                                    }
+                                }
+                            }
+                            applySubtitleStyleToPlayerView(
+                                view = this,
+                                prefs = prefs,
+                                isBitmapActive = isBitmapSubtitleActive
+                            )
+                            onActivePlayerViewRefChange(this)
+                        }
+                    },
+                    update = { view ->
+                        if (activePlayerViewRef !== view) {
+                            onActivePlayerViewRefChange(view)
+                        }
+                        installExoViewSurfaceListeners(view)
+                        bindExoPlayerView(view, false)
+                        if (view.resizeMode != exoResizeMode) {
+                            view.resizeMode = exoResizeMode
+                        }
+                        val vs = exoVideoSize
+                        val aspectTag = java.util.Objects.hash(resizeMode, vs.width, vs.height, vs.pixelWidthHeightRatio)
+                        if (view.getTag(TAG_ASPECT_RATIO_OVERRIDE) != aspectTag) {
+                            view.setTag(TAG_ASPECT_RATIO_OVERRIDE, aspectTag)
+                            val contentFrame = view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+                            if (contentFrame != null) {
+                                when (resizeMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> contentFrame.setAspectRatio(16f / 9f)
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT -> contentFrame.setAspectRatio(4f / 3f)
+                                    100 -> contentFrame.setAspectRatio(21f / 9f)
+                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> contentFrame.setAspectRatio(0f)
+                                    else -> {
+                                        val vFormat = exoPlayer.videoFormat
+                                        val naturalAspect = if (vs.width > 0 && vs.height > 0) {
+                                            (vs.width.toFloat() * (if (vs.pixelWidthHeightRatio > 0f) vs.pixelWidthHeightRatio else 1.0f)) / vs.height.toFloat()
+                                        } else if (vFormat != null && vFormat.width > 0 && vFormat.height > 0) {
+                                            (vFormat.width.toFloat() / vFormat.height.toFloat()) * (if (vFormat.pixelWidthHeightRatio > 0f) vFormat.pixelWidthHeightRatio else 1.0f)
+                                        } else {
+                                            0f
+                                        }
+                                        if (naturalAspect > 0f) {
+                                            contentFrame.setAspectRatio(naturalAspect)
+                                        }
+                                    }
+                                }
+                            }
+                            view.requestLayout()
+                        }
+                        val subStyleTag = java.util.Objects.hash(isBitmapSubtitleActive, prefs.subtitleSize, prefs.subtitleOpacity, prefs.subtitleVerticalOffset)
+                        if (view.getTag(TAG_SUBTITLE_STYLE_HASH) != subStyleTag) {
+                            view.setTag(TAG_SUBTITLE_STYLE_HASH, subStyleTag)
+                            applySubtitleStyleToPlayerView(view, prefs, isBitmapActive = isBitmapSubtitleActive)
+                        }
+                    },
+                    onRelease = { view ->
+                        val replacementHost = latestRefProvider?.takeIf { it !== view }
+                        if (view.player === exoPlayer) {
+                            view.player = null
+                        }
+                        if (latestRefProvider === view) {
+                            onActivePlayerViewRefChange(null)
+                        } else {
+                            replacementHost?.post {
+                                if (latestRefProvider === replacementHost && latestEffectiveEngineProvider() == "ExoPlayer") {
+                                    latestBindExoPlayerView(replacementHost, true)
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
 
