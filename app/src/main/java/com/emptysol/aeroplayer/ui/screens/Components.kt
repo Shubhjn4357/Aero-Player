@@ -51,7 +51,12 @@ import kotlinx.coroutines.launch
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
-val globalThumbnailCache = androidx.collection.LruCache<String, Bitmap>(600)
+private const val MAX_MEMORY_THUMB_CACHE_KB = 32 * 1024
+val globalThumbnailCache = object : androidx.collection.LruCache<String, Bitmap>(MAX_MEMORY_THUMB_CACHE_KB) {
+    override fun sizeOf(key: String, value: Bitmap): Int {
+        return (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+}
 private val failedThumbnailKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 private val thumbnailExtractionSemaphore = kotlinx.coroutines.sync.Semaphore(2)
 private val thumbnailIoScope = CoroutineScope(
@@ -195,12 +200,58 @@ object ThumbnailManager {
         }
     }
 
+    private const val TRIGGER_DISK_CACHE_BYTES = 48L * 1024L * 1024L
+    private const val TARGET_DISK_CACHE_BYTES = 32L * 1024L * 1024L
+    private const val TRIGGER_DISK_CACHE_FILES = 500
+    private const val TARGET_DISK_CACHE_FILES = 400
+    private const val DISK_PRUNE_INTERVAL_MS = 5L * 60L * 1000L
+    private val lastDiskPruneElapsedMs = java.util.concurrent.atomic.AtomicLong(0L)
+    private val isPruningDiskCache = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun saveToDisk(file: java.io.File, bitmap: Bitmap) {
         try {
             java.io.FileOutputStream(file).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
             }
-        } catch (e: Throwable) {}
+            maybePruneDiskCache(file.parentFile)
+        } catch (_: Throwable) {}
+    }
+
+    private fun maybePruneDiskCache(dir: java.io.File?) {
+        if (dir == null || !dir.exists()) return
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val lastPrune = lastDiskPruneElapsedMs.get()
+        if (lastPrune > 0L && (nowMs - lastPrune) < DISK_PRUNE_INTERVAL_MS) return
+        if (!isPruningDiskCache.compareAndSet(false, true)) return
+        try {
+            lastDiskPruneElapsedMs.set(nowMs)
+            val files = dir.listFiles()?.filter { it.isFile } ?: return
+            val entries = files.map { f ->
+                com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.ThumbnailDiskEntry(
+                    name = f.name,
+                    sizeBytes = f.length(),
+                    lastModifiedMs = f.lastModified()
+                )
+            }
+            val toDelete = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.selectThumbnailFilesToEvict(
+                entries = entries,
+                triggerMaxBytes = TRIGGER_DISK_CACHE_BYTES,
+                triggerMaxFileCount = TRIGGER_DISK_CACHE_FILES,
+                targetMaxBytes = TARGET_DISK_CACHE_BYTES,
+                targetMaxFileCount = TARGET_DISK_CACHE_FILES
+            )
+            if (toDelete.isNotEmpty()) {
+                val deleteSet = toDelete.toHashSet()
+                for (f in files) {
+                    if (deleteSet.contains(f.name)) {
+                        try { f.delete() } catch (_: Throwable) {}
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            isPruningDiskCache.set(false)
+        }
     }
 
     private fun downscaleBitmap(src: Bitmap, maxW: Int, maxH: Int): Bitmap {

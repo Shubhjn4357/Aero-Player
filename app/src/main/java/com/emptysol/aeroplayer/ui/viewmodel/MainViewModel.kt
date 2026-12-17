@@ -176,6 +176,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _preferSoftwareVideoDecoder = MutableStateFlow(false)
     val preferSoftwareVideoDecoder: StateFlow<Boolean> = _preferSoftwareVideoDecoder.asStateFlow()
 
+    private val _activeVideoDimensions = MutableStateFlow<Pair<Int, Int>?>(null)
+    val activeVideoDimensions: StateFlow<Pair<Int, Int>?> = _activeVideoDimensions.asStateFlow()
+
+    fun updateActiveVideoDimensions(width: Int, height: Int, pixelWidthHeightRatio: Float = 1.0f) {
+        val safeDims = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy
+            .computeSafePipAspectRatio(width, height, pixelWidthHeightRatio)
+        if (safeDims != null && _activeVideoDimensions.value != safeDims) {
+            _activeVideoDimensions.value = safeDims
+        }
+    }
+
+    fun clearActiveVideoDimensions() {
+        _activeVideoDimensions.value = null
+    }
+
+    @Volatile
+    var isEnteringPipPending: Boolean = false
+
     @Volatile
     var activePlayerSessionToken: Long = 0L
 
@@ -379,6 +397,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastLoadedPlayerUri = null
         lastLoadedEngineType = null
         _isPlaying.value = false
+        clearActiveVideoDimensions()
     }
 
     private var exoEqualizer: android.media.audiofx.Equalizer? = null
@@ -396,6 +415,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             PlayerControlBridge.vlcPlayerRef = WeakReference(created)
             return created
         }
+
+    fun prewarmVlcIfNeeded(uriOrPath: String? = null, mimeType: String? = null) {
+        val defaultVlc = preferencesState.value.defaultPlayerEngine.contains("VLC", ignoreCase = true)
+        val requiresVlc = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.isVlcRequiredFormat(uriOrPath, mimeType)
+        if (defaultVlc || requiresVlc || isVlcInitialized) {
+            vlcPlayer.ensureInitializedAsync()
+        }
+    }
+
+    private fun prewarmVlcForQueueLookahead(currentItem: MediaEntity?, queue: List<MediaEntity>, currentIndex: Int) {
+        if (currentItem == null) return
+        prewarmVlcIfNeeded(currentItem.path.ifBlank { currentItem.uriString }, currentItem.mimeType)
+        val nextItem = queue.getOrNull(currentIndex + 1)
+        if (nextItem != null) {
+            prewarmVlcIfNeeded(nextItem.path.ifBlank { nextItem.uriString }, nextItem.mimeType)
+        }
+    }
 
     var lastLoadedPlayerUri: String? = null
     var lastLoadedEngineType: String? = null
@@ -479,8 +515,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _mediaList.value = cached
             }
         }
-        // Defer background torrent/network monitoring & stream cache SQLite warmup until after the first UI frame renders
+        // Defer background torrent/network monitoring, stream cache SQLite warmup, and optional LibVLC warmup until after the first UI frame renders
         com.emptysol.aeroplayer.player.ExoStreamCacheHolder.prewarmAsync(application)
+        viewModelScope.launch(LayerDispatchers.playerIoDispatcher) {
+            kotlinx.coroutines.delay(650L)
+            if (preferencesState.value.defaultPlayerEngine.contains("VLC", ignoreCase = true)) {
+                vlcPlayer.ensureInitializedAsync()
+            }
+        }
         viewModelScope.launch(LayerDispatchers.torrentControlDispatcher) {
             kotlinx.coroutines.delay(1200L)
             torrentEngineManager.startMonitoring()
@@ -775,6 +817,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _playQueue.value = currentQueue + item
                 _currentQueueIndex.value = _playQueue.value.size - 1
             }
+            prewarmVlcForQueueLookahead(item, _playQueue.value, _currentQueueIndex.value)
+        } else {
+            clearActiveVideoDimensions()
         }
     }
 
@@ -795,6 +840,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentPlayingItem.value = item
         _playbackTrigger.value = System.currentTimeMillis()
         PlayerControlBridge.updateActiveMedia(hasMedia = true, isVideo = item.isVideo, uri = item.uriString)
+        prewarmVlcForQueueLookahead(item, finalQueue, safeIndex)
     }
 
     fun autoLoadFolderToQueue(item: MediaEntity) {
@@ -814,6 +860,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentPlayingItem.value = item
         _playbackTrigger.value = System.currentTimeMillis()
         PlayerControlBridge.updateActiveMedia(hasMedia = true, isVideo = item.isVideo, uri = item.uriString)
+        prewarmVlcForQueueLookahead(item, targetQueue, newIndex)
     }
 
     fun autoLoadAllMediaToQueue(isVideo: Boolean) {

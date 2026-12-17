@@ -66,11 +66,13 @@ object IntentDeepLinkPolicy {
         isPlaying: Boolean,
         backgroundMode: String
     ): Boolean {
+        val isPipBgMode = backgroundMode.equals("LAUNCH_PIP_MODE", ignoreCase = true) ||
+            backgroundMode.equals("PiP", ignoreCase = true)
         return currentRoute == AeroRoute.PLAYER &&
             !isAudioOnly &&
             hasPlayingItem &&
             isVideo &&
             isPlaying &&
-            backgroundMode == "LAUNCH_PIP_MODE"
+            isPipBgMode
     }
 }

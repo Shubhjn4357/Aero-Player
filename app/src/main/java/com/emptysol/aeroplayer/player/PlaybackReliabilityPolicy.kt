@@ -257,4 +257,92 @@ object PlaybackReliabilityPolicy {
             else -> SurfaceRecoveryAction.NONE
         }
     }
+
+    /**
+     * Returns whether a media file or MIME type requires LibVLC fallback in Auto mode
+     * (legacy containers, MPEG-TS transport streams, 10-bit anime profiles, or TrueHD audio).
+     */
+    fun isVlcRequiredFormat(pathOrUri: String?, mimeType: String? = null): Boolean {
+        val targetPath = pathOrUri?.lowercase().orEmpty()
+        val targetMime = mimeType?.lowercase().orEmpty()
+        if (targetPath.isEmpty() && targetMime.isEmpty()) return false
+        return targetPath.endsWith(".avi") ||
+            targetPath.endsWith(".flv") || targetPath.endsWith(".wmv") ||
+            targetPath.endsWith(".vob") || targetPath.endsWith(".ogv") || targetPath.endsWith(".divx") ||
+            targetPath.endsWith(".rmvb") || targetPath.endsWith(".rm") || targetPath.endsWith(".iso") ||
+            targetPath.endsWith(".ts") || targetPath.endsWith(".m2ts") || targetPath.endsWith(".asf") ||
+            targetPath.endsWith(".mpg") || targetPath.endsWith(".mpeg") || targetPath.endsWith(".3g2") ||
+            targetPath.contains("10bit") || targetPath.contains("hi10p") || targetPath.contains("truehd") ||
+            targetMime.contains("avi") || targetMime.contains("rmvb") || targetMime.contains("wmv") ||
+            targetMime.contains("divx") || targetMime.contains("mpeg2") || targetMime.contains("truehd")
+    }
+
+    /**
+     * Computes a Picture-in-Picture aspect ratio Pair(numerator, denominator) strictly inside
+     * Android's enforced [1/2.39 .. 2.39/1] window so Rational(...) never throws IllegalArgumentException
+     * on ultra-wide (21:9 / 32:9) or vertical videos. Returns null if dimensions are not ready.
+     */
+    fun computeSafePipAspectRatio(
+        width: Int,
+        height: Int,
+        pixelWidthHeightRatio: Float = 1.0f
+    ): Pair<Int, Int>? {
+        if (width <= 0 || height <= 0) return null
+        val safeSar = if (pixelWidthHeightRatio.isFinite() && pixelWidthHeightRatio > 0f) {
+            pixelWidthHeightRatio
+        } else {
+            1.0f
+        }
+        val rawRatio = (width.toFloat() * safeSar) / height.toFloat()
+        if (!rawRatio.isFinite() || rawRatio <= 0f) return null
+        // Android mandates [0.418410..2.390000]; keep inside [0.425..2.38] to stay safe across integer rounding.
+        val clampedRatio = rawRatio.coerceIn(0.425f, 2.38f)
+        val base = 1000
+        return if (clampedRatio >= 1.0f) {
+            val w = kotlin.math.round(clampedRatio * base).toInt().coerceIn(base, 2380)
+            w to base
+        } else {
+            val h = kotlin.math.round(base.toFloat() / clampedRatio).toInt().coerceIn(base, 2352)
+            base to h
+        }
+    }
+
+    data class ThumbnailDiskEntry(
+        val name: String,
+        val sizeBytes: Long,
+        val lastModifiedMs: Long
+    )
+
+    /**
+     * Plans LRU disk eviction for cached thumbnails when total size or file count exceeds limits.
+     * Evicts oldest entries first until totals fit comfortably under [targetMaxBytes] and [targetMaxFileCount].
+     */
+    fun selectThumbnailFilesToEvict(
+        entries: List<ThumbnailDiskEntry>,
+        triggerMaxBytes: Long,
+        triggerMaxFileCount: Int,
+        targetMaxBytes: Long = triggerMaxBytes,
+        targetMaxFileCount: Int = triggerMaxFileCount
+    ): List<String> {
+        if (entries.isEmpty()) return emptyList()
+        var totalBytes = 0L
+        for (entry in entries) {
+            totalBytes += entry.sizeBytes.coerceAtLeast(0L)
+        }
+        var remainingCount = entries.size
+        if (totalBytes <= triggerMaxBytes && remainingCount <= triggerMaxFileCount) {
+            return emptyList()
+        }
+        val sortedOldestFirst = entries.sortedWith(
+            compareBy<ThumbnailDiskEntry> { it.lastModifiedMs }.thenBy { it.name }
+        )
+        val toEvict = ArrayList<String>()
+        for (entry in sortedOldestFirst) {
+            if (totalBytes <= targetMaxBytes && remainingCount <= targetMaxFileCount) break
+            toEvict.add(entry.name)
+            totalBytes = (totalBytes - entry.sizeBytes.coerceAtLeast(0L)).coerceAtLeast(0L)
+            remainingCount = (remainingCount - 1).coerceAtLeast(0)
+        }
+        return toEvict
+    }
 }

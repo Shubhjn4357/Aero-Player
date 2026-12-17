@@ -139,7 +139,7 @@ fun MainScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var showDisplaySettingsBottomSheet by remember { mutableStateOf(false) }
     var showOnlyFavourites by rememberSaveable { mutableStateOf(false) }
-    val activeFolderGroup by viewModel.activeFolder.collectAsState()
+    val activeFolderGroup by viewModel.activeFolder.collectAsStateWithLifecycle()
 
     // Additional interactive dialog / sheet control states (Requirements Layer 2)
     var selectedFolderForOptions by remember { mutableStateOf<Pair<String, List<MediaEntity>>?>(null) }
@@ -210,7 +210,7 @@ fun MainScreen(
         }
     }
 
-    val activeBrowsePath by viewModel.activeBrowsePath.collectAsState()
+    val activeBrowsePath by viewModel.activeBrowsePath.collectAsStateWithLifecycle()
     val activeBrowseDirectory = remember(activeBrowsePath) { activeBrowsePath?.let { java.io.File(it) } }
 
     val isBackEnabled = showAboutAppSection || 
@@ -348,8 +348,8 @@ fun MainScreen(
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    val torrentEngineStatus by viewModel.torrentEngineStatus.collectAsState()
-    val inbuiltVpnState by viewModel.inbuiltVpnState.collectAsState()
+    val torrentEngineStatus by viewModel.torrentEngineStatus.collectAsStateWithLifecycle()
+    val inbuiltVpnState by viewModel.inbuiltVpnState.collectAsStateWithLifecycle()
     var showPrivateVaultSheet by remember { mutableStateOf(false) }
     var showStorageCleanerSheet by remember { mutableStateOf(false) }
     var showNetworkDrivesSheet by remember { mutableStateOf(false) }
@@ -1583,8 +1583,8 @@ fun MainScreen(
                 ) {
                     val currentItem = activeItem
                     if (currentItem != null) {
-                        val isPlaying by viewModel.isPlaying.collectAsState()
-                        val preferSw by viewModel.preferSoftwareVideoDecoder.collectAsState()
+                        val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+                        val preferSw by viewModel.preferSoftwareVideoDecoder.collectAsStateWithLifecycle()
                         val miniProgress = remember(currentItem.uriString, historyProgressMap) {
                             historyProgressMap[currentItem.uriString]?.coerceIn(0f, 1f) ?: 0f
                         }
@@ -1871,7 +1871,7 @@ fun MainScreen(
                             }
 
                             // Floating Download Pill Button -> Opens Torrent Manager
-                            val torrentEngineStatus by viewModel.torrentEngineStatus.collectAsState()
+                            val torrentEngineStatus by viewModel.torrentEngineStatus.collectAsStateWithLifecycle()
                             val activeDownloads = torrentEngineStatus.activeCount
                             Surface(
                                 modifier = Modifier
@@ -6310,9 +6310,9 @@ fun BrowseTabContent(
     onBrowseFolderChange: (java.io.File?) -> Unit = {},
     externalSearchQuery: String = ""
 ) {
-    val mediaList by viewModel.filteredMediaList.collectAsState()
-    val prefs by viewModel.preferencesState.collectAsState()
-    val selectionState by viewModel.selectionState.collectAsState()
+    val mediaList by viewModel.filteredMediaList.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
+    val selectionState by viewModel.selectionState.collectAsStateWithLifecycle()
     val isSelectModeActive = selectionState.isInSelectionMode
     val accentOrange = MaterialTheme.colorScheme.primary
     val context = LocalContext.current
@@ -6917,8 +6917,8 @@ fun BrowseTabContent(
             item {
                 Column {
                     val networkScanner = remember { com.emptysol.aeroplayer.util.NetworkCastScanner(context) }
-                    val discoveredDevices by networkScanner.discoveredDevices.collectAsState()
-                    val isScanning by networkScanner.isScanning.collectAsState()
+                    val discoveredDevices by networkScanner.discoveredDevices.collectAsStateWithLifecycle()
+                    val isScanning by networkScanner.isScanning.collectAsStateWithLifecycle()
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -7027,8 +7027,8 @@ fun FavoritesTabContent(
     viewModel: MainViewModel,
     onPlayItem: (MediaEntity) -> Unit
 ) {
-    val rawMediaList by viewModel.filteredMediaList.collectAsState()
-    val prefs by viewModel.preferencesState.collectAsState()
+    val rawMediaList by viewModel.filteredMediaList.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
     
     val favoriteList = remember(rawMediaList, prefs.playlistsJson) {
         rawMediaList.filter { viewModel.isMediaFavorite(it.uriString) }
@@ -7143,7 +7143,7 @@ fun StreamOnlyTabContent(
     onPlayItem: (MediaEntity) -> Unit,
     showAddStreamDrawer: () -> Unit
 ) {
-    val mediaList by viewModel.filteredMediaList.collectAsState()
+    val mediaList by viewModel.filteredMediaList.collectAsStateWithLifecycle()
     val streamItems = remember(mediaList) {
         mediaList.filter { it.genre == "Live Stream" || it.genre == "Playlist Stream Channel" }
     }

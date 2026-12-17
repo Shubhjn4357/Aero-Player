@@ -1,11 +1,18 @@
 package com.emptysol.aeroplayer
 
 import android.Manifest
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -140,7 +147,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else if (::mainViewModel.isInitialized) {
-                val prefs by mainViewModel.preferencesState.collectAsState()
+                val prefs by mainViewModel.preferencesState.collectAsStateWithLifecycle()
 
                 MyApplicationTheme(
                     themeMode = prefs.themeMode,
@@ -261,8 +268,31 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (::mainViewModel.isInitialized) {
+            mainViewModel.isEnteringPipPending = false
             mainViewModel.isInPipMode.value = isInPictureInPictureMode
+            if (isInPictureInPictureMode) {
+                // Release activity orientation lock while in PiP so device & home screen rotate freely
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
         }
+    }
+
+    override fun onPictureInPictureRequested(): Boolean {
+        if (::mainViewModel.isInitialized) {
+            val currentItem = mainViewModel.currentPlayingItem.value
+            val isPlaying = mainViewModel.isPlaying.value
+            val prefs = mainViewModel.preferencesState.value
+            val canPip = mainViewModel.currentActiveRoute.value == com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER &&
+                currentItem != null &&
+                currentItem.isVideo &&
+                !(mainViewModel.isAudioOnlyModeActive.value || mainViewModel.audioOnlyPlaybackRequested) &&
+                (isPlaying || prefs.backgroundMode.equals("LAUNCH_PIP_MODE", ignoreCase = true) ||
+                    prefs.backgroundMode.equals("PiP", ignoreCase = true))
+            if (canPip && !prefs.useCustomPipPopup && enterPictureInPictureModeCompat()) {
+                return true
+            }
+        }
+        return super.onPictureInPictureRequested()
     }
 
     override fun onUserLeaveHint() {
@@ -285,36 +315,132 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    internal fun syncAutoEnterPip(shouldAutoEnter: Boolean) {
+    internal fun canUseSystemPip(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(
+        autoEnterEnabled: Boolean,
+        isPlaying: Boolean,
+        videoDimensions: Pair<Int, Int>?
+    ): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+        if (videoDimensions != null && videoDimensions.first > 0 && videoDimensions.second > 0) {
+            builder.setAspectRatio(Rational(videoDimensions.first, videoDimensions.second))
+        }
+        val piFlags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val receiverClass = com.emptysol.aeroplayer.receiver.PlayerActionReceiver::class.java
+        val rewIntent = PendingIntent.getBroadcast(
+            this,
+            101,
+            Intent(this, receiverClass).setAction(com.emptysol.aeroplayer.receiver.PlayerActionReceiver.ACTION_SEEK_BACKWARD),
+            piFlags
+        )
+        val playPauseIntent = PendingIntent.getBroadcast(
+            this,
+            102,
+            Intent(this, receiverClass).setAction(com.emptysol.aeroplayer.receiver.PlayerActionReceiver.ACTION_PLAY_PAUSE),
+            piFlags
+        )
+        val fwdIntent = PendingIntent.getBroadcast(
+            this,
+            103,
+            Intent(this, receiverClass).setAction(com.emptysol.aeroplayer.receiver.PlayerActionReceiver.ACTION_SEEK_FORWARD),
+            piFlags
+        )
+        val actions = arrayListOf(
+            RemoteAction(
+                Icon.createWithResource(this, android.R.drawable.ic_media_rew),
+                "Rewind 10s",
+                "Rewind 10 seconds",
+                rewIntent
+            ),
+            RemoteAction(
+                Icon.createWithResource(
+                    this,
+                    if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+                ),
+                if (isPlaying) "Pause" else "Play",
+                if (isPlaying) "Pause playback" else "Resume playback",
+                playPauseIntent
+            ),
+            RemoteAction(
+                Icon.createWithResource(this, android.R.drawable.ic_media_ff),
+                "Forward 10s",
+                "Forward 10 seconds",
+                fwdIntent
+            )
+        )
+        builder.setActions(actions)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnterEnabled)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    internal fun syncPipParams(
+        shouldAutoEnter: Boolean,
+        isPlaying: Boolean,
+        videoDimensions: Pair<Int, Int>?
+    ) {
+        if (!canUseSystemPip()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 setPictureInPictureParams(
-                    PictureInPictureParams.Builder()
-                        .setAutoEnterEnabled(shouldAutoEnter)
-                        .build()
+                    buildPipParams(
+                        autoEnterEnabled = shouldAutoEnter,
+                        isPlaying = isPlaying,
+                        videoDimensions = videoDimensions
+                    )
                 )
             } catch (_: Exception) {
             }
         }
     }
 
-    private fun enterPictureInPictureModeCompat() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val builder = PictureInPictureParams.Builder()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                builder.setAutoEnterEnabled(true)
-            }
+    internal fun enterPictureInPictureModeCompat(): Boolean {
+        if (!canUseSystemPip()) return false
+        val isPlaying = if (::mainViewModel.isInitialized) mainViewModel.isPlaying.value else true
+        val videoDims = if (::mainViewModel.isInitialized) mainViewModel.activeVideoDimensions.value else null
+        if (::mainViewModel.isInitialized) {
+            mainViewModel.isEnteringPipPending = true
+        }
+        // Release forced orientation so entering PiP never locks the screen horizontally
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                enterPictureInPictureMode(builder.build())
+                val entered = enterPictureInPictureMode(
+                    buildPipParams(
+                        autoEnterEnabled = false,
+                        isPlaying = isPlaying,
+                        videoDimensions = videoDims
+                    )
+                )
+                if (!entered && ::mainViewModel.isInitialized) {
+                    mainViewModel.isEnteringPipPending = false
+                }
+                entered
             } catch (e: Exception) {
+                if (::mainViewModel.isInitialized) {
+                    mainViewModel.isEnteringPipPending = false
+                }
                 android.util.Log.e("MainActivity", "Failed to enter Picture-in-Picture: ${e.message}")
+                false
             }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        } else {
             @Suppress("DEPRECATION")
             try {
                 enterPictureInPictureMode()
+                true
             } catch (e: Exception) {
+                if (::mainViewModel.isInitialized) {
+                    mainViewModel.isEnteringPipPending = false
+                }
                 android.util.Log.e("MainActivity", "Failed to enter Picture-in-Picture: ${e.message}")
+                false
             }
         }
     }
@@ -425,7 +551,7 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
     }
 
     // Observe pending delete intent from ViewModel to request storage deletion permission (Android 10+)
-    val pendingDeleteIntent by viewModel.pendingDeleteIntent.collectAsState()
+    val pendingDeleteIntent by viewModel.pendingDeleteIntent.collectAsStateWithLifecycle()
     val deleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
@@ -450,7 +576,7 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
             }
         }
     }
-    val prefs by viewModel.preferencesState.collectAsState()
+    val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
     val appSp = remember { context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE) }
     var isOnboardingCompleted by remember {
         mutableStateOf(appSp.getBoolean("onboarding_completed", false) || prefs.onboardingCompleted)
@@ -550,20 +676,21 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
     val currentScreen = navStack.current
     var hasAppliedInitialLaunchPref by remember { mutableStateOf(false) }
     var torrentHubInitialTab by remember { mutableStateOf("DOWNLOADS") }
-    val currentPlayingItem by viewModel.currentPlayingItem.collectAsState()
-    val playbackTrigger by viewModel.playbackTrigger.collectAsState()
+    val currentPlayingItem by viewModel.currentPlayingItem.collectAsStateWithLifecycle()
+    val playbackTrigger by viewModel.playbackTrigger.collectAsStateWithLifecycle()
     var lastHandledPlaybackTrigger by remember { mutableLongStateOf(playbackTrigger) }
-    val pendingExternalScreen by MainActivity.requestedScreenState.collectAsState()
-    val pendingTorrentTab by MainActivity.requestedTorrentTabState.collectAsState()
+    val pendingExternalScreen by MainActivity.requestedScreenState.collectAsStateWithLifecycle()
+    val pendingTorrentTab by MainActivity.requestedTorrentTabState.collectAsStateWithLifecycle()
 
-    val isPlaying by viewModel.isPlaying.collectAsState()
-    val isAudioOnly by viewModel.isAudioOnlyModeActive.collectAsState()
+    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+    val isAudioOnly by viewModel.isAudioOnlyModeActive.collectAsStateWithLifecycle()
+    val activeVideoDimensions by viewModel.activeVideoDimensions.collectAsStateWithLifecycle()
 
     LaunchedEffect(currentScreen) {
         viewModel.currentActiveRoute.value = currentScreen
     }
 
-    LaunchedEffect(currentScreen, currentPlayingItem, isPlaying, isAudioOnly, prefs.backgroundMode) {
+    LaunchedEffect(currentScreen, currentPlayingItem, isPlaying, isAudioOnly, prefs.backgroundMode, activeVideoDimensions) {
         val mainActivity = activity as? MainActivity ?: return@LaunchedEffect
         val shouldAutoEnter = com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.shouldEnterPipOnUserLeave(
             currentRoute = currentScreen,
@@ -573,7 +700,11 @@ fun PermissionAndNavigationContainer(viewModel: MainViewModel) {
             isPlaying = isPlaying,
             backgroundMode = prefs.backgroundMode
         )
-        mainActivity.syncAutoEnterPip(shouldAutoEnter)
+        mainActivity.syncPipParams(
+            shouldAutoEnter = shouldAutoEnter,
+            isPlaying = isPlaying,
+            videoDimensions = activeVideoDimensions
+        )
     }
 
     // Scan local library on app resume only when onboarding is completed and not actively in PlayerScreen

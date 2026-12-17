@@ -300,6 +300,7 @@ class VlcPlayerWrapper(private val context: Context) {
     var onErrorOccurred: ((errorMessage: String) -> Unit)? = null
     var onTracksChanged: (() -> Unit)? = null
     var onVoutChanged: ((voutCount: Int) -> Unit)? = null
+    var onVideoSizeChanged: ((width: Int, height: Int) -> Unit)? = null
 
     @Volatile
     var activeVoutCount: Int = 0
@@ -569,6 +570,18 @@ class VlcPlayerWrapper(private val context: Context) {
                         activeVoutCount = event.voutCount
                         try {
                             player.updateVideoSurfaces()
+                            if (event.voutCount > 0) {
+                                val vt = player.currentVideoTrack
+                                if (vt != null && vt.width > 0 && vt.height > 0) {
+                                    val sar = if (vt.sarNum > 0 && vt.sarDen > 0) {
+                                        vt.sarNum.toFloat() / vt.sarDen.toFloat()
+                                    } else {
+                                        1.0f
+                                    }
+                                    val displayWidth = kotlin.math.round(vt.width * sar).toInt().coerceAtLeast(1)
+                                    onVideoSizeChanged?.invoke(displayWidth, vt.height)
+                                }
+                            }
                         } catch (_: Exception) {}
                         onVoutChanged?.invoke(event.voutCount)
                     }

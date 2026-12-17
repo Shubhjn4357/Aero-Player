@@ -264,4 +264,108 @@ class SurfaceRecoveryPolicyTest {
         org.junit.Assert.assertSame(c1, c2)
         org.junit.Assert.assertSame(c1.connectionPool, c2.connectionPool)
     }
+
+    @Test
+    fun computeSafePipAspectRatio_clampsWithinAndroidBoundsAndAppliesSar() {
+        org.junit.Assert.assertNull(PlaybackReliabilityPolicy.computeSafePipAspectRatio(0, 1080))
+        org.junit.Assert.assertNull(PlaybackReliabilityPolicy.computeSafePipAspectRatio(1920, -1))
+
+        val hd = PlaybackReliabilityPolicy.computeSafePipAspectRatio(1920, 1080)!!
+        assertEquals(1778, hd.first)
+        assertEquals(1000, hd.second)
+
+        // Anamorphic SAR scaling: 720x480 with 1.333 SAR -> ~2:1 ratio
+        val anamorphic = PlaybackReliabilityPolicy.computeSafePipAspectRatio(720, 480, 1.3333334f)!!
+        assertEquals(2000, anamorphic.first)
+        assertEquals(1000, anamorphic.second)
+
+        // Ultrawide 32:9 (3.55) clamps cleanly to <= 2.38
+        val ultraWide = PlaybackReliabilityPolicy.computeSafePipAspectRatio(3840, 1080)!!
+        val ultraRatio = ultraWide.first.toFloat() / ultraWide.second.toFloat()
+        org.junit.Assert.assertTrue("Ratio $ultraRatio must be <= 2.38f", ultraRatio <= 2.381f)
+
+        // Tall vertical 9:21 (0.428) or 9:32 (0.281) clamps cleanly to >= 0.425
+        val superTall = PlaybackReliabilityPolicy.computeSafePipAspectRatio(900, 3200)!!
+        val tallRatio = superTall.first.toFloat() / superTall.second.toFloat()
+        org.junit.Assert.assertTrue("Ratio $tallRatio must be >= 0.425f", tallRatio >= 0.424f && tallRatio <= 0.43f)
+    }
+
+    @Test
+    fun isVlcRequiredFormat_identifiesLegacyAnd10BitContainers() {
+        org.junit.Assert.assertTrue(PlaybackReliabilityPolicy.isVlcRequiredFormat("/movies/clip.avi"))
+        org.junit.Assert.assertTrue(PlaybackReliabilityPolicy.isVlcRequiredFormat("/streams/live.ts"))
+        org.junit.Assert.assertTrue(PlaybackReliabilityPolicy.isVlcRequiredFormat("/anime/ep01_10bit.mkv"))
+        org.junit.Assert.assertTrue(PlaybackReliabilityPolicy.isVlcRequiredFormat("/movies/demo.mkv", "audio/truehd"))
+        org.junit.Assert.assertFalse(PlaybackReliabilityPolicy.isVlcRequiredFormat("/movies/standard.mp4", "video/mp4"))
+        org.junit.Assert.assertFalse(PlaybackReliabilityPolicy.isVlcRequiredFormat("/movies/standard.mkv", "video/x-matroska"))
+    }
+
+    @Test
+    fun selectThumbnailFilesToEvict_evictsOldestUntilWithinTargetLimits() {
+        val withinLimits = listOf(
+            PlaybackReliabilityPolicy.ThumbnailDiskEntry("a.webp", 100L, 10L),
+            PlaybackReliabilityPolicy.ThumbnailDiskEntry("b.webp", 100L, 20L)
+        )
+        assertEquals(
+            emptyList<String>(),
+            PlaybackReliabilityPolicy.selectThumbnailFilesToEvict(
+                entries = withinLimits,
+                triggerMaxBytes = 500L,
+                triggerMaxFileCount = 5,
+                targetMaxBytes = 300L,
+                targetMaxFileCount = 3
+            )
+        )
+
+        val oversized = listOf(
+            PlaybackReliabilityPolicy.ThumbnailDiskEntry("newest.webp", 200L, 300L),
+            PlaybackReliabilityPolicy.ThumbnailDiskEntry("oldest.webp", 200L, 100L),
+            PlaybackReliabilityPolicy.ThumbnailDiskEntry("middle.webp", 200L, 200L),
+            PlaybackReliabilityPolicy.ThumbnailDiskEntry("second.webp", 200L, 150L)
+        )
+        // Total = 800 bytes, 4 files -> exceeds trigger (600B / 3 files), prunes down to <= 400B and <= 2 files
+        val evicted = PlaybackReliabilityPolicy.selectThumbnailFilesToEvict(
+            entries = oversized,
+            triggerMaxBytes = 600L,
+            triggerMaxFileCount = 3,
+            targetMaxBytes = 400L,
+            targetMaxFileCount = 2
+        )
+        assertEquals(listOf("oldest.webp", "second.webp"), evicted)
+    }
+
+    @Test
+    fun shouldEnterPipOnUserLeave_supportsCaseInsensitivePipAliases() {
+        org.junit.Assert.assertTrue(
+            com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.shouldEnterPipOnUserLeave(
+                currentRoute = com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER,
+                isAudioOnly = false,
+                hasPlayingItem = true,
+                isVideo = true,
+                isPlaying = true,
+                backgroundMode = "PiP"
+            )
+        )
+        org.junit.Assert.assertTrue(
+            com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.shouldEnterPipOnUserLeave(
+                currentRoute = com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER,
+                isAudioOnly = false,
+                hasPlayingItem = true,
+                isVideo = true,
+                isPlaying = true,
+                backgroundMode = "launch_pip_mode"
+            )
+        )
+        org.junit.Assert.assertFalse(
+            com.emptysol.aeroplayer.ui.navigation.IntentDeepLinkPolicy.shouldEnterPipOnUserLeave(
+                currentRoute = com.emptysol.aeroplayer.ui.navigation.AeroRoute.PLAYER,
+                isAudioOnly = false,
+                hasPlayingItem = true,
+                isVideo = true,
+                isPlaying = true,
+                backgroundMode = "STOP_PLAYBACK"
+            )
+        )
+    }
 }
+

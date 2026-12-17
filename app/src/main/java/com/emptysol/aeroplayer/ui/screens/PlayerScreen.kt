@@ -143,17 +143,12 @@ fun PlayerScreen(
         )
     }
 
-    val targetPath = (activeMediaItem.path ?: activeMediaItem.uriString).lowercase()
-    val targetMime = (activeMediaItem.mimeType ?: "").lowercase()
-    val isVlcRequiredFormat = targetPath.endsWith(".avi") ||
-            targetPath.endsWith(".flv") || targetPath.endsWith(".wmv") ||
-            targetPath.endsWith(".vob") || targetPath.endsWith(".ogv") || targetPath.endsWith(".divx") ||
-            targetPath.endsWith(".rmvb") || targetPath.endsWith(".rm") || targetPath.endsWith(".iso") ||
-            targetPath.endsWith(".ts") || targetPath.endsWith(".m2ts") || targetPath.endsWith(".asf") ||
-            targetPath.endsWith(".mpg") || targetPath.endsWith(".mpeg") || targetPath.endsWith(".3g2") ||
-            targetPath.contains("10bit") || targetPath.contains("hi10p") || targetPath.contains("truehd") ||
-            targetMime.contains("avi") || targetMime.contains("rmvb") || targetMime.contains("wmv") ||
-            targetMime.contains("divx") || targetMime.contains("mpeg2")
+    val isVlcRequiredFormat = remember(activeMediaItem.path, activeMediaItem.uriString, activeMediaItem.mimeType) {
+        com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy.isVlcRequiredFormat(
+            pathOrUri = activeMediaItem.path ?: activeMediaItem.uriString,
+            mimeType = activeMediaItem.mimeType
+        )
+    }
     val preferSwDecoder by viewModel.preferSoftwareVideoDecoder.collectAsStateWithLifecycle()
     val effectiveEngine = when (activeEngine) {
         "VLC" -> "VLC"
@@ -163,6 +158,9 @@ fun PlayerScreen(
 
     LaunchedEffect(effectiveEngine) {
         com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.activeEngineType = effectiveEngine
+        if (effectiveEngine == "VLC") {
+            vlcPlayer.ensureInitializedAsync()
+        }
     }
 
     var showResumePrompt by remember { mutableStateOf(false) }
@@ -224,6 +222,9 @@ fun PlayerScreen(
 
     LaunchedEffect(playAsAudioOnly) {
         viewModel.isAudioOnlyModeActive.value = playAsAudioOnly
+        if (playAsAudioOnly) {
+            viewModel.clearActiveVideoDimensions()
+        }
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -533,28 +534,43 @@ fun PlayerScreen(
     // Session-based screen orientation override (not stored persistently)
     var sessionOrientation by remember {
         mutableStateOf(
-            when (prefs.defaultOrientation) {
-                "Portrait" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                "Landscape" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                "Reverse Portrait" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-                "Reverse Landscape" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+            when {
+                prefs.defaultOrientation.equals("Portrait", ignoreCase = true) ->
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                prefs.defaultOrientation.equals("Landscape", ignoreCase = true) ->
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                prefs.defaultOrientation.equals("Reverse Portrait", ignoreCase = true) ->
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                prefs.defaultOrientation.equals("Reverse Landscape", ignoreCase = true) ->
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                prefs.defaultOrientation.equals("Locked at start", ignoreCase = true) ->
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
                 else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         )
     }
 
-    // Apply orientation changes dynamically
-    LaunchedEffect(sessionOrientation, prefs.rotationLock, activeMediaItem.isVideo, playAsAudioOnly) {
+    // Apply orientation dynamically; release orientation in system PiP (sensor) and keep vertical in popup mode
+    LaunchedEffect(sessionOrientation, prefs.rotationLock, activeMediaItem.isVideo, playAsAudioOnly, isInPipMode, isPipActive) {
         val isAudio = !activeMediaItem.isVideo || playAsAudioOnly
         val activity = context as? android.app.Activity
         if (activity != null) {
-            if (isAudio) {
-                // Audio mode is strictly restricted to portrait mode (no landscape mode)
-                activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            } else {
-                if (prefs.rotationLock) {
+            when {
+                isInPipMode -> {
+                    // Never force landscape while minimized into system PiP so vertical / sensor rotation works naturally
+                    activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+                isPipActive -> {
+                    // When floating popup overlays MainScreen, return underlying app to vertical portrait
+                    activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                isAudio -> {
+                    activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                prefs.rotationLock -> {
                     activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
-                } else {
+                }
+                else -> {
                     val targetOrientation = if (sessionOrientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
                         android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     } else {
@@ -612,12 +628,15 @@ fun PlayerScreen(
             } else {
                 false
             }
-            val inPip = latestIsInPipMode || activityInPip
+            val inPip = latestIsInPipMode || activityInPip || viewModel.isEnteringPipPending
             val curMedia = latestActiveMediaItem
             val curEngine = latestEffectiveEngine
             val curPrefs = latestPrefs
 
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                    viewModel.isEnteringPipPending = false
+                }
                 val isAudio = !curMedia.isVideo
                 val isAsleep = com.emptysol.aeroplayer.ui.viewmodel.PlayerControlBridge.isEffectiveScreenAsleep(context)
                 val bgModeNormalized = when (curPrefs.backgroundMode) {
@@ -630,13 +649,19 @@ fun PlayerScreen(
                     isCastingActive = latestIsCastingActive,
                     keepCastingOnScreenSleep = curPrefs.keepCastingOnScreenSleep
                 )
+                // Always keep video playing across ON_PAUSE when in or entering system PiP
+                // (regardless of backgroundMode), and only apply stop logic on ON_STOP after PiP closes.
+                val keepActiveForPip = !isAsleep && curMedia.isVideo && !latestPlayAsAudioOnly && (
+                    (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE && inPip) ||
+                        (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && activityInPip)
+                    )
                 val shouldPlayBackground = !pauseForSleep && (
                     isAudio ||
-                        (!isAsleep && (latestPlayAsAudioOnly || bgModeNormalized == "PLAY_BACKGROUND_AUDIO")) ||
-                        (!isAsleep && bgModeNormalized == "LAUNCH_PIP_MODE" && curMedia.isVideo && inPip)
+                        keepActiveForPip ||
+                        (!isAsleep && (latestPlayAsAudioOnly || bgModeNormalized == "PLAY_BACKGROUND_AUDIO"))
                     )
 
-                if (curMedia.isVideo && !latestPlayAsAudioOnly) {
+                if (curMedia.isVideo && !latestPlayAsAudioOnly && !keepActiveForPip) {
                     needsPostWakeFrameFlush = true
                     if (curEngine == "VLC") {
                         vlcPlayer.markWakeFrameFlushNeeded()
@@ -1837,10 +1862,10 @@ fun PlayerScreen(
     }
 
     val castManager = remember { com.emptysol.aeroplayer.cast.CastManager.getInstance(context) }
-    val discoveredCastDevices by castManager.discoveredDevices.collectAsState()
-    val isCastScanning by castManager.isScanning.collectAsState()
-    val hasAvailableCastDevices by castManager.hasAvailableDevices.collectAsState()
-    val castSessionState by castManager.sessionState.collectAsState()
+    val discoveredCastDevices by castManager.discoveredDevices.collectAsStateWithLifecycle()
+    val isCastScanning by castManager.isScanning.collectAsStateWithLifecycle()
+    val hasAvailableCastDevices by castManager.hasAvailableDevices.collectAsStateWithLifecycle()
+    val castSessionState by castManager.sessionState.collectAsStateWithLifecycle()
 
     LaunchedEffect(castSessionState.isConnected, castSessionState.isStreaming, castSessionState.device) {
         isCastingActive = castSessionState.isConnected || castSessionState.isStreaming
@@ -2392,6 +2417,11 @@ fun PlayerScreen(
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 if (latestEffectiveEngine != "ExoPlayer") return
                 exoVideoSize = videoSize
+                viewModel.updateActiveVideoDimensions(
+                    width = videoSize.width,
+                    height = videoSize.height,
+                    pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+                )
             }
             override fun onRenderedFirstFrame() {
                 hasRenderedFirstVideoFrame = true
@@ -2547,6 +2577,11 @@ fun PlayerScreen(
                     hasRenderedFirstVideoFrame = false
                 }
             }
+            vlcPlayer.onVideoSizeChanged = { width, height ->
+                if (latestEffectiveEngine == "VLC") {
+                    viewModel.updateActiveVideoDimensions(width, height)
+                }
+            }
             vlcPlayer.onChaptersDiscovered = { vlcChapters ->
                 if (vlcChapters.isNotEmpty()) {
                     nativeDiscoveredChapters = vlcChapters.map {
@@ -2570,6 +2605,7 @@ fun PlayerScreen(
                 vlcPlayer.onTracksUpdated = null
                 vlcPlayer.onTracksChanged = null
                 vlcPlayer.onVoutChanged = null
+                vlcPlayer.onVideoSizeChanged = null
                 vlcPlayer.onChaptersDiscovered = null
             }
         }
@@ -2757,20 +2793,49 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide HUD controls after 5 seconds if playing and no gesture is active
-    LaunchedEffect(isControlsVisible, isPlaying, gestureSessionType) {
-        if (isControlsVisible) {
-            delay(5000)
-            if (isPlaying && gestureSessionType == "none") {
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            isControlsVisible = false
+            isLockControlVisible = false
+            gestureFeedbackType = ""
+        }
+    }
+
+    // Auto-hide HUD controls after inactivity while playing and no drag/sheet is active
+    LaunchedEffect(
+        isControlsVisible,
+        isPlaying,
+        gestureSessionType,
+        isScrubbing,
+        showAdvancedControlsSheet,
+        showQueueSheet,
+        showAudioSubtitleSelectorSheet,
+        showCinemaProHudSheet,
+        showSleepTimerSheet,
+        showEqualizerSheet
+    ) {
+        if (isControlsVisible &&
+            isPlaying &&
+            gestureSessionType == "none" &&
+            !isScrubbing &&
+            !showAdvancedControlsSheet &&
+            !showQueueSheet &&
+            !showAudioSubtitleSelectorSheet &&
+            !showCinemaProHudSheet &&
+            !showSleepTimerSheet &&
+            !showEqualizerSheet
+        ) {
+            delay(4500L)
+            if (isPlaying && gestureSessionType == "none" && !isScrubbing) {
                 isControlsVisible = false
             }
         }
     }
 
-    // Auto-hide lock control after 5 seconds if playing and no gesture is active
+    // Auto-hide lock control cleanly after inactivity
     LaunchedEffect(isLockControlVisible, isPlaying, gestureSessionType) {
-        if (isLockControlVisible) {
-            delay(5000)
+        if (isLockControlVisible && isPlaying && gestureSessionType == "none") {
+            delay(4500L)
             if (isPlaying && gestureSessionType == "none") {
                 isLockControlVisible = false
             }
@@ -2787,6 +2852,20 @@ fun PlayerScreen(
         } catch (e: Exception) {}
         isPlaying = false
         onBack()
+    }
+
+    val triggerPipMode: () -> Unit = {
+        showAdvancedControlsSheet = false
+        isControlsVisible = false
+        if (prefs.useCustomPipPopup) {
+            isPipActive = !isPipActive
+        } else {
+            val mainAct = context as? com.emptysol.aeroplayer.MainActivity
+            val enteredSystemPip = mainAct?.enterPictureInPictureModeCompat() == true
+            if (!enteredSystemPip) {
+                isPipActive = !isPipActive
+            }
+        }
     }
 
     DisposableEffect(playerSessionToken) {
@@ -2937,7 +3016,24 @@ fun PlayerScreen(
             )
 
             var pipOffset by remember { mutableStateOf(Offset(0f, 0f)) }
-            
+            var isPipControlsVisible by remember { mutableStateOf(true) }
+            val activeVideoDims by viewModel.activeVideoDimensions.collectAsStateWithLifecycle()
+            val popupAspectRatio = remember(activeVideoDims) {
+                val dims = activeVideoDims
+                if (dims != null && dims.first > 0 && dims.second > 0) {
+                    (dims.first.toFloat() / dims.second.toFloat()).coerceIn(0.65f, 2.25f)
+                } else {
+                    16f / 9f
+                }
+            }
+
+            LaunchedEffect(isPipControlsVisible, isPlaying) {
+                if (isPipControlsVisible && isPlaying) {
+                    delay(3000L)
+                    isPipControlsVisible = false
+                }
+            }
+
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.BottomEnd
@@ -2947,20 +3043,38 @@ fun PlayerScreen(
                         .navigationBarsPadding()
                         .padding(end = 16.dp, bottom = 76.dp)
                         .offset { IntOffset(pipOffset.x.roundToInt(), pipOffset.y.roundToInt()) }
-                        .widthIn(max = 260.dp)
+                        .widthIn(max = 264.dp)
                         .fillMaxWidth(0.72f)
-                        .aspectRatio(16f / 10f)
+                        .aspectRatio(popupAspectRatio)
                         .shadow(20.dp, RoundedCornerShape(16.dp)),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.Black)
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onTap = { isPipControlsVisible = !isPipControlsVisible }
+                                )
+                            }
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    pipOffset = Offset(
+                                        x = pipOffset.x + dragAmount.x,
+                                        y = pipOffset.y + dragAmount.y
+                                    )
+                                }
+                            }
+                    ) {
                         // Video / Surface View
                         if (activeMediaItem.isVideo && !playAsAudioOnly) {
                             if (effectiveEngine == "VLC") {
                                 com.emptysol.aeroplayer.ui.components.VlcPlayerView(
                                     vlcPlayer = vlcPlayer,
-                                    modifier = Modifier.fillMaxSize()
+                                    modifier = Modifier.fillMaxSize(),
+                                    useTextureView = true
                                 )
                             } else {
                                 key(exoPlayerGen) {
@@ -3041,185 +3155,178 @@ fun PlayerScreen(
                             }
                         }
 
-                        // Overlay with Header & Clean Control Bar
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.35f))
+                        // Auto-hiding clean control overlay (hides scrim & buttons smoothly after 3s)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isPipControlsVisible,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(220))
                         ) {
-                            // Top Drag Bar & Title & Window Buttons
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .align(Alignment.TopCenter)
-                                    .background(Color.Black.copy(alpha = 0.50f))
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                // Draggable Handle & Title Area
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .pointerInput(Unit) {
-                                            detectDragGestures { change, dragAmount ->
-                                                change.consume()
-                                                pipOffset = Offset(
-                                                    x = pipOffset.x + dragAmount.x,
-                                                    y = pipOffset.y + dragAmount.y
-                                                )
-                                            }
-                                        },
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.DragHandle,
-                                        contentDescription = "Drag Pop-Up Window",
-                                        tint = Color.White.copy(alpha = 0.85f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = activeMediaItem.title.ifBlank { "Pop-Up Player" },
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                // Fullscreen Button
-                                IconButton(
-                                    onClick = { isPipActive = false },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Fullscreen,
-                                        contentDescription = "Restore Fullscreen",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(4.dp))
-
-                                // Close Button
-                                IconButton(
-                                    onClick = {
-                                        isPipActive = false
-                                        try {
-                                            if (effectiveEngine == "VLC") {
-                                                vlcPlayer.pause()
-                                            } else {
-                                                exoPlayer.pause()
-                                            }
-                                        } catch (e: Exception) {}
-                                        isPlaying = false
-                                    },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Close Pop-Up Player",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
-                            // Center Clean Controls: Backward -10s, Toggle Play/Pause, Forward +10s
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.32f))
                             ) {
+                                // Top Drag Bar & Title & Window Buttons
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
-                                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
-                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                        .fillMaxWidth()
+                                        .align(Alignment.TopCenter)
+                                        .background(Color.Black.copy(alpha = 0.52f))
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // Backward 10s
-                                    IconButton(
-                                        onClick = {
-                                            val target = (currentPosition - 10000L).coerceAtLeast(0L)
-                                            performSeek(target)
-                                        },
-                                        modifier = Modifier.size(32.dp)
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.Replay10,
-                                            contentDescription = "Backward 10s",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
+                                            imageVector = Icons.Default.DragHandle,
+                                            contentDescription = "Drag Pop-Up Window",
+                                            tint = Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = activeMediaItem.title.ifBlank { "Pop-Up Player" },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
 
-                                    // Toggle Play / Pause Button
+                                    IconButton(
+                                        onClick = { isPipActive = false },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Fullscreen,
+                                            contentDescription = "Restore Fullscreen",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.width(4.dp))
+
                                     IconButton(
                                         onClick = {
-                                            if (effectiveEngine == "VLC") {
-                                                if (vlcPlayer.isPlaying) {
+                                            isPipActive = false
+                                            try {
+                                                if (effectiveEngine == "VLC") {
                                                     vlcPlayer.pause()
-                                                    isPlaying = false
                                                 } else {
-                                                    vlcPlayer.play()
-                                                    isPlaying = true
-                                                }
-                                            } else {
-                                                if (exoPlayer.isPlaying) {
                                                     exoPlayer.pause()
-                                                    isPlaying = false
-                                                } else {
-                                                    exoPlayer.play()
-                                                    isPlaying = true
                                                 }
-                                            }
+                                            } catch (e: Exception) {}
+                                            isPlaying = false
                                         },
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                        modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(
-                                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = if (isPlaying) "Pause" else "Play",
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-
-                                    // Forward 10s
-                                    IconButton(
-                                        onClick = {
-                                            val maxDur = if (duration > 0) duration else Long.MAX_VALUE
-                                            val target = (currentPosition + 10000L).coerceAtMost(maxDur)
-                                            performSeek(target)
-                                        },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Forward10,
-                                            contentDescription = "Forward 10s",
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Close Pop-Up Player",
                                             tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
-                            }
 
-                            // Thin Progress Indicator along the bottom edge
-                            LinearProgressIndicator(
-                                progress = { if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .align(Alignment.BottomCenter),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = Color.White.copy(alpha = 0.2f)
-                            )
+                                // Center Clean Controls: Backward -10s, Toggle Play/Pause, Forward +10s
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                isPipControlsVisible = true
+                                                val target = (currentPosition - 10000L).coerceAtLeast(0L)
+                                                performSeek(target)
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Replay10,
+                                                contentDescription = "Backward 10s",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                isPipControlsVisible = true
+                                                if (effectiveEngine == "VLC") {
+                                                    if (vlcPlayer.isPlaying) {
+                                                        vlcPlayer.pause()
+                                                        isPlaying = false
+                                                    } else {
+                                                        vlcPlayer.play()
+                                                        isPlaying = true
+                                                    }
+                                                } else {
+                                                    if (exoPlayer.isPlaying) {
+                                                        exoPlayer.pause()
+                                                        isPlaying = false
+                                                    } else {
+                                                        exoPlayer.play()
+                                                        isPlaying = true
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                isPipControlsVisible = true
+                                                val maxDur = if (duration > 0) duration else Long.MAX_VALUE
+                                                val target = (currentPosition + 10000L).coerceAtMost(maxDur)
+                                                performSeek(target)
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Forward10,
+                                                contentDescription = "Forward 10s",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
+
+                        // Thin Progress Indicator along the bottom edge
+                        LinearProgressIndicator(
+                            progress = { if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .align(Alignment.BottomCenter),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = Color.White.copy(alpha = 0.2f)
+                        )
                     }
                 }
             }
@@ -3620,11 +3727,11 @@ fun PlayerScreen(
                     }
                 }
 
-                // Unified Subtitle Engine Overlay (renders dynamically styled primary + secondary subtitles across both VLC & ExoPlayer)
+                // Unified Subtitle Engine Overlay (hidden inside tiny system PiP window to keep frame unobstructed)
                 val hasSecondaryOverlay = subEngineState.secondaryCues.isNotEmpty()
-                val isSubtitleOverlayVisible = (subEngineState.isEnabled &&
+                val isSubtitleOverlayVisible = !isInPipMode && ((subEngineState.isEnabled &&
                     !subEngineState.isBitmapSubtitleActive &&
-                    !(effectiveEngine == "VLC" && !viewModel.subtitleEngine.hasParsedCues())) || hasSecondaryOverlay
+                    !(effectiveEngine == "VLC" && !viewModel.subtitleEngine.hasParsedCues())) || hasSecondaryOverlay)
 
                 UnifiedSubtitleOverlay(
                     cues = subEngineState.currentCues,
@@ -3900,7 +4007,7 @@ fun PlayerScreen(
 
             // Gesture Feedback HUD overlay
             AnimatedVisibility(
-                visible = gestureFeedbackType.isNotEmpty(),
+                visible = !isInPipMode && gestureFeedbackType.isNotEmpty(),
                 enter = fadeIn() + scaleIn(),
                 exit = fadeOut() + scaleOut(),
                 modifier = Modifier.align(Alignment.Center)
@@ -3941,7 +4048,7 @@ fun PlayerScreen(
 
             // Hold-to-2.0x Fast-Forward Floating Pill at Top Center
             AnimatedVisibility(
-                visible = isLongPressSpeedBoostActive,
+                visible = !isInPipMode && isLongPressSpeedBoostActive,
                 enter = fadeIn(tween(150)) + scaleIn(tween(150)),
                 exit = fadeOut(tween(150)) + scaleOut(tween(150)),
                 modifier = Modifier
@@ -3976,9 +4083,9 @@ fun PlayerScreen(
                 }
             }
 
-            // Hardware Volume Overlay HUD (visible in normal and locked mode)
+            // Hardware Volume Overlay HUD (visible in normal and locked mode, hidden in PiP)
             AnimatedVisibility(
-                visible = showHwVolumeHud && hwVolPercent != null,
+                visible = !isInPipMode && showHwVolumeHud && hwVolPercent != null,
                 enter = fadeIn() + scaleIn(),
                 exit = fadeOut() + scaleOut(),
                 modifier = Modifier.align(Alignment.Center)
@@ -4615,430 +4722,82 @@ fun PlayerScreen(
                                     .navigationBarsPadding()
                                     .padding(horizontal = 24.dp, vertical = 8.dp)
                             ) {
-                                // YouTube style scrubbing floating preview card attached to drag thumb
-                                if (isScrubbing) {
-                                    BoxWithConstraints(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 8.dp)
-                                    ) {
-                                        val totalWidth = maxWidth
-                                        val cardWidth = 160.dp
-                                        val fraction = if (duration > 0) (scrubPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
-                                        val thumbX = totalWidth * fraction
-                                        val targetOffset = thumbX - (cardWidth / 2)
-                                        val clampedOffset = targetOffset.coerceIn(0.dp, (totalWidth - cardWidth).coerceAtLeast(0.dp))
-                                        val arrowX = (thumbX - clampedOffset).coerceIn(16.dp, cardWidth - 16.dp)
-
-                                        Box(
-                                            modifier = Modifier
-                                                .offset(x = clampedOffset)
-                                                .width(cardWidth)
-                                        ) {
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally
-                                            ) {
-                                                Card(
-                                                    colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.95f)),
-                                                    border = null,
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                                                    modifier = Modifier
-                                                        .width(cardWidth)
-                                                        .height(96.dp)
-                                                ) {
-                                                    Column(
-                                                        modifier = Modifier.fillMaxSize(),
-                                                        verticalArrangement = Arrangement.SpaceBetween,
-                                                        horizontalAlignment = Alignment.CenterHorizontally
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .weight(1f)
-                                                                .background(Color.DarkGray.copy(alpha = 0.4f)),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            val previewBitmap = scrubbingBitmap
-                                                            if (previewBitmap != null) {
-                                                                androidx.compose.foundation.Image(
-                                                                    bitmap = previewBitmap.asImageBitmap(),
-                                                                    contentDescription = "Scrubbing frame preview",
-                                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                                                    modifier = Modifier.fillMaxSize()
-                                                                )
-                                                            } else {
-                                                                Column(
-                                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                                    verticalArrangement = Arrangement.Center
-                                                                ) {
-                                                                    Icon(
-                                                                        imageVector = Icons.Default.PlayCircleOutline,
-                                                                        contentDescription = null,
-                                                                        tint = MaterialTheme.colorScheme.primary,
-                                                                        modifier = Modifier.size(24.dp)
-                                                                    )
-                                                                    Spacer(modifier = Modifier.height(2.dp))
-                                                                    Text(
-                                                                        text = "Seeking",
-                                                                        color = Color.White.copy(alpha = 0.7f),
-                                                                        fontSize = 9.sp,
-                                                                        fontWeight = FontWeight.Bold
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .background(MaterialTheme.colorScheme.primary)
-                                                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            val deltaSec = ((scrubPosition - currentPosition) / 1000L)
-                                                            val deltaText = when {
-                                                                deltaSec > 0L -> " (+${deltaSec}s)"
-                                                                deltaSec < 0L -> " (${deltaSec}s)"
-                                                                else -> ""
-                                                            }
-                                                            Text(
-                                                                text = formatPlayerDuration(scrubPosition) + deltaText,
-                                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                                fontSize = 10.5.sp,
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                maxLines = 1
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                // Pointer indicator attached to drag thumb position
-                                                val pointerColor = MaterialTheme.colorScheme.primary
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(6.dp)
-                                                ) {
-                                                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-                                                        val pointerPx = arrowX.toPx()
-                                                        val path = androidx.compose.ui.graphics.Path().apply {
-                                                            moveTo(pointerPx - 8f, 0f)
-                                                            lineTo(pointerPx + 8f, 0f)
-                                                            lineTo(pointerPx, 10f)
-                                                            close()
-                                                        }
-                                                        drawPath(path, color = pointerColor)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                val displayPosition = if (isScrubbing) scrubPosition else currentPosition
-                                val activeSkippablePoint = remember(videoPoints, displayPosition) {
-                                    val skippable = com.emptysol.aeroplayer.util.VideoPointDetector.getActiveSkippablePoint(videoPoints, displayPosition)
-                                    if (skippable != null) {
-                                        skippable
-                                    } else {
-                                        // Also detect if currently in Intro/Prologue or Post-Credit chapter even if flag was default
-                                        val active = com.emptysol.aeroplayer.util.VideoPointDetector.getActivePoint(videoPoints, displayPosition)
-                                        if (active != null && (
-                                            active.type == com.emptysol.aeroplayer.util.VideoPointType.PROLOGUE ||
-                                            active.type == com.emptysol.aeroplayer.util.VideoPointType.RECAP ||
-                                            active.type == com.emptysol.aeroplayer.util.VideoPointType.CREDITS ||
-                                            active.type == com.emptysol.aeroplayer.util.VideoPointType.POST_CREDIT ||
-                                            active.title.contains("Intro", ignoreCase = true) ||
-                                            active.title.contains("Opening", ignoreCase = true) ||
-                                            active.title.contains("Post", ignoreCase = true) ||
-                                            active.title.contains("Credit", ignoreCase = true)
-                                        )) {
-                                            active
-                                        } else null
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = formatPlayerDuration(displayPosition) + " / " + formatPlayerDuration(duration),
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        // Dynamic OTT Skip Option next to Aspect Ratio icon (Disney+ Hotstar style)
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = activeMediaItem.isVideo && !playAsAudioOnly && activeSkippablePoint != null,
-                                            enter = fadeIn(animationSpec = tween(220)) + expandHorizontally(),
-                                            exit = fadeOut(animationSpec = tween(180)) + shrinkHorizontally()
-                                        ) {
-                                            activeSkippablePoint?.let { point ->
-                                                val isPrologue = point.type == com.emptysol.aeroplayer.util.VideoPointType.PROLOGUE || point.type == com.emptysol.aeroplayer.util.VideoPointType.RECAP
-                                                val isPostCredit = point.type == com.emptysol.aeroplayer.util.VideoPointType.POST_CREDIT || point.title.contains("Post", ignoreCase = true)
-                                                val skipLabel = when {
-                                                    point.title.contains("Intro", ignoreCase = true) -> "Skip Intro"
-                                                    point.title.contains("Opening", ignoreCase = true) -> "Skip Opening"
-                                                    point.title.contains("Recap", ignoreCase = true) -> "Skip Recap"
-                                                    isPrologue -> "Skip Intro"
-                                                    isPostCredit -> "Skip Post-Credit"
-                                                    point.title.contains("Credit", ignoreCase = true) -> "Skip Credits"
-                                                    else -> "Skip Scene"
-                                                }
-                                                val skipIcon = if (isPrologue) Icons.Default.FastForward else Icons.Default.SkipNext
-
-                                                Surface(
-                                                    onClick = {
-                                                        hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                                        val targetMs = (point.skipTargetMs + 100L).coerceAtMost(duration)
-                                                        if (effectiveEngine == "VLC") {
-                                                            vlcPlayer.seekTo(targetMs)
-                                                        } else {
-                                                            exoPlayer.seekTo(targetMs)
-                                                        }
-                                                        currentPosition = targetMs
-                                                        android.widget.Toast.makeText(context, "$skipLabel (${formatPlayerDuration(targetMs)})", android.widget.Toast.LENGTH_SHORT).show()
-                                                    },
-                                                    shape = RoundedCornerShape(18.dp),
-                                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f),
-                                                    border = null,
-                                                    shadowElevation = 6.dp,
-                                                    modifier = Modifier.testTag("dynamic_skip_button")
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = skipIcon,
-                                                            contentDescription = skipLabel,
-                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                            modifier = Modifier.size(15.dp)
-                                                        )
-                                                        Text(
-                                                            text = skipLabel,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Black,
-                                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // Jellyfin / IntroSkipper MediaSegment Skip Pill (Intro / Outro / Recap)
-                                        val activeJellyfinSegment = remember(jfPlaybackContext, displayPosition) {
-                                            jfPlaybackContext?.segments?.firstOrNull { seg ->
-                                                seg.endMs > seg.startMs && displayPosition in seg.startMs until seg.endMs
-                                            }
-                                        }
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = activeMediaItem.isVideo && !playAsAudioOnly && activeJellyfinSegment != null,
-                                            enter = fadeIn(animationSpec = tween(220)) + expandHorizontally(),
-                                            exit = fadeOut(animationSpec = tween(180)) + shrinkHorizontally()
-                                        ) {
-                                            activeJellyfinSegment?.let { seg ->
-                                                val skipLabel = "Skip ${seg.type.label}"
-                                                Surface(
-                                                    onClick = {
-                                                        hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                                        val targetMs = (seg.endMs + 100L).coerceAtMost(duration.coerceAtLeast(seg.endMs + 100L))
-                                                        performSeek(targetMs)
-                                                        android.widget.Toast.makeText(context, "$skipLabel (${formatPlayerDuration(targetMs)})", android.widget.Toast.LENGTH_SHORT).show()
-                                                    },
-                                                    shape = RoundedCornerShape(18.dp),
-                                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
-                                                    shadowElevation = 6.dp,
-                                                    modifier = Modifier.testTag("jellyfin_segment_skip_pill")
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.FastForward,
-                                                            contentDescription = skipLabel,
-                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                            modifier = Modifier.size(15.dp)
-                                                        )
-                                                        Text(
-                                                            text = skipLabel,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Black,
-                                                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // Episode Auto-Queue "Next Episode" Floating Pill during final 30s of video
-                                        val liveQueue by viewModel.playQueue.collectAsStateWithLifecycle()
-                                        val liveQueueIdx by viewModel.currentQueueIndex.collectAsStateWithLifecycle()
-                                        val allVideos by viewModel.mediaList.collectAsStateWithLifecycle()
-                                        val nextEpisodeCandidate = remember(activeMediaItem.uriString, liveQueue, liveQueueIdx, allVideos) {
-                                            if (liveQueue.size > 1 && liveQueueIdx in 0 until liveQueue.lastIndex) {
-                                                liveQueue[liveQueueIdx + 1]
-                                            } else {
-                                                val currentFolder = activeMediaItem.path?.substringBeforeLast('/', "") ?: ""
-                                                val siblings = allVideos
-                                                    .filter { it.isVideo && (currentFolder.isBlank() || it.path?.substringBeforeLast('/', "") == currentFolder) }
-                                                    .sortedWith(compareBy({ it.title.lowercase() }, { it.dateAdded }))
-                                                val curIdx = siblings.indexOfFirst { it.uriString == activeMediaItem.uriString }
-                                                if (curIdx in 0 until siblings.lastIndex) siblings[curIdx + 1] else null
-                                            }
-                                        }
-                                        val remainingMs = (duration - displayPosition).coerceAtLeast(0L)
-                                        val showNextEpisodePill = activeMediaItem.isVideo &&
-                                            !playAsAudioOnly &&
-                                            duration >= 45_000L &&
-                                            remainingMs in 1_000L..30_000L &&
-                                            nextEpisodeCandidate != null
-
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = showNextEpisodePill,
-                                            enter = fadeIn(animationSpec = tween(220)) + expandHorizontally(),
-                                            exit = fadeOut(animationSpec = tween(180)) + shrinkHorizontally()
-                                        ) {
-                                            nextEpisodeCandidate?.let { nextEp ->
-                                                val remSec = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
-                                                Surface(
-                                                    onClick = {
-                                                        hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                        if (liveQueue.size > 1 && liveQueueIdx in 0 until liveQueue.lastIndex) {
-                                                            triggerTrackStep(true)
-                                                        } else {
-                                                            viewModel.setPlayingItem(nextEp)
-                                                            activeMediaItem = nextEp
-                                                        }
-                                                    },
-                                                    shape = RoundedCornerShape(18.dp),
-                                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.95f),
-                                                    shadowElevation = 6.dp,
-                                                    modifier = Modifier.testTag("next_episode_floating_pill")
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.SkipNext,
-                                                            contentDescription = "Next Episode",
-                                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                            modifier = Modifier.size(15.dp)
-                                                        )
-                                                        Text(
-                                                            text = "Next Ep (${remSec}s): ${nextEp.title.take(18)}",
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Black,
-                                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                            maxLines = 1
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // Cinema Pro HUD Quick Pills (Active A-B Loop, +85s OP Skip, Unified Pro HUD)
-                                        com.emptysol.aeroplayer.ui.components.CinemaProQuickPills(
-                                            hudState = cinemaProHudState,
-                                            onOpenCinemaProHud = {
-                                                viewModel.ensureDefaultBands()
-                                                showCinemaProHudSheet = true
-                                            },
-                                            onSkipIntroOp = {
-                                                hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                                val targetMs = com.emptysol.aeroplayer.player.CinemaProLogic.computeSkipIntroTarget(
-                                                    currentPositionMs = currentPosition,
-                                                    durationMs = duration,
-                                                    skipSeconds = cinemaProHudState.skipIntroSeconds
-                                                )
-                                                if (effectiveEngine == "VLC") vlcPlayer.seekTo(targetMs) else exoPlayer.seekTo(targetMs)
-                                                currentPosition = targetMs
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    "Skipped +${cinemaProHudState.skipIntroSeconds}s (${com.emptysol.aeroplayer.player.CinemaProLogic.formatTimestamp(targetMs)})",
-                                                    android.widget.Toast.LENGTH_SHORT
-                                                ).show()
-                                            },
-                                            onClearAbLoop = {
-                                                cinemaProHudState = com.emptysol.aeroplayer.player.CinemaProLogic.clearLoop(cinemaProHudState)
-                                            }
-                                        )
-
-                                        // Aspect Ratio / Screen Fit Button on top of progressbar right side
-                                        IconButton(
-                                            onClick = {
-                                                hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                                val modes = listOf(
-                                                    AspectRatioFrameLayout.RESIZE_MODE_FIT to "Fit (Original)",
-                                                    AspectRatioFrameLayout.RESIZE_MODE_FILL to "Stretch / Fill",
-                                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Zoom / Crop",
-                                                    AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH to "16:9 Widescreen",
-                                                    AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT to "4:3 Standard",
-                                                    100 to "21:9 Cinema"
-                                                )
-                                                val currentModeIndex = modes.indexOfFirst { it.first == resizeMode }.coerceAtLeast(0)
-                                                val nextModeIndex = (currentModeIndex + 1) % modes.size
-                                                val nextMode = modes[nextModeIndex]
-                                                resizeMode = nextMode.first
-                                                gestureFeedbackValue = "Aspect: ${nextMode.second}"
-                                                gestureFeedbackType = "aspect_ratio"
-                                                coroutineScope.launch {
-                                                    delay(1000)
-                                                    if (gestureFeedbackType == "aspect_ratio") {
-                                                        gestureFeedbackType = ""
-                                                    }
-                                                }
-                                            },
-                                            modifier = Modifier.size(32.dp).testTag("aspect_ratio_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.AspectRatio,
-                                                contentDescription = "Aspect Ratio",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                val bufferedFraction = remember(currentPosition, duration, effectiveEngine) {
-                                    if (duration <= 0L) 0f
-                                    else if (effectiveEngine == "VLC") {
-                                        ((currentPosition + 15_000L).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-                                    } else {
-                                        (exoPlayer.bufferedPosition.coerceAtLeast(currentPosition).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-                                    }
-                                }
-
-                                SmoothSeekBar(
-                                    position = displayPosition,
-                                    duration = duration,
-                                    isScrubbing = isScrubbing,
-                                    onScrubStart = {
+                                PlayerTimelineAndQuickPillsSection(
+                                    viewModel = viewModel,
+                                    activeMediaItem = activeMediaItem,
+                                    playAsAudioOnly = playAsAudioOnly,
+                                    effectiveEngine = effectiveEngine,
+                                    exoPlayer = exoPlayer,
+                                    vlcPlayer = vlcPlayer,
+                                    videoPoints = videoPoints,
+                                    jfPlaybackContext = jfPlaybackContext,
+                                    cinemaProHudState = cinemaProHudState,
+                                    resizeMode = resizeMode,
+                                    currentPositionProvider = { currentPosition },
+                                    scrubPositionProvider = { scrubPosition },
+                                    durationProvider = { duration },
+                                    isScrubbingProvider = { isScrubbing },
+                                    scrubbingBitmapProvider = { scrubbingBitmap },
+                                    onScrubStart = { pos ->
                                         isScrubbing = true
-                                        scrubPosition = displayPosition
+                                        scrubPosition = pos
                                     },
                                     onScrubPositionChange = { pos -> scrubPosition = pos },
                                     onScrubEnd = { pos ->
                                         isScrubbing = false
                                         performSeek(pos)
                                     },
-                                    bufferedFraction = bufferedFraction,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("player_timeline_slider")
+                                    onPerformSeek = { targetMs -> performSeek(targetMs) },
+                                    onStepNextEpisode = { nextEp, fromQueue ->
+                                        if (fromQueue) {
+                                            triggerTrackStep(true)
+                                        } else {
+                                            viewModel.setPlayingItem(nextEp)
+                                            activeMediaItem = nextEp
+                                        }
+                                    },
+                                    onOpenCinemaProHud = {
+                                        viewModel.ensureDefaultBands()
+                                        showCinemaProHudSheet = true
+                                    },
+                                    onSkipIntroOp = {
+                                        val targetMs = com.emptysol.aeroplayer.player.CinemaProLogic.computeSkipIntroTarget(
+                                            currentPositionMs = currentPosition,
+                                            durationMs = duration,
+                                            skipSeconds = cinemaProHudState.skipIntroSeconds
+                                        )
+                                        performSeek(targetMs)
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Skipped +${cinemaProHudState.skipIntroSeconds}s (${com.emptysol.aeroplayer.player.CinemaProLogic.formatTimestamp(targetMs)})",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onClearAbLoop = {
+                                        cinemaProHudState = com.emptysol.aeroplayer.player.CinemaProLogic.clearLoop(cinemaProHudState)
+                                    },
+                                    onCycleAspectRatio = {
+                                        val modes = listOf(
+                                            AspectRatioFrameLayout.RESIZE_MODE_FIT to "Fit (Original)",
+                                            AspectRatioFrameLayout.RESIZE_MODE_FILL to "Stretch / Fill",
+                                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Zoom / Crop",
+                                            AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH to "16:9 Widescreen",
+                                            AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT to "4:3 Standard",
+                                            100 to "21:9 Cinema"
+                                        )
+                                        val currentModeIndex = modes.indexOfFirst { it.first == resizeMode }.coerceAtLeast(0)
+                                        val nextModeIndex = (currentModeIndex + 1) % modes.size
+                                        val nextMode = modes[nextModeIndex]
+                                        resizeMode = nextMode.first
+                                        gestureFeedbackValue = "Aspect: ${nextMode.second}"
+                                        gestureFeedbackType = "aspect_ratio"
+                                        coroutineScope.launch {
+                                            delay(1000)
+                                            if (gestureFeedbackType == "aspect_ratio") {
+                                                gestureFeedbackType = ""
+                                            }
+                                        }
+                                    }
                                 )
 
                                 if (!isLandscape) {
@@ -5184,18 +4943,17 @@ fun PlayerScreen(
                                                             )
                                                         }
 
-                                                        // 6. Pop-Up Player Button
+                                                        // 6. Pop-Up / System PiP Player Button
                                                         IconButton(
                                                             onClick = {
                                                                 hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                                showAdvancedControlsSheet = false
-                                                                isPipActive = !isPipActive
+                                                                triggerPipMode()
                                                             },
                                                             modifier = Modifier.size(36.dp).testTag("popup_player_button_portrait")
                                                         ) {
                                                             Icon(
                                                                 imageVector = Icons.Default.PictureInPicture,
-                                                                contentDescription = "Pop-Up Player",
+                                                                contentDescription = "Picture-in-Picture",
                                                                 tint = if (isPipActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                                                 modifier = Modifier.size(20.dp)
                                                             )
@@ -5356,18 +5114,17 @@ fun PlayerScreen(
                                                             )
                                                         }
 
-                                                        // 6. Pop-Up Player Button
+                                                        // 6. Pop-Up / System PiP Player Button
                                                         IconButton(
                                                             onClick = {
                                                                 hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                                showAdvancedControlsSheet = false
-                                                                isPipActive = !isPipActive
+                                                                triggerPipMode()
                                                             },
                                                             modifier = Modifier.size(36.dp).testTag("popup_player_button_landscape")
                                                         ) {
                                                             Icon(
                                                                 imageVector = Icons.Default.PictureInPicture,
-                                                                contentDescription = "Pop-Up Player",
+                                                                contentDescription = "Picture-in-Picture",
                                                                 tint = if (isPipActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                                                 modifier = Modifier.size(20.dp)
                                                             )
@@ -5657,9 +5414,9 @@ fun PlayerScreen(
         isOpen = showAdvancedControlsSheet,
         onDismissRequest = { showAdvancedControlsSheet = false }
     ) {
-        val playQueue by viewModel.playQueue.collectAsState()
-        val eqEnabled by viewModel.equalizerEnabled.collectAsState()
-        val currentPreset by viewModel.currentEqualizerPreset.collectAsState()
+        val playQueue by viewModel.playQueue.collectAsStateWithLifecycle()
+        val eqEnabled by viewModel.equalizerEnabled.collectAsStateWithLifecycle()
+        val currentPreset by viewModel.currentEqualizerPreset.collectAsStateWithLifecycle()
         val isAudio = !activeMediaItem.isVideo || playAsAudioOnly
         val engineSpeed = if (effectiveEngine == "VLC") vlcPlayer.playbackSpeed else exoPlayer.playbackParameters.speed
 
@@ -5702,8 +5459,7 @@ fun PlayerScreen(
             onToggleAudioOnly = { playAsAudioOnly = !playAsAudioOnly },
             isPipActive = isPipActive,
             onTogglePip = {
-                showAdvancedControlsSheet = false
-                isPipActive = !isPipActive
+                triggerPipMode()
             },
             sleepTimeLeftMinutes = sleepTimeLeftMinutes,
             onSetSleepTimer = { mins ->
@@ -6714,9 +6470,9 @@ fun PlayerScreen(
 
     // Unified Cinema Pro Player HUD Bottom Sheet
     if (showCinemaProHudSheet) {
-        val eqEnabled by viewModel.equalizerEnabled.collectAsState()
-        val eqBands by viewModel.equalizerBands.collectAsState()
-        val currentPreset by viewModel.currentEqualizerPreset.collectAsState()
+        val eqEnabled by viewModel.equalizerEnabled.collectAsStateWithLifecycle()
+        val eqBands by viewModel.equalizerBands.collectAsStateWithLifecycle()
+        val currentPreset by viewModel.currentEqualizerPreset.collectAsStateWithLifecycle()
 
         com.emptysol.aeroplayer.ui.components.CinemaProHudBottomSheet(
             hudState = cinemaProHudState,
@@ -6776,9 +6532,9 @@ fun PlayerScreen(
 
     // Equalizer Bottom Sheet
     if (showEqualizerSheet) {
-        val eqEnabled by viewModel.equalizerEnabled.collectAsState()
-        val eqBands by viewModel.equalizerBands.collectAsState()
-        val currentPreset by viewModel.currentEqualizerPreset.collectAsState()
+        val eqEnabled by viewModel.equalizerEnabled.collectAsStateWithLifecycle()
+        val eqBands by viewModel.equalizerBands.collectAsStateWithLifecycle()
+        val currentPreset by viewModel.currentEqualizerPreset.collectAsStateWithLifecycle()
         val eqSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
 
         ModalBottomSheet(
@@ -8717,8 +8473,8 @@ Subtitle for ${activeMediaItem.title} ($selectedLanguage)
 
     // Play Queue bottom sheet UI
     if (showQueueSheet) {
-        val playQueue by viewModel.playQueue.collectAsState()
-        val currentQueueIndex by viewModel.currentQueueIndex.collectAsState()
+        val playQueue by viewModel.playQueue.collectAsStateWithLifecycle()
+        val currentQueueIndex by viewModel.currentQueueIndex.collectAsStateWithLifecycle()
         var queueGroupingMode by remember { mutableStateOf("All") } // "All" or "Folder"
         val expandedFolders = remember { mutableStateMapOf<String, Boolean>() }
 
@@ -10798,5 +10554,416 @@ private fun PlayerVideoSurfaceHost(
         }
     }
 }
+
+/**
+ * Isolated playback timeline, scrubbing preview card, dynamic skip pills, and SeekBar section.
+ * Reads fast-changing currentPosition/scrubPosition ticks inside its own recomposition scope
+ * so parent HUD transport controls and utility pills stay completely skipped during playback ticks.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun PlayerTimelineAndQuickPillsSection(
+    viewModel: MainViewModel,
+    activeMediaItem: MediaEntity,
+    playAsAudioOnly: Boolean,
+    effectiveEngine: String,
+    exoPlayer: ExoPlayer,
+    vlcPlayer: VlcPlayerWrapper,
+    videoPoints: List<com.emptysol.aeroplayer.util.VideoPoint>,
+    jfPlaybackContext: com.emptysol.aeroplayer.resolver.JellyfinPlaybackSessionContext?,
+    cinemaProHudState: com.emptysol.aeroplayer.player.CinemaProHudState,
+    resizeMode: Int,
+    currentPositionProvider: () -> Long,
+    scrubPositionProvider: () -> Long,
+    durationProvider: () -> Long,
+    isScrubbingProvider: () -> Boolean,
+    scrubbingBitmapProvider: () -> android.graphics.Bitmap?,
+    onScrubStart: (Long) -> Unit,
+    onScrubPositionChange: (Long) -> Unit,
+    onScrubEnd: (Long) -> Unit,
+    onPerformSeek: (Long) -> Unit,
+    onStepNextEpisode: (MediaEntity, Boolean) -> Unit,
+    onOpenCinemaProHud: () -> Unit,
+    onSkipIntroOp: () -> Unit,
+    onClearAbLoop: () -> Unit,
+    onCycleAspectRatio: () -> Unit
+) {
+    val context = LocalContext.current
+    val hapticFeedback = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val currentPosition = currentPositionProvider()
+    val scrubPosition = scrubPositionProvider()
+    val duration = durationProvider()
+    val isScrubbing = isScrubbingProvider()
+    val displayPosition = if (isScrubbing) scrubPosition else currentPosition
+
+    if (isScrubbing) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+        ) {
+            val totalWidth = maxWidth
+            val cardWidth = 160.dp
+            val fraction = if (duration > 0) (scrubPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+            val thumbX = totalWidth * fraction
+            val targetOffset = thumbX - (cardWidth / 2)
+            val clampedOffset = targetOffset.coerceIn(0.dp, (totalWidth - cardWidth).coerceAtLeast(0.dp))
+            val arrowX = (thumbX - clampedOffset).coerceIn(16.dp, cardWidth - 16.dp)
+
+            Box(
+                modifier = Modifier
+                    .offset(x = clampedOffset)
+                    .width(cardWidth)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.95f)),
+                        border = null,
+                        shape = RoundedCornerShape(12.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                        modifier = Modifier
+                            .width(cardWidth)
+                            .height(96.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .background(Color.DarkGray.copy(alpha = 0.4f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val previewBitmap = scrubbingBitmapProvider()
+                                if (previewBitmap != null) {
+                                    androidx.compose.foundation.Image(
+                                        bitmap = previewBitmap.asImageBitmap(),
+                                        contentDescription = "Scrubbing frame preview",
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayCircleOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "Seeking",
+                                            color = Color.White.copy(alpha = 0.7f),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val deltaSec = ((scrubPosition - currentPosition) / 1000L)
+                                val deltaText = when {
+                                    deltaSec > 0L -> " (+${deltaSec}s)"
+                                    deltaSec < 0L -> " (${deltaSec}s)"
+                                    else -> ""
+                                }
+                                Text(
+                                    text = formatPlayerDuration(scrubPosition) + deltaText,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    val pointerColor = MaterialTheme.colorScheme.primary
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                    ) {
+                        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                            val pointerPx = arrowX.toPx()
+                            val path = androidx.compose.ui.graphics.Path().apply {
+                                moveTo(pointerPx - 8f, 0f)
+                                lineTo(pointerPx + 8f, 0f)
+                                lineTo(pointerPx, 10f)
+                                close()
+                            }
+                            drawPath(path, color = pointerColor)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val activeSkippablePoint = remember(videoPoints, displayPosition) {
+        val skippable = com.emptysol.aeroplayer.util.VideoPointDetector.getActiveSkippablePoint(videoPoints, displayPosition)
+        if (skippable != null) {
+            skippable
+        } else {
+            val active = com.emptysol.aeroplayer.util.VideoPointDetector.getActivePoint(videoPoints, displayPosition)
+            if (active != null && (
+                active.type == com.emptysol.aeroplayer.util.VideoPointType.PROLOGUE ||
+                active.type == com.emptysol.aeroplayer.util.VideoPointType.RECAP ||
+                active.type == com.emptysol.aeroplayer.util.VideoPointType.CREDITS ||
+                active.type == com.emptysol.aeroplayer.util.VideoPointType.POST_CREDIT ||
+                active.title.contains("Intro", ignoreCase = true) ||
+                active.title.contains("Opening", ignoreCase = true) ||
+                active.title.contains("Post", ignoreCase = true) ||
+                active.title.contains("Credit", ignoreCase = true)
+            )) {
+                active
+            } else null
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = formatPlayerDuration(displayPosition) + " / " + formatPlayerDuration(duration),
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = activeMediaItem.isVideo && !playAsAudioOnly && activeSkippablePoint != null,
+                enter = fadeIn(animationSpec = tween(220)) + expandHorizontally(),
+                exit = fadeOut(animationSpec = tween(180)) + shrinkHorizontally()
+            ) {
+                activeSkippablePoint?.let { point ->
+                    val isPrologue = point.type == com.emptysol.aeroplayer.util.VideoPointType.PROLOGUE ||
+                        point.type == com.emptysol.aeroplayer.util.VideoPointType.RECAP
+                    val isPostCredit = point.type == com.emptysol.aeroplayer.util.VideoPointType.POST_CREDIT ||
+                        point.title.contains("Post", ignoreCase = true)
+                    val skipLabel = when {
+                        point.title.contains("Intro", ignoreCase = true) -> "Skip Intro"
+                        point.title.contains("Opening", ignoreCase = true) -> "Skip Opening"
+                        point.title.contains("Recap", ignoreCase = true) -> "Skip Recap"
+                        isPrologue -> "Skip Intro"
+                        isPostCredit -> "Skip Post-Credit"
+                        point.title.contains("Credit", ignoreCase = true) -> "Skip Credits"
+                        else -> "Skip Scene"
+                    }
+                    val skipIcon = if (isPrologue) Icons.Default.FastForward else Icons.Default.SkipNext
+
+                    Surface(
+                        onClick = {
+                            hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            val targetMs = (point.skipTargetMs + 100L).coerceAtMost(duration)
+                            onPerformSeek(targetMs)
+                            android.widget.Toast.makeText(context, "$skipLabel (${formatPlayerDuration(targetMs)})", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f),
+                        border = null,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.testTag("dynamic_skip_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                imageVector = skipIcon,
+                                contentDescription = skipLabel,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = skipLabel,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            val activeJellyfinSegment = remember(jfPlaybackContext, displayPosition) {
+                jfPlaybackContext?.segments?.firstOrNull { seg ->
+                    seg.endMs > seg.startMs && displayPosition in seg.startMs until seg.endMs
+                }
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = activeMediaItem.isVideo && !playAsAudioOnly && activeJellyfinSegment != null,
+                enter = fadeIn(animationSpec = tween(220)) + expandHorizontally(),
+                exit = fadeOut(animationSpec = tween(180)) + shrinkHorizontally()
+            ) {
+                activeJellyfinSegment?.let { seg ->
+                    val skipLabel = "Skip ${seg.type.label}"
+                    Surface(
+                        onClick = {
+                            hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            val targetMs = (seg.endMs + 100L).coerceAtMost(duration.coerceAtLeast(seg.endMs + 100L))
+                            onPerformSeek(targetMs)
+                            android.widget.Toast.makeText(context, "$skipLabel (${formatPlayerDuration(targetMs)})", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.testTag("jellyfin_segment_skip_pill")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FastForward,
+                                contentDescription = skipLabel,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = skipLabel,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            val liveQueue by viewModel.playQueue.collectAsStateWithLifecycle()
+            val liveQueueIdx by viewModel.currentQueueIndex.collectAsStateWithLifecycle()
+            val allVideos by viewModel.mediaList.collectAsStateWithLifecycle()
+            val nextEpisodeCandidate = remember(activeMediaItem.uriString, liveQueue, liveQueueIdx, allVideos) {
+                if (liveQueue.size > 1 && liveQueueIdx in 0 until liveQueue.lastIndex) {
+                    liveQueue[liveQueueIdx + 1]
+                } else {
+                    val currentFolder = activeMediaItem.path?.substringBeforeLast('/', "") ?: ""
+                    val siblings = allVideos
+                        .filter { it.isVideo && (currentFolder.isBlank() || it.path?.substringBeforeLast('/', "") == currentFolder) }
+                        .sortedWith(compareBy({ it.title.lowercase() }, { it.dateAdded }))
+                    val curIdx = siblings.indexOfFirst { it.uriString == activeMediaItem.uriString }
+                    if (curIdx in 0 until siblings.lastIndex) siblings[curIdx + 1] else null
+                }
+            }
+            val remainingMs = (duration - displayPosition).coerceAtLeast(0L)
+            val showNextEpisodePill = activeMediaItem.isVideo &&
+                !playAsAudioOnly &&
+                duration >= 45_000L &&
+                remainingMs in 1_000L..30_000L &&
+                nextEpisodeCandidate != null
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showNextEpisodePill,
+                enter = fadeIn(animationSpec = tween(220)) + expandHorizontally(),
+                exit = fadeOut(animationSpec = tween(180)) + shrinkHorizontally()
+            ) {
+                nextEpisodeCandidate?.let { nextEp ->
+                    val remSec = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+                    Surface(
+                        onClick = {
+                            hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            val fromQueue = liveQueue.size > 1 && liveQueueIdx in 0 until liveQueue.lastIndex
+                            onStepNextEpisode(nextEp, fromQueue)
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.95f),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.testTag("next_episode_floating_pill")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "Next Episode",
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Next Ep (${remSec}s): ${nextEp.title.take(18)}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            com.emptysol.aeroplayer.ui.components.CinemaProQuickPills(
+                hudState = cinemaProHudState,
+                onOpenCinemaProHud = onOpenCinemaProHud,
+                onSkipIntroOp = {
+                    hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    onSkipIntroOp()
+                },
+                onClearAbLoop = onClearAbLoop
+            )
+
+            IconButton(
+                onClick = {
+                    hapticFeedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    onCycleAspectRatio()
+                },
+                modifier = Modifier.size(32.dp).testTag("aspect_ratio_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AspectRatio,
+                    contentDescription = "Aspect Ratio",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+
+    Spacer(modifier = Modifier.height(6.dp))
+
+    val bufferedFraction = remember(currentPosition, duration, effectiveEngine) {
+        if (duration <= 0L) 0f
+        else if (effectiveEngine == "VLC") {
+            ((currentPosition + 15_000L).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+        } else {
+            (exoPlayer.bufferedPosition.coerceAtLeast(currentPosition).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+        }
+    }
+
+    SmoothSeekBar(
+        position = displayPosition,
+        duration = duration,
+        isScrubbing = isScrubbing,
+        onScrubStart = { onScrubStart(displayPosition) },
+        onScrubPositionChange = onScrubPositionChange,
+        onScrubEnd = onScrubEnd,
+        bufferedFraction = bufferedFraction,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("player_timeline_slider")
+    )
+}
+
 
 
