@@ -52,7 +52,8 @@ object PlaybackReliabilityPolicy {
      */
     fun buildResilientLibVlcOptions(
         forceSoftwareDecoder: Boolean,
-        subtitleEncoding: String
+        subtitleEncoding: String,
+        disableDirectRendering: Boolean = forceSoftwareDecoder
     ): ArrayList<String> {
         val options = ArrayList<String>()
         options.add("--drop-late-frames")
@@ -64,6 +65,8 @@ object PlaybackReliabilityPolicy {
         options.add("--avcodec-threads=0")
         if (forceSoftwareDecoder) {
             options.add("--codec=avcodec,all")
+        }
+        if (disableDirectRendering) {
             options.add("--no-mediacodec-dr")
         }
         options.add("--no-sub-autodetect-file")
@@ -255,6 +258,19 @@ object PlaybackReliabilityPolicy {
             currentStage == 1 -> SurfaceRecoveryAction.RESET_ENGINE_SOFTWARE
             currentStage == 2 -> SurfaceRecoveryAction.SWITCH_FALLBACK_ENGINE
             else -> SurfaceRecoveryAction.NONE
+        }
+    }
+
+    /**
+     * Computes conservative startup/recovery grace windows so normal 4K/HEVC decoding
+     * or slow network buffering is never interrupted by premature surface rebinds or seeks.
+     */
+    fun computeBlackScreenWatchdogDelayMs(stage: Int, isRemote: Boolean): Long {
+        return when {
+            stage <= 0 && isRemote -> 7_500L
+            stage <= 0 -> 4_000L
+            isRemote -> 9_500L
+            else -> 5_500L
         }
     }
 

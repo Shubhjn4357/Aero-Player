@@ -367,5 +367,66 @@ class SurfaceRecoveryPolicyTest {
             )
         )
     }
+
+    @Test
+    fun computeBlackScreenWatchdogDelayMs_usesConservativeGraceWindows() {
+        assertEquals(4_000L, PlaybackReliabilityPolicy.computeBlackScreenWatchdogDelayMs(stage = 0, isRemote = false))
+        assertEquals(7_500L, PlaybackReliabilityPolicy.computeBlackScreenWatchdogDelayMs(stage = 0, isRemote = true))
+        assertEquals(5_500L, PlaybackReliabilityPolicy.computeBlackScreenWatchdogDelayMs(stage = 1, isRemote = false))
+        assertEquals(9_500L, PlaybackReliabilityPolicy.computeBlackScreenWatchdogDelayMs(stage = 2, isRemote = true))
+    }
+
+    @Test
+    fun evaluateMidPlaybackFrameFreeze_respectsThreeTickThreshold() {
+        var state = PlaybackReliabilityPolicy.VideoFrameFreezeState()
+        val s0 = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = state, isVideo = true, playAsAudioOnly = false, isPlaying = true, isBuffering = false,
+            hasActiveVideoTrack = true, isSurfaceAttachedAndValid = true,
+            positionMs = 1_000L, renderedFrameCount = 30L, nowWallMs = 1_000L, requiredFrozenTicks = 3
+        )
+        state = s0.nextState
+
+        val s1 = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = state, isVideo = true, playAsAudioOnly = false, isPlaying = true, isBuffering = false,
+            hasActiveVideoTrack = true, isSurfaceAttachedAndValid = true,
+            positionMs = 2_500L, renderedFrameCount = 30L, nowWallMs = 2_500L, requiredFrozenTicks = 3
+        )
+        org.junit.Assert.assertFalse(s1.isFrozen)
+        state = s1.nextState
+
+        val s2 = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = state, isVideo = true, playAsAudioOnly = false, isPlaying = true, isBuffering = false,
+            hasActiveVideoTrack = true, isSurfaceAttachedAndValid = true,
+            positionMs = 4_000L, renderedFrameCount = 30L, nowWallMs = 4_000L, requiredFrozenTicks = 3
+        )
+        org.junit.Assert.assertFalse(s2.isFrozen)
+        state = s2.nextState
+
+        val s3 = PlaybackReliabilityPolicy.evaluateMidPlaybackFrameFreeze(
+            state = state, isVideo = true, playAsAudioOnly = false, isPlaying = true, isBuffering = false,
+            hasActiveVideoTrack = true, isSurfaceAttachedAndValid = true,
+            positionMs = 5_500L, renderedFrameCount = 30L, nowWallMs = 5_500L, requiredFrozenTicks = 3
+        )
+        org.junit.Assert.assertTrue(s3.isFrozen)
+    }
+
+    @Test
+    fun buildResilientLibVlcOptions_togglesNoMediaCodecDrIndependently() {
+        val hwWithDr = PlaybackReliabilityPolicy.buildResilientLibVlcOptions(
+            forceSoftwareDecoder = false,
+            subtitleEncoding = "UTF-8"
+        )
+        org.junit.Assert.assertFalse(hwWithDr.contains("--no-mediacodec-dr"))
+        org.junit.Assert.assertFalse(hwWithDr.contains("--codec=avcodec,all"))
+
+        val hwNoDr = PlaybackReliabilityPolicy.buildResilientLibVlcOptions(
+            forceSoftwareDecoder = false,
+            subtitleEncoding = "UTF-8",
+            disableDirectRendering = true
+        )
+        org.junit.Assert.assertTrue(hwNoDr.contains("--no-mediacodec-dr"))
+        org.junit.Assert.assertFalse(hwNoDr.contains("--codec=avcodec,all"))
+    }
 }
+
 

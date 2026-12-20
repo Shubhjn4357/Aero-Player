@@ -139,6 +139,28 @@ class VlcPlayerWrapper(private val context: Context) {
     private var needsWakeFrameFlush: Boolean = false
     @Volatile
     private var lastWakeRecoveryElapsedMs: Long = 0L
+    @Volatile
+    private var lastPlayStartElapsedMs: Long = 0L
+    @Volatile
+    private var usedNativeStartTimeOption: Boolean = false
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
+    }
+
+    /**
+     * True during the initial post-load startup window while LibVLC is opening decoders
+     * and negotiating its first VideoOutput (vout) frame.
+     */
+    fun isWithinStartupGraceWindow(graceMs: Long = 2500L): Boolean {
+        val startedAt = lastPlayStartElapsedMs
+        return isSwitchingMedia || (startedAt > 0L && (android.os.SystemClock.elapsedRealtime() - startedAt) < graceMs)
+    }
 
     fun markWakeFrameFlushNeeded() {
         needsWakeFrameFlush = true
@@ -442,8 +464,10 @@ class VlcPlayerWrapper(private val context: Context) {
                         val dur = player.length
                         if (dur > 0L) {
                             durationMs = dur
-                            onDurationChanged?.invoke(dur)
-                            onPositionUpdated?.invoke(currentPositionMs, dur)
+                            runOnMain {
+                                onDurationChanged?.invoke(dur)
+                                onPositionUpdated?.invoke(currentPositionMs, dur)
+                            }
                         }
                         try {
                             val desiredVol = (PlaybackReliabilityPolicy.sanitizeRestoredVolume(targetVolume) * 100)
@@ -475,8 +499,16 @@ class VlcPlayerWrapper(private val context: Context) {
                             if (pendingInitialSeekMs > 0L) {
                                 val seekTarget = pendingInitialSeekMs
                                 pendingInitialSeekMs = 0L
+                                val usedStartOpt = usedNativeStartTimeOption
+                                usedNativeStartTimeOption = false
                                 val livePos = player.time
-                                if (livePos < 0L || kotlin.math.abs(livePos - seekTarget) > 2500L) {
+                                val needsFallbackSeek = if (usedStartOpt) {
+                                    // Only fire a fallback seek if LibVLC genuinely ignored :start-time
+                                    livePos in 0L..1500L && seekTarget > 4000L
+                                } else {
+                                    livePos < 0L || kotlin.math.abs(livePos - seekTarget) > 2500L
+                                }
+                                if (needsFallbackSeek) {
                                     lastSeekTargetMs = seekTarget
                                     lastSeekTimestampMs = android.os.SystemClock.elapsedRealtime()
                                     currentPositionMs = seekTarget
@@ -484,37 +516,47 @@ class VlcPlayerWrapper(private val context: Context) {
                                 }
                             }
                         } catch (_: Exception) {}
-                        onIsPlayingChanged?.invoke(true)
-                        onBufferingChanged?.invoke(false)
-                        onPlaybackStateChanged?.invoke(true, false)
+                        runOnMain {
+                            onIsPlayingChanged?.invoke(true)
+                            onBufferingChanged?.invoke(false)
+                            onPlaybackStateChanged?.invoke(true, false)
+                        }
                         try {
                             val chapters = getMediaChapters()
                             if (chapters.isNotEmpty()) {
-                                onChaptersDiscovered?.invoke(chapters)
+                                runOnMain { onChaptersDiscovered?.invoke(chapters) }
                             }
                         } catch (_: Exception) {}
                     }
                     MediaPlayer.Event.Paused -> {
                         isPlaying = false
                         isBuffering = false
-                        onIsPlayingChanged?.invoke(false)
-                        onBufferingChanged?.invoke(false)
-                        onPlaybackStateChanged?.invoke(false, false)
+                        runOnMain {
+                            onIsPlayingChanged?.invoke(false)
+                            onBufferingChanged?.invoke(false)
+                            onPlaybackStateChanged?.invoke(false, false)
+                        }
                     }
                     MediaPlayer.Event.Stopped -> {
                         isPlaying = false
                         isBuffering = false
                         activeVoutCount = 0
-                        onIsPlayingChanged?.invoke(false)
-                        onBufferingChanged?.invoke(false)
-                        onPlaybackStateChanged?.invoke(false, false)
+                        runOnMain {
+                            onIsPlayingChanged?.invoke(false)
+                            onBufferingChanged?.invoke(false)
+                            onPlaybackStateChanged?.invoke(false, false)
+                        }
                     }
                     MediaPlayer.Event.Buffering -> {
                         val bufferPercent = event.buffering
                         android.util.Log.d("VLC_LOG", "Buffering: $bufferPercent%")
-                        isBuffering = bufferPercent < 100f
-                        onBufferingChanged?.invoke(isBuffering)
-                        onPlaybackStateChanged?.invoke(isPlaying, isBuffering)
+                        val bufferingNow = bufferPercent < 100f
+                        isBuffering = bufferingNow
+                        val playingSnapshot = isPlaying
+                        runOnMain {
+                            onBufferingChanged?.invoke(bufferingNow)
+                            onPlaybackStateChanged?.invoke(playingSnapshot, bufferingNow)
+                        }
                     }
                     MediaPlayer.Event.TimeChanged -> {
                         if (isSwitchingMedia || activeEventSessionToken != mediaSessionToken.get()) {
@@ -531,12 +573,17 @@ class VlcPlayerWrapper(private val context: Context) {
                         }
                         currentPositionMs = effectivePos
                         val dur = player.length
+                        var durUpdated = false
                         if (dur > 0L && (durationMs <= 0L || durationMs != dur)) {
                             durationMs = dur
-                            onDurationChanged?.invoke(dur)
+                            durUpdated = true
                         }
-                        onPositionChanged?.invoke(currentPositionMs)
-                        onPositionUpdated?.invoke(currentPositionMs, durationMs)
+                        val curDur = durationMs
+                        runOnMain {
+                            if (durUpdated) onDurationChanged?.invoke(dur)
+                            onPositionChanged?.invoke(effectivePos)
+                            onPositionUpdated?.invoke(effectivePos, curDur)
+                        }
                     }
                     MediaPlayer.Event.PositionChanged -> {
                         if (isSwitchingMedia || activeEventSessionToken != mediaSessionToken.get()) {
@@ -544,17 +591,26 @@ class VlcPlayerWrapper(private val context: Context) {
                         }
                         val dur = player.length
                         if (dur > 0L) {
+                            var durUpdated = false
                             if (durationMs <= 0L || durationMs != dur) {
                                 durationMs = dur
-                                onDurationChanged?.invoke(dur)
+                                durUpdated = true
                             }
                             val computedPos = (event.positionChanged * dur).toLong()
                             val nowMs = android.os.SystemClock.elapsedRealtime()
                             val inSeekWindow = lastSeekTargetMs >= 0L && (nowMs - lastSeekTimestampMs) < 1200L
-                            if (!inSeekWindow && kotlin.math.abs(computedPos - currentPositionMs) >= 180L) {
+                            val shouldEmitPos = !inSeekWindow && kotlin.math.abs(computedPos - currentPositionMs) >= 180L
+                            if (shouldEmitPos) {
                                 currentPositionMs = computedPos
-                                onPositionChanged?.invoke(currentPositionMs)
-                                onPositionUpdated?.invoke(currentPositionMs, durationMs)
+                            }
+                            if (durUpdated || shouldEmitPos) {
+                                runOnMain {
+                                    if (durUpdated) onDurationChanged?.invoke(dur)
+                                    if (shouldEmitPos) {
+                                        onPositionChanged?.invoke(computedPos)
+                                        onPositionUpdated?.invoke(computedPos, dur)
+                                    }
+                                }
                             }
                         }
                     }
@@ -562,28 +618,42 @@ class VlcPlayerWrapper(private val context: Context) {
                         val len = event.lengthChanged
                         if (len > 0L) {
                             durationMs = len
-                            onDurationChanged?.invoke(len)
-                            onPositionUpdated?.invoke(currentPositionMs, len)
+                            val posSnapshot = currentPositionMs
+                            runOnMain {
+                                onDurationChanged?.invoke(len)
+                                onPositionUpdated?.invoke(posSnapshot, len)
+                            }
                         }
                     }
                     MediaPlayer.Event.Vout -> {
-                        activeVoutCount = event.voutCount
-                        try {
-                            player.updateVideoSurfaces()
-                            if (event.voutCount > 0) {
-                                val vt = player.currentVideoTrack
-                                if (vt != null && vt.width > 0 && vt.height > 0) {
-                                    val sar = if (vt.sarNum > 0 && vt.sarDen > 0) {
-                                        vt.sarNum.toFloat() / vt.sarDen.toFloat()
-                                    } else {
-                                        1.0f
-                                    }
-                                    val displayWidth = kotlin.math.round(vt.width * sar).toInt().coerceAtLeast(1)
-                                    onVideoSizeChanged?.invoke(displayWidth, vt.height)
+                        val voutCount = event.voutCount
+                        activeVoutCount = voutCount
+                        runOnMain {
+                            var emittedDims: Pair<Int, Int>? = null
+                            try {
+                                val layout = attachedLayout
+                                val canUpdateSurface = layout == null || (layout.isAttachedToWindow && layout.width > 0 && layout.height > 0)
+                                if (voutCount > 0 && canUpdateSurface && player.vlcVout.areViewsAttached()) {
+                                    player.updateVideoSurfaces()
                                 }
+                                if (voutCount > 0) {
+                                    val vt = player.currentVideoTrack
+                                    if (vt != null && vt.width > 0 && vt.height > 0) {
+                                        val sar = if (vt.sarNum > 0 && vt.sarDen > 0) {
+                                            vt.sarNum.toFloat() / vt.sarDen.toFloat()
+                                        } else {
+                                            1.0f
+                                        }
+                                        val displayWidth = kotlin.math.round(vt.width * sar).toInt().coerceAtLeast(1)
+                                        emittedDims = displayWidth to vt.height
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                            if (emittedDims != null) {
+                                onVideoSizeChanged?.invoke(emittedDims.first, emittedDims.second)
                             }
-                        } catch (_: Exception) {}
-                        onVoutChanged?.invoke(event.voutCount)
+                            onVoutChanged?.invoke(voutCount)
+                        }
                     }
                     MediaPlayer.Event.EndReached -> {
                         isPlaying = false
@@ -593,19 +663,23 @@ class VlcPlayerWrapper(private val context: Context) {
                             return@setEventListener
                         }
                         isEnded = true
-                        onIsPlayingChanged?.invoke(false)
-                        onBufferingChanged?.invoke(false)
-                        onPlaybackEnded?.invoke()
-                        onCompletion?.invoke()
-                        onPlaybackStateChanged?.invoke(false, false)
+                        runOnMain {
+                            onIsPlayingChanged?.invoke(false)
+                            onBufferingChanged?.invoke(false)
+                            onPlaybackEnded?.invoke()
+                            onCompletion?.invoke()
+                            onPlaybackStateChanged?.invoke(false, false)
+                        }
                     }
                     MediaPlayer.Event.EncounteredError -> {
                         android.util.Log.e("VLC_ERROR", "LibVLC encountered a critical playback error for uri: $currentPlayingUri")
                         isPlaying = false
                         isBuffering = false
                         activeVoutCount = 0
-                        onIsPlayingChanged?.invoke(false)
-                        onBufferingChanged?.invoke(false)
+                        runOnMain {
+                            onIsPlayingChanged?.invoke(false)
+                            onBufferingChanged?.invoke(false)
+                        }
                         val currentUri = currentPlayingUri
                         if (!hasRetriedWithSoftwareDecoder && currentUri != null) {
                             hasRetriedWithSoftwareDecoder = true
@@ -635,9 +709,11 @@ class VlcPlayerWrapper(private val context: Context) {
                             return@setEventListener
                         }
                         val msg = "VLC encountered an error during media playback"
-                        onError?.invoke(msg)
-                        onErrorOccurred?.invoke(msg)
-                        onPlaybackStateChanged?.invoke(false, false)
+                        runOnMain {
+                            onError?.invoke(msg)
+                            onErrorOccurred?.invoke(msg)
+                            onPlaybackStateChanged?.invoke(false, false)
+                        }
                     }
                     MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESDeleted, MediaPlayer.Event.ESSelected -> {
                         try {
@@ -656,8 +732,10 @@ class VlcPlayerWrapper(private val context: Context) {
                         val now = System.currentTimeMillis()
                         if (now - lastTrackNotifyTime > 300L) {
                             lastTrackNotifyTime = now
-                            onTracksUpdated?.invoke()
-                            onTracksChanged?.invoke()
+                            runOnMain {
+                                onTracksUpdated?.invoke()
+                                onTracksChanged?.invoke()
+                            }
                         }
                     }
                 }
@@ -945,9 +1023,6 @@ class VlcPlayerWrapper(private val context: Context) {
             val swappedHostWhilePlaying = isPlaying && previousLayout != null &&
                 (previousLayout !== layout || previousUseTexture != useTextureView)
             if (player.vlcVout.areViewsAttached()) {
-                if (swappedHostWhilePlaying) {
-                    try { player.setVideoTrackEnabled(false) } catch (_: Exception) {}
-                }
                 player.detachViews()
                 if (player.vlcVout.areViewsAttached()) {
                     player.vlcVout.detachViews()
@@ -956,14 +1031,16 @@ class VlcPlayerWrapper(private val context: Context) {
             player.attachViews(layout, null, true, useTextureView)
             try {
                 player.setVideoTrackEnabled(true)
-                player.updateVideoSurfaces()
+                if (layout.width > 0 && layout.height > 0) {
+                    player.updateVideoSurfaces()
+                }
             } catch (_: Exception) {}
-            if (swappedHostWhilePlaying && currentPositionMs > 0L) {
+            if (swappedHostWhilePlaying && currentPositionMs > 0L && !isWithinStartupGraceWindow()) {
                 layout.postDelayed({
-                    if (attachedLayout === layout && isPlaying && hasActiveVideoTrack() && activeVoutCount <= 0) {
+                    if (attachedLayout === layout && isPlaying && hasActiveVideoTrack() && activeVoutCount <= 0 && !isWithinStartupGraceWindow()) {
                         refreshVideoSurfaceAndKickIfNeeded()
                     }
-                }, 140L)
+                }, 260L)
             }
             layout.post {
                 layout.requestLayout()
@@ -976,6 +1053,7 @@ class VlcPlayerWrapper(private val context: Context) {
 
     fun onLayoutAttachedToWindow(layout: VLCVideoLayout, useTextureView: Boolean) {
         try {
+            if (!layout.isAttachedToWindow) return
             val previousLayout = attachedLayout
             attachedLayout = layout
             lastAttachedUseTextureView = useTextureView
@@ -988,11 +1066,7 @@ class VlcPlayerWrapper(private val context: Context) {
                 previousLayout !== layout ||
                 !isVideoSurfaceAttachedAndValid()
             if (needsAttach) {
-                val swappedWhilePlaying = isPlaying && hasActiveVideoTrack()
                 if (player.vlcVout.areViewsAttached()) {
-                    if (swappedWhilePlaying) {
-                        try { player.setVideoTrackEnabled(false) } catch (_: Exception) {}
-                    }
                     player.detachViews()
                     if (player.vlcVout.areViewsAttached()) {
                         player.vlcVout.detachViews()
@@ -1001,9 +1075,11 @@ class VlcPlayerWrapper(private val context: Context) {
                 player.attachViews(layout, null, true, useTextureView)
             }
             player.setVideoTrackEnabled(true)
-            player.updateVideoSurfaces()
-            if (isPlaying && activeVoutCount <= 0 && currentPositionMs > 0L) {
-                // If native playback already began before the window surface became ready, nudge keyframe
+            if (layout.width > 0 && layout.height > 0) {
+                player.updateVideoSurfaces()
+            }
+            if (isPlaying && activeVoutCount <= 0 && currentPositionMs > 1000L && !isWithinStartupGraceWindow()) {
+                // Only nudge keyframe when already mid-playback past startup initialization
                 seekTo(currentPositionMs, fast = true)
             }
             layout.requestLayout()
@@ -1050,6 +1126,9 @@ class VlcPlayerWrapper(private val context: Context) {
         val surface = attachedSurfaceView
         val holder = attachedSurfaceHolder
         if (layout != null) {
+            if (!layout.isAttachedToWindow) {
+                return
+            }
             val alreadyAttachedAndValid = player.vlcVout.areViewsAttached() &&
                 isVideoSurfaceAttachedAndValid() &&
                 activeVoutCount > 0
@@ -1065,12 +1144,14 @@ class VlcPlayerWrapper(private val context: Context) {
             try {
                 player.setVideoTrackEnabled(true)
             } catch (_: Exception) {}
-            player.updateVideoSurfaces()
+            if (layout.width > 0 && layout.height > 0) {
+                player.updateVideoSurfaces()
+            }
             layout.requestLayout()
             layout.invalidate()
-        } else if (surface != null && (holder?.surface?.isValid == true || surface.holder.surface.isValid)) {
+        } else if (surface != null && surface.isAttachedToWindow && (holder?.surface?.isValid == true || surface.holder.surface.isValid)) {
             val vlcVout = player.vlcVout
-            val alreadyValid = vlcVout.areViewsAttached() && activeVoutCount > 0 && surface.isAttachedToWindow
+            val alreadyValid = vlcVout.areViewsAttached() && activeVoutCount > 0
             if (!alreadyValid) {
                 if (vlcVout.areViewsAttached()) {
                     vlcVout.detachViews()
@@ -1087,8 +1168,6 @@ class VlcPlayerWrapper(private val context: Context) {
                 vlcVout.setWindowSize(surface.width, surface.height)
             }
             player.updateVideoSurfaces()
-        } else {
-            player.updateVideoSurfaces()
         }
     }
 
@@ -1101,18 +1180,14 @@ class VlcPlayerWrapper(private val context: Context) {
                     kotlinx.coroutines.delay(35L)
                     waited += 35L
                 }
-                val forceTrackRebind = isPlaying && hasActiveVideoTrack() && (activeVoutCount <= 0 || !isVideoSurfaceAttachedAndValid())
-                if (forceTrackRebind) {
-                    try { player.setVideoTrackEnabled(false) } catch (_: Exception) {}
-                }
                 attachAvailableSurfaceOnMain(player)
-                if (kickSeekOnResume) {
+                if (kickSeekOnResume && !isWithinStartupGraceWindow(1800L)) {
                     val resumePos = SleepPlaybackPolicy.computeWakeResumeSeekPositionMs(
                         currentPositionMs = targetSeekMs,
                         lastKnownValidPositionMs = currentPositionMs,
                         durationMs = durationMs
                     )
-                    kotlinx.coroutines.delay(75L)
+                    kotlinx.coroutines.delay(95L)
                     attachAvailableSurfaceOnMain(player)
                     if (resumePos > 0L) {
                         seekTo(resumePos, fast = true)
@@ -1197,14 +1272,21 @@ class VlcPlayerWrapper(private val context: Context) {
         subtitleFontStyle: String = currentSubtitleFontStyle,
         hardwareAccelerated: Boolean = !forceSoftwareDecoderMode
     ) = withContext(Dispatchers.IO) {
-        hasRetriedWithSoftwareDecoder = false
+        val isNewMediaUri = currentPlayingUri != uriString
+        if (isNewMediaUri) {
+            hasRetriedWithSoftwareDecoder = false
+            forceSoftwareDecoderMode = false
+        } else if (!hardwareAccelerated) {
+            forceSoftwareDecoderMode = true
+        }
+        val effectiveHw = if (isNewMediaUri) hardwareAccelerated else (hardwareAccelerated && !forceSoftwareDecoderMode)
         ensureInitialized()
         targetAudioTrackId = initialAudioTrackId
         targetSubtitleTrackId = initialSubtitleTrackId
         playMediaUriInternal(
             uriString = uriString,
             path = path,
-            hardwareAccelerated = hardwareAccelerated,
+            hardwareAccelerated = effectiveHw,
             initialSeekMs = initialSeekMs,
             subtitleSizeSp = subtitleSizeSp,
             subtitleTextColorHex = subtitleTextColorHex,
@@ -1474,11 +1556,14 @@ class VlcPlayerWrapper(private val context: Context) {
                 }
             }
 
-            // Hardware decoding with software fallback
+            // Hardware decoding with genuine avcodec software fallback
+            // (LibVLC's setHWDecoderEnabled(false, false) only emits :codec=all, so pass :codec=avcodec,all explicitly).
             if (hardwareAccelerated) {
                 media.setHWDecoderEnabled(true, false)
             } else {
                 media.setHWDecoderEnabled(false, false)
+                media.addOption(":codec=avcodec,all")
+                media.addOption(":no-mediacodec-dr")
             }
 
             val sizeInt = subtitleSizeSp.toInt().coerceIn(10, 60)
@@ -1543,6 +1628,9 @@ class VlcPlayerWrapper(private val context: Context) {
             if (initialSeekMs > 0L) {
                 val startSec = initialSeekMs / 1000.0
                 media.addOption(":start-time=$startSec")
+                usedNativeStartTimeOption = true
+            } else {
+                usedNativeStartTimeOption = false
             }
 
             activeVoutCount = 0
@@ -1601,6 +1689,7 @@ class VlcPlayerWrapper(private val context: Context) {
             requestAudioFocus()
             registerNoisyReceiver()
             isSwitchingMedia = false
+            lastPlayStartElapsedMs = android.os.SystemClock.elapsedRealtime()
             try {
                 val safeVol = (PlaybackReliabilityPolicy.sanitizeRestoredVolume(targetVolume) * 100)
                     .toInt()
@@ -1614,14 +1703,18 @@ class VlcPlayerWrapper(private val context: Context) {
                 try { player.spuTrack = -1 } catch (_: Exception) {}
             }
             isPlaying = true
-            onIsPlayingChanged?.invoke(true)
-            onPlaybackStateChanged?.invoke(true, false)
+            runOnMain {
+                onIsPlayingChanged?.invoke(true)
+                onPlaybackStateChanged?.invoke(true, false)
+            }
         } catch (e: Exception) {
             isSwitchingMedia = false
             Log.e(TAG, "Error playing URI in LibVLC: $uriString", e)
             val errMsg = "VLC Error: ${e.localizedMessage ?: "Failed to open media"}"
-            onError?.invoke(errMsg)
-            onErrorOccurred?.invoke(errMsg)
+            runOnMain {
+                onError?.invoke(errMsg)
+                onErrorOccurred?.invoke(errMsg)
+            }
         }
     }
 
@@ -2069,6 +2162,7 @@ class VlcPlayerWrapper(private val context: Context) {
     fun release() {
         try {
             playerScope.cancel()
+            mainHandler.removeCallbacksAndMessages(null)
             abandonAudioFocus()
             unregisterNoisyReceiver()
             detachLayout()

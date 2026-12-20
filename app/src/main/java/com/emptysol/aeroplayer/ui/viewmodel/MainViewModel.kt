@@ -353,6 +353,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Clears any transient software-video decoder fallback flag when moving to a new video
+     * (unless the user explicitly selected Software/Disabled in preferences).
+     */
+    fun clearSoftwareVideoFallbackIfNeeded() {
+        if (!_preferSoftwareVideoDecoder.value) return
+        val userForcesSw = com.emptysol.aeroplayer.player.PlaybackReliabilityPolicy
+            .shouldPreferSoftwareVideoDecoder(preferencesState.value.hwAcceleration, forceFallback = false)
+        if (!userForcesSw) {
+            _preferSoftwareVideoDecoder.value = false
+        }
+    }
+
+    /**
      * Releases hardware video decoder and surface held by the inactive engine when switching engines.
      */
     fun releaseInactiveVideoDecoder(activeEngine: String) {

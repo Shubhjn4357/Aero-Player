@@ -69,7 +69,9 @@ fun VlcPlayerView(
                         val oldW = oldRight - oldLeft
                         val oldH = oldBottom - oldTop
                         if (w > 0 && h > 0 && (w != oldW || h != oldH || !vlcPlayer.isVideoSurfaceAttachedAndValid())) {
-                            if (oldW <= 0 || oldH <= 0 || vlcPlayer.activeVoutCount <= 0 || !vlcPlayer.isVideoSurfaceAttachedAndValid()) {
+                            val needsReattach = !vlcPlayer.isLayoutAttached(this@apply, latestUseTextureView) ||
+                                !vlcPlayer.isVideoSurfaceAttachedAndValid()
+                            if (needsReattach || ((oldW <= 0 || oldH <= 0) && !vlcPlayer.isWithinStartupGraceWindow())) {
                                 post {
                                     vlcPlayer.onLayoutAttachedToWindow(this@apply, latestUseTextureView)
                                 }
